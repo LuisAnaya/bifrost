@@ -1,0 +1,14 @@
+# Build output and local tooling
+local-repo/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+
+# Local server copies with embedded per-installation secrets
+tv-bridge-server*.py
+
+# Release binaries and signing material never enter the tree
+releases/
+*.keystore

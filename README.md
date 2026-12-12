@@ -1,0 +1,295 @@
+<p align="center">
+  <img src="bifrost-icon.png" width="112" alt="Bifröst app icon">
+</p>
+
+# Bifröst
+
+A native Android app that hosts a small, token-gated HTTP bridge on the phone
+and drives the phone itself and a TV over ADB (Android Debug Bridge, TLS
+wireless debugging). It exists so an AI agent on another machine can control
+both devices through one stable endpoint, without a PC, a USB cable, or a
+terminal emulator in the middle.
+
+## Download
+
+See [RELEASES.md](RELEASES.md) for the current version, its SHA-256 checksum
+and the download link.
+
+## Signing
+
+Every build is signed with a dedicated key kept outside this repository, so
+releases always install as updates over earlier ones. The signer digest of
+the current release is printed in [RELEASES.md](RELEASES.md); verify a new
+build's digest matches before publishing it. (An early 1.4.0 build signed
+with an ephemeral debug key was rejected by Android for this reason; see
+the signing note on that release.)
+
+## What it does
+
+- Runs an HTTP server on port **8377** in a foreground service, with a partial
+  wake lock, and restarts it at boot.
+- Holds its **own ADB identity** (RSA key pair + self-signed certificate,
+  generated on first run and kept in the app's private storage).
+- Pairs that identity once with each target device (the phone itself and a
+  TV), then keeps one TLS ADB connection per target.
+- Executes shell commands on the targets and returns stdout/stderr, including
+  binary output (screenshots) as base64.
+- Offers a **voice instruction inbox** through the cloud relay: dictate an
+  instruction in the app (or from the floating bubble below) and the agent
+  claims it, executes it and replies; replies can be read aloud.
+- **Floating voice bubble** (optional, Agent settings): a draggable mic that
+  floats over other apps and snaps to the nearest screen edge. Tap it and
+  speak; when you stop, the instruction sends immediately. While listening,
+  a glowing aura wraps the screen edges and reacts to your voice, and light
+  haptic feedback confirms taps, snaps and sends.
+
+### Endpoints
+
+All requests need the header `X-Bridge-Token: <token>` (constant-time
+comparison). The token is generated on first run and shown in the app
+(Show token / Copy token).
+
+| Method | Path       | Body / result |
+| ------ | ---------- | ------------- |
+| GET    | `/ping`    | `{ok, tv_connected, tv_endpoint, phone_connected, phone_endpoint}` |
+| POST   | `/adb`     | `{args: [...], binary, timeout, target}` → `{ok, rc, stdout \| stdout_b64, stderr, target_used}` |
+| POST   | `/wake`    | Wakes the TV via its LAN endpoint and confirms it reports Awake |
+| POST   | `/discover`| Lists ADB mDNS services heard on the local network |
+| POST   | `/panic`   | Confirms, then the bridge destroys itself (see Security model) |
+
+`target` is `"AUTO"` (the TV), `"PHONE"` (this phone), or an explicit
+`host:port`. `args` supports `shell` and `exec-out` commands, which is the
+surface the agent-side client uses (input injection, app launches, dumpsys,
+screencap).
+
+## Connectivity: how the agent reaches the phone
+
+Bifröst itself has **no VPN dependency**: the server binds all interfaces on
+port 8377 and answers on any network the phone is joined to, and the app's
+own ADB connections go to the phone itself (loopback) and to the TV's LAN
+address. What a deployment needs is simply **an IP path between the agent
+machine and the phone**:
+
+| Option | When it fits |
+| ------ | ------------ |
+| Same LAN | The agent runs on a machine on the home Wi-Fi. No VPN at all; use the phone's LAN address. |
+| Mesh VPN | The agent is remote or sandboxed. Tailscale, ZeroTier, a self-hosted WireGuard/Headscale, Cloudflare WARP, any of them: the app neither knows nor cares which. |
+| Port forwarding + dynamic DNS | Works, but exposes the port to the open internet. Not recommended; the token gate is the only protection. |
+| Cloud relay | The phone dials out to a relay and the agent meets it there, so no inbound path is needed at all. Implemented since 1.1.0 (see `relay/`); works on any internet connection, mobile data included. Since 1.2.0 relay commands and results are end-to-end encrypted (AES-256-GCM) with a key the relay never sees. |
+
+The **reference deployment uses Tailscale** for a mundane reason: the agent
+runs in a sandboxed VM whose only route to the home is the tailnet tunnel,
+and the phone's home LAN is behind NAT. Any equivalent path would do; if
+the bridge seems dead, "the VPN dropped" is the first thing to check
+(see Troubleshooting).
+
+## Installation
+
+1. Download the APK from [RELEASES.md](RELEASES.md) and install it
+   (sideloading; allow installs from your browser/files app once).
+2. Open Bifröst. Its ADB identity is generated automatically.
+3. **Pair the phone** (once):
+   - On the same phone: Settings → Developer options → **Wireless debugging**
+     → *Pair device with pairing code*. Leave the dialog open.
+   - In Bifröst, *Pair a device* → target **Phone**, enter the pairing port
+     and the 6-digit code, tap **Pair device**. It then connects and runs a
+     self-test automatically.
+   - If the phone connection is ever lost, the *Linked devices* card
+     reconnects: leave the connect port blank for auto-discovery, or type the
+     current port from the Wireless debugging main screen.
+4. **Pair the TV** (once): same flow, with the TV's own pairing dialog
+   (Developer options → Wireless debugging on the TV) and target **TV** in
+   Bifröst. The TV endpoint (the address shown on the TV's Wireless debugging screen, for example `192.168.1.100:5555`) can be edited in
+   the *Linked devices* card.
+5. Tap **Start** in the Server card. The bridge answers on the phone's
+   network addresses at port 8377.
+
+Notes:
+
+- Pairing survives wireless-debugging toggles and reboots; only the
+  **connect port rotates**. Re-pairing is needed only if you revoke the
+  pairing on the target or factory-reset it.
+- For remote reachability the agent machine and the phone are usually joined
+  by a VPN (the reference setup uses Tailscale). If the bridge seems dead,
+  check the VPN first: it is the most common cause.
+
+## Usage
+
+The agent side talks plain HTTP+JSON. Example:
+
+```bash
+curl -s http://<phone-ip>:8377/ping -H "X-Bridge-Token: $TOKEN"
+
+curl -s http://<phone-ip>:8377/adb -H "X-Bridge-Token: $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"args":["shell","input keyevent 224"],"target":"AUTO"}'
+```
+
+The app itself is the control panel: server start/stop, the token, the
+linked devices with live status and per-device tests, pairing, and an About
+section. Day to day, nothing in the app needs touching.
+
+## Agent setup prompt
+
+Bifröst is built to be operated by an AI agent. Copy the block below into
+your agent's instructions, fill in the placeholders, and the agent can
+connect and drive the bridge on its own. The token and the E2E key are
+secrets: never commit or publish a filled-in copy of the prompt.
+
+Fields to fill in with real values (all of them live in the app):
+
+| Placeholder | Real value | Where to find it |
+| --- | --- | --- |
+| `<BRIDGE_TOKEN>` | The bridge token (required) | Status tab, Bridge token: tap Show, then Copy token |
+| `<PHONE_HOST>` | The phone's IP address or hostname on your LAN or mesh VPN, no scheme, no port (required for the direct connection) | Your VPN app (e.g. the phone's Tailscale address) or your router's client list |
+| `<RELAY_URL>` | Your relay's base URL (only if you deployed the cloud relay) | Relay tab, the saved Relay URL field |
+| `<E2E_KEY_BASE64>` | The end-to-end encryption key (only if one is configured; **required** if the agent will use the voice instruction inbox, whose payloads are always encrypted) | Relay tab, the Encryption (E2E) key field |
+
+If you do not use the relay, delete `<RELAY_URL>` and the whole CLOUD
+RELAY section; if no E2E key is configured, delete `<E2E_KEY_BASE64>` and
+the envelope paragraph.
+
+```text
+You are connected to Bifröst, an Android app that hosts an ADB bridge on
+the user's phone. Through it you can run ADB shell commands on the phone
+itself (target PHONE) and on a paired Android TV (target TV). Treat the
+bridge token and the E2E key below as secrets: never print them in logs,
+files, or messages, and never send them anywhere except the bridge/relay
+endpoints described here.
+
+Placeholders (replace each with the real value from the app):
+- Bridge token: <BRIDGE_TOKEN> (Status tab, Bridge token)
+- Phone address on the local network or mesh VPN: <PHONE_HOST>
+- Cloud relay base URL (optional, may be blank): <RELAY_URL> (Relay tab)
+- E2E key, base64-encoded 32 bytes (optional, may be blank): <E2E_KEY_BASE64> (Relay tab, Encryption key)
+
+DIRECT CONNECTION (use when you can reach the phone's network, e.g. the
+same LAN or a mesh VPN such as Tailscale; this is the fast path):
+Base URL: http://<PHONE_HOST>:8377
+Every request carries the header: X-Bridge-Token: <BRIDGE_TOKEN>
+- GET  /ping    -> {"ok":true,"tv_connected":bool,"phone_connected":bool,...}
+- POST /adb     -> body {"target":"PHONE"|"TV"|"AUTO",
+                         "args":["shell","<command>"], "binary":false,
+                         "timeout":60}
+                   Returns {"ok":bool,"rc":int,"stdout":"...","stderr":"...",
+                   "target_used":"..."}. "args" is an argv list exactly as
+                   you would pass to adb. For a screenshot use
+                   args ["exec-out","screencap","-p"] with "binary":true and
+                   read the PNG from the base64 field "stdout_b64".
+- POST /wake    -> body {} ; wakes the TV over the home LAN.
+- POST /panic   -> body {} ; DESTRUCTIVE emergency wipe of the bridge
+                   (kills the relay, wipes the ADB identity, rotates the
+                   token). Only on the user's explicit order.
+
+CLOUD RELAY (use from anywhere on the internet; the app dials out and
+polls, so no inbound path to the phone is needed):
+Base URL: <RELAY_URL>   Headers: X-Relay-Token: <BRIDGE_TOKEN>
+- POST /api/commands with a command object (same shapes as above):
+    {"kind":"adb","target":"TV","args":["shell","..."],"binary":false}
+    {"kind":"wake"}   {"kind":"ping"}   {"kind":"panic"}
+  Returns {"id":"<command id>"}.
+- GET /api/command?id=<id> polls the result: {"status":"pending"} until it
+  becomes {"status":"done","result":{...the /adb or /ping response...}}.
+- If an E2E key is configured, the app REFUSES plaintext commands (panic
+  excepted). Then wrap every command in an encrypted envelope instead:
+  POST /api/commands with {"kind":"enc","payload":<ENVELOPE>}, and decrypt
+  the result envelope the same way. ENVELOPE format (AES-256-GCM, key =
+  the base64-decoded E2E key, fresh random 12-byte nonce per message):
+    {"v":1,"nonce":"<base64>","ct":"<base64 ciphertext including tag>"}
+  The plaintext inside is the command JSON (for commands) or the result
+  JSON (for results).
+
+VOICE INSTRUCTION INBOX (the user dictates instructions in the app; if
+you are set up as their agent, poll for them and carry them out):
+All inbox payloads are ALWAYS E2E envelopes as defined above; the relay
+stores only ciphertext. A decrypted instruction or reply is JSON of the
+form {"text":"..."}.
+- GET  /api/instructions/pending -> {"count":n,"instructions":[{"id":"...",
+  "payload_enc":<ENVELOPE>}]}
+- POST /api/instructions/claim   body {"id":"...","agent":"<your name>"}
+  First claim wins; 409 means another agent already took it.
+- POST /api/instructions/reply   body {"id":"...","agent":"<your name>",
+  "enc":<ENVELOPE of {"text":"<short spoken-style summary>"}>,
+  "outcome":"done"|"failed"}
+Rules: claim before executing; the user's instruction is the
+authorization for exactly what it asks; always finish with a reply,
+even on failure (say what happened, briefly, in words the user can hear
+read aloud).
+
+Notes: TV commands only work while the phone is on the home network;
+phone commands work from anywhere through the relay. ADB connect ports
+can rotate after a reboot; /ping tells you what is actually connected.
+```
+
+## Troubleshooting
+
+| Symptom | Likely cause and fix |
+| ------- | -------------------- |
+| Bridge unreachable from the agent | VPN disconnected on the phone (check Tailscale), or the server is stopped (open Bifröst, tap Start). A dead port and a live-but-wrong-token request behave differently: wrong token returns `403 {"ok":false,"error":"bad token"}`. |
+| `Pair failed: SSLException ... exportKeyingMaterial` | Platform Conscrypt on Android 17 removed the internal API the pairing protocol needs. Bifröst bundles Conscrypt for this; if you see the error, the build is missing it. |
+| Phone target not found | Wireless debugging is off, or its connect port rotated and auto-discovery was filtered (some vendors filter multicast). Type the current port from the Wireless debugging screen into the Phone connect port field once. |
+| TV not found at cached endpoint | TV is in deep standby with its network off (set its energy mode to the always-connected option), or its endpoint changed. The TV does not advertise mDNS; its port is stable, so re-check the address on the TV's Wireless debugging screen. |
+| Server will not start | Port 8377 is already bound, e.g. the retired Termux server is still running. Stop it (`bridge-ctl stop` in Termux) and start Bifröst again. |
+| Connections drop when the phone idles | Exclude Bifröst from battery optimization. The service already holds a wake lock; aggressive vendor power saving can still kill it. |
+| Everything worked, then the phone screen/network glitched after a DeX session | Known environmental quirk of the reference setup: when a USB-C dock/DeX display disconnects, the phone can briefly lose its network (wireless debugging shows "IP address & Port: unavailable") and the VPN drops. Reconnect Wi-Fi and the VPN; the bridge recovers on its own. |
+
+## Security model
+
+- The HTTP server binds all interfaces but every request requires the
+  192-bit token; there is no unauthenticated endpoint.
+- ADB traffic itself is mutually authenticated TLS: targets only accept
+  connections from paired keys, and Bifröst's key never leaves the app's
+  private storage.
+- Pairing requires the one-time 6-digit code shown on the target's screen,
+  so physical/proximate access is required to enroll a new controller.
+- Since 1.3.0 the bridge token and the relay E2E key are stored encrypted
+  with an Android Keystore key, and the token can be rotated from the app
+  (Rotate token, with confirmation).
+- Relay traffic is end-to-end encrypted (AES-256-GCM) with a key shared
+  only by the app and the agent's client; the relay stores only the
+  token's SHA-256 hash and ciphertext. While a key is configured, the app
+  refuses plaintext relay commands, so a relay or database compromise can
+  neither read nor inject commands. Panic is the single exception (below).
+- **Panic (1.4.0):** an authenticated `panic` command (local `/panic` or
+  via the relay) makes the bridge destroy itself after confirming: relay
+  disabled, devices disconnected, the app's ADB identity wiped (pairings
+  become useless without its key), the E2E key cleared, the token rotated
+  and the service stopped. Panic is sent unencrypted by design: it carries
+  no payload, a forged one can only cost availability, and it must work
+  in Direct Boot locked mode where the phone cannot decrypt.
+- **Direct Boot option (1.4.0, off by default):** when enabled, a
+  restricted mode starts after a reboot, before the first unlock: only
+  the relay client runs, accepting only ping and panic. No local server,
+  no ADB identity, no device control until the first unlock upgrades the
+  service in place. For that mode the bridge token lives in
+  device-protected storage (Keystore-encrypted there); the E2E key and
+  the ADB identity stay in credential-protected storage.
+- The residual risk is the standard one for wireless debugging: while it is
+  enabled, any previously paired key can connect. The reference setup keeps
+  the phone's wireless debugging on at home only.
+
+## Building from source
+
+- JDK 17+, Android SDK with platform 35, Gradle 8.9+.
+- `cd android && ./gradlew assembleDebug`
+- Dependencies: `libadb-android` 3.1.1 (via JitPack), BouncyCastle,
+  Conscrypt. In the reference build environment these are served from a
+  seeded local Maven repository (`local-repo/`, not versioned) because the
+  sandbox's Gradle cannot reach the public repositories; on a normal
+  machine the public repositories work.
+
+The ADB library is dual-licensed GPL-3.0-or-later / Apache-2.0; this project
+elects **Apache-2.0**.
+
+## Layout
+
+- `android/` — the app (Kotlin, no Compose; programmatic Views).
+  - `BridgeServer.kt` — the HTTP protocol.
+  - `Connections.kt` — target registry, discovery, shell execution, wake.
+  - `AdbIdentity.kt` / `DeviceConnection.kt` — the shared ADB identity and
+    per-target connections.
+  - `BridgeService.kt` / `BootReceiver.kt` — foreground service and boot
+    autostart.
+  - `MainActivity.kt` — the control screen.
+- `SPEC.md` — design notes and decisions.
+- `RELEASES.md` — version history and downloads.

@@ -1,0 +1,2057 @@
+package mx.xcv.bifrost
+
+import android.app.Activity
+import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import kotlin.concurrent.thread
+
+/**
+ * Control screen, 1.5.0 redesign: tab navigation with progressive
+ * disclosure. Status holds the server hero, token and log; Devices holds
+ * the linked devices and pairing (a bottom-sheet dialog with a custom
+ * select); Relay holds the cloud relay and its encryption key; More holds
+ * security actions and About. Everything state-breaking still goes
+ * through a confirmation dialog.
+ */
+class MainActivity : Activity() {
+
+    private val bg = Color.rgb(11, 14, 19)
+    private val cardFill = Color.argb(225, 22, 28, 38)
+    private val cardStroke = Color.rgb(42, 52, 68)
+    private val fieldFill = Color.rgb(16, 21, 29)
+    private val navFill = Color.rgb(15, 20, 27)
+    private val textPrimary = Color.rgb(234, 242, 250)
+    private val textSecondary = Color.rgb(147, 164, 184)
+    private val accent = Color.rgb(56, 225, 255)
+    private val green = Color.rgb(61, 220, 151)
+    private val amber = Color.rgb(255, 200, 87)
+    private val red = Color.rgb(255, 107, 122)
+    private val gray = Color.rgb(110, 124, 142)
+
+    private lateinit var logView: TextView
+    private lateinit var logScroll: ScrollView
+    private lateinit var serverPill: TextView
+    private lateinit var serverDot: View
+    private lateinit var heroState: TextView
+    private lateinit var heroDetail: TextView
+    private lateinit var serverToggle: Button
+    private lateinit var tokenView: TextView
+    private lateinit var tokenToggle: Button
+    private lateinit var phoneDot: View
+    private lateinit var phoneState: TextView
+    private lateinit var phoneDetail: TextView
+    private lateinit var phoneEditValue: TextView
+    private lateinit var tvDot: View
+    private lateinit var tvState: TextView
+    private lateinit var tvDetail: TextView
+    private lateinit var tvEditValue: TextView
+    private lateinit var relayState: TextView
+    private lateinit var relayUrlField: EditText
+    private lateinit var relayHint: TextView
+    private lateinit var enableRelayButton: Button
+    private lateinit var saveRelayButton: Button
+    private lateinit var relayKeyField: EditText
+    private lateinit var saveKeyButton: Button
+    private lateinit var directBootState: TextView
+    private lateinit var agentState: TextView
+    private lateinit var agentNote: TextView
+    private lateinit var agentMasterSwitch: Switch
+    private lateinit var composerField: EditText
+    private lateinit var composerButton: ImageView
+    private lateinit var pulseRing: View
+    private lateinit var composerStatus: TextView
+    private var pulseAnimator: android.animation.ValueAnimator? = null
+    private val speakerAnimators = mutableListOf<android.animation.ValueAnimator>()
+    private var listening = false
+    private lateinit var agentHistoryBox: LinearLayout
+    private lateinit var readAloudSwitch: Switch
+    private lateinit var bubbleSwitch: Switch
+    private var pendingBubbleEnable = false
+    private lateinit var agentLabelValue: TextView
+    private lateinit var speechLangValue: TextView
+    private var lastMicToggleMs = 0L
+    private var recognizerRetries = 0
+    private var recognizer: SpeechRecognizer? = null
+    private var pendingTalk = false
+    private var audioDenied = false
+    private val REQ_RECORD_AUDIO = 4101
+
+    private val pages = mutableListOf<ScrollView>()
+    private val navItems = mutableListOf<LinearLayout>()
+    private val navIcons = mutableListOf<ImageView>()
+    private val navLabels = mutableListOf<TextView>()
+    private var currentTab = 0
+
+    private var tokenShown = false
+    private var phoneModel: String? = null
+    private var tvModel: String? = null
+    private var phoneManualPort: Int? = null
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        AdbIdentity.init(this)
+        window.statusBarColor = bg
+        window.navigationBarColor = navFill
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bg)
+        }
+
+        // Header: title + live status pill.
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(12))
+        }
+        val titles = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titles.addView(TextView(this).apply {
+            text = "Bifröst"
+            textSize = 26f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+        })
+        titles.addView(TextView(this).apply {
+            text = "Device bridge"
+            textSize = 12f
+            setTextColor(textSecondary)
+        })
+        header.addView(titles)
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = pillDrawable(cardFill, cardStroke)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+        }
+        serverDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(8) }
+        }
+        pill.addView(serverDot)
+        serverPill = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+        }
+        pill.addView(serverPill)
+        header.addView(pill)
+        root.addView(header)
+
+        // Pages.
+        val frame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        root.addView(frame)
+        frame.addView(buildStatusPage())
+        frame.addView(buildDevicesPage())
+        frame.addView(buildRelayPage())
+        frame.addView(buildAgentPage())
+        frame.addView(buildMorePage())
+        pages.forEachIndexed { i, p -> p.visibility = if (i == 0) View.VISIBLE else View.GONE }
+        Inbox.onChange = { runOnUiThread { refreshAgent() } }
+
+        // Bottom navigation.
+        root.addView(buildNav())
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
+            v.setPadding(0, bars.top, 0, 0)
+            insets
+        }
+        // The nav bar itself pads for the gesture bar.
+        navBar.setOnApplyWindowInsetsListener { v, insets ->
+            val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
+            v.setPadding(0, dp(6), 0, bars.bottom + dp(6))
+            insets
+        }
+
+        setContentView(root)
+        selectTab(0)
+        refreshStatus()
+        log("Ready.")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (pendingBubbleEnable) {
+            pendingBubbleEnable = false
+            if (VoiceBubble.canDraw(this)) {
+                VoiceBubble.setEnabled(this, true)
+                BridgeService.start(this)
+            }
+        }
+        refreshStatus()
+        if (::agentHistoryBox.isInitialized && currentTab == 3) refreshAgent()
+    }
+
+    private lateinit var navBar: LinearLayout
+
+    private fun buildNav(): LinearLayout {
+        navBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(navFill)
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        val tabs = listOf(
+            Triple(R.drawable.ic_nav_status, "Status", 0),
+            Triple(R.drawable.ic_nav_devices, "Devices", 1),
+            Triple(R.drawable.ic_nav_relay, "Relay", 2),
+            Triple(R.drawable.ic_nav_agent, "Agent", 3),
+            Triple(R.drawable.ic_nav_more, "More", 4)
+        )
+        for ((icon, label, index) in tabs) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setPadding(0, dp(4), 0, dp(2))
+                isClickable = true
+                setOnClickListener { selectTab(index) }
+            }
+            val iconWrap = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(52), dp(30))
+            }
+            val iv = ImageView(this).apply {
+                setImageResource(icon)
+                layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+            }
+            iconWrap.addView(iv)
+            item.addView(iconWrap)
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 11f
+                gravity = Gravity.CENTER
+            }
+            item.addView(tv)
+            navItems.add(item)
+            navIcons.add(iv)
+            navLabels.add(tv)
+            navBar.addView(item)
+        }
+        return navBar
+    }
+
+    private fun selectTab(index: Int) {
+        currentTab = index
+        pages.forEachIndexed { i, p -> p.visibility = if (i == index) View.VISIBLE else View.GONE }
+        navItems.forEachIndexed { i, item ->
+            val active = i == index
+            val wrap = item.getChildAt(0) as FrameLayout
+            wrap.background = if (active) pillDrawable(Color.argb(38, 56, 225, 255), Color.TRANSPARENT) else null
+            navIcons[i].setColorFilter(if (active) accent else textSecondary)
+            navLabels[i].setTextColor(if (active) accent else textSecondary)
+            navLabels[i].typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+    }
+
+    private fun page(build: (LinearLayout) -> Unit): ScrollView {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(4), dp(20), dp(24))
+        }
+        build(content)
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(bg)
+            addView(content)
+        }
+        pages.add(scroll)
+        return scroll
+    }
+
+    // --- pages ---------------------------------------------------------------
+
+    private fun buildStatusPage(): ScrollView = page { root ->
+        // Hero: server state + the one primary action.
+        val hero = card(root, null)
+        val heroRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val heroDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginEnd = dp(12) }
+        }
+        // Reuse the header dot painter for the hero by mirroring state in
+        // refreshStatus through serverDot; the hero gets its own dot view.
+        heroDot.tag = "heroDot"
+        heroDots.add(heroDot)
+        heroRow.addView(heroDot)
+        val heroTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        heroState = TextView(this).apply {
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+        }
+        heroDetail = TextView(this).apply {
+            textSize = 13f
+            setTextColor(textSecondary)
+        }
+        heroTexts.addView(heroState)
+        heroTexts.addView(heroDetail)
+        heroRow.addView(heroTexts)
+        hero.addView(heroRow)
+        serverToggle = pillButton("Start server", primary = true) {
+            if (BridgeService.isRunning()) {
+                confirm("Stop the bridge server?", "The agent loses control of this phone and the TV until the server is started again.", "Stop") {
+                    BridgeService.stop(this@MainActivity)
+                    log("Server stopped.")
+                    delayedRefresh()
+                }
+            } else {
+                BridgeService.start(this)
+                log("Server start requested.")
+                delayedRefresh()
+            }
+        }
+        hero.addView(buttonRow(serverToggle))
+
+        // Token: masked by default, actions as icon chips.
+        val tokenCard = card(root, "BRIDGE TOKEN")
+        tokenView = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setTextColor(textSecondary)
+        }
+        tokenCard.addView(tokenView)
+        tokenToggle = pillButton("Show") {
+            tokenShown = !tokenShown
+            tokenToggle.text = if (tokenShown) "Hide" else "Show"
+            refreshStatus()
+        }
+        tokenCard.addView(buttonRow(
+            tokenToggle,
+            pillButton("Copy") {
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm.setPrimaryClip(ClipData.newPlainText("bifrost token", Connections.token(this)))
+                log("Token copied to clipboard.")
+            }
+        ))
+        tokenCard.addView(TextView(this).apply {
+            text = "Anyone with this token can drive the bridge on a reachable network. Rotation lives under More → Security."
+            textSize = 12f
+            setTextColor(textSecondary)
+            setPadding(0, dp(10), 0, 0)
+        })
+
+        // Log.
+        val logCard = card(root, "LOG")
+        logView = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(textSecondary)
+        }
+        logScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220))
+            addView(logView)
+        }
+        logCard.addView(logScroll)
+    }
+
+    private val heroDots = mutableListOf<View>()
+
+    private fun buildDevicesPage(): ScrollView = page { root ->
+        val devicesCard = card(root, "LINKED DEVICES")
+        phoneDot = dot()
+        phoneState = deviceState()
+        phoneDetail = deviceDetail()
+        phoneEditValue = TextView(this)
+        devicesCard.addView(deviceBlock(
+            icon = R.drawable.ic_nav_devices,
+            dotView = phoneDot, name = "This phone", state = phoneState, detail = phoneDetail,
+            editValue = phoneEditValue,
+            onTest = { testPhone() },
+            onDisconnect = {
+                confirm("Disconnect phone?", "Drops the live ADB connection to this phone. The bridge server keeps running and can reconnect.", "Disconnect") {
+                    thread {
+                        Connections.disconnectPhone()
+                        phoneModel = null
+                        log("Phone disconnected.")
+                        runOnUiThread { refreshStatus() }
+                    }
+                }
+            },
+            onEdit = { showPhonePortDialog() },
+            editLabel = "Connect port"
+        ))
+        devicesCard.addView(divider())
+        tvDot = dot()
+        tvState = deviceState()
+        tvDetail = deviceDetail()
+        tvEditValue = TextView(this)
+        devicesCard.addView(deviceBlock(
+            icon = R.drawable.ic_tv,
+            dotView = tvDot, name = "TV", state = tvState, detail = tvDetail,
+            editValue = tvEditValue,
+            onTest = { testTv() },
+            onDisconnect = {
+                confirm("Disconnect TV?", "Drops the live ADB connection to the TV. The bridge server keeps running and can reconnect.", "Disconnect") {
+                    thread {
+                        Connections.disconnectTv()
+                        tvModel = null
+                        log("TV disconnected.")
+                        runOnUiThread { refreshStatus() }
+                    }
+                }
+            },
+            onEdit = { showTvEndpointDialog() },
+            editLabel = "Endpoint"
+        ))
+        devicesCard.addView(buttonRow(
+            pillButton("Forget TV", danger = true) {
+                confirm(
+                    "Forget TV?",
+                    "Disconnects the TV and resets its endpoint to the default. To fully revoke this app, also forget Bifröst on the TV itself: Wireless debugging → Paired devices.",
+                    "Forget"
+                ) {
+                    thread {
+                        Connections.forgetTv(this@MainActivity)
+                        tvModel = null
+                        log("TV forgotten on the app side.")
+                        runOnUiThread { refreshStatus() }
+                    }
+                }
+            }
+        ))
+
+        val pairCard = card(root, "PAIRING")
+        pairCard.addView(TextView(this).apply {
+            text = "Pairing is the one step that needs a human: the six-digit code exists only on the target's Wireless debugging screen."
+            textSize = 13f
+            setTextColor(textSecondary)
+        })
+        pairCard.addView(buttonRow(
+            pillButton("Pair a device", primary = true) { showPairSheet() }
+        ))
+    }
+
+    private fun buildRelayPage(): ScrollView = page { root ->
+        val relayCard = card(root, "CLOUD RELAY")
+        relayState = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        relayCard.addView(relayState)
+        relayUrlField = EditText(this).apply {
+            setText(Connections.relayUrl(this@MainActivity))
+            hint = "Relay URL (https://...)"
+            textSize = 14f
+            typeface = Typeface.MONOSPACE
+            setTextColor(textPrimary)
+            setHintTextColor(textSecondary)
+            background = fieldDrawable()
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+            addTextChangedListener(simpleWatcher { updateRelayControls() })
+        }
+        relayCard.addView(relayUrlField)
+        relayHint = TextView(this).apply {
+            textSize = 12f
+            setTextColor(amber)
+            setPadding(dp(2), dp(6), 0, 0)
+        }
+        relayCard.addView(relayHint)
+        enableRelayButton = pillButton("Enable relay", primary = true) {
+            RelayClient.setEnabled(this@MainActivity, true)
+            log("Relay enabled.")
+            delayedRefresh()
+        }
+        saveRelayButton = pillButton("Save relay URL") {
+            RelayClient.setUrl(this@MainActivity, relayUrlField.text.toString())
+            log("Relay URL saved.")
+            refreshStatus()
+        }
+        relayCard.addView(buttonRow(saveRelayButton, enableRelayButton))
+        relayCard.addView(buttonRow(
+            pillButton("Disable relay") {
+                confirm("Disable the cloud relay?", "The agent will only reach this bridge through the local network or VPN until it is enabled again.", "Disable") {
+                    RelayClient.setEnabled(this@MainActivity, false)
+                    log("Relay disabled.")
+                    delayedRefresh()
+                }
+            }
+        ))
+
+        // Progressive disclosure: the explainer stays collapsed.
+        val howTitle = TextView(this).apply {
+            text = "How the relay works ›"
+            textSize = 13f
+            setTextColor(accent)
+            setPadding(0, dp(14), 0, 0)
+            isClickable = true
+        }
+        val howBody = TextView(this).apply {
+            text = "When on, the app polls the relay for commands, so the agent can reach this bridge on any internet connection, no VPN needed. The local server keeps working as the fast path at home. The relay stores only a hash of the bridge token, never the token itself."
+            textSize = 13f
+            setTextColor(textSecondary)
+            setPadding(0, dp(6), 0, 0)
+            visibility = View.GONE
+        }
+        howTitle.setOnClickListener {
+            val open = howBody.visibility == View.VISIBLE
+            howBody.visibility = if (open) View.GONE else View.VISIBLE
+            howTitle.text = if (open) "How the relay works ›" else "How the relay works ⌄"
+        }
+        relayCard.addView(howTitle)
+        relayCard.addView(howBody)
+
+        val keyCard = card(root, "END-TO-END ENCRYPTION")
+        keyCard.addView(TextView(this).apply {
+            text = "With a key set, relay commands and results travel as AES-256-GCM ciphertext; the relay never sees plaintext, and plaintext commands are refused. The key is shared only between this app and the agent."
+            textSize = 13f
+            setTextColor(textSecondary)
+        })
+        relayKeyField = EditText(this).apply {
+            setText(Connections.relayKey(this@MainActivity))
+            hint = "Base64 key shared with the agent (blank = off)"
+            textSize = 13f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setTextColor(textPrimary)
+            setHintTextColor(textSecondary)
+            background = fieldDrawable()
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+            addTextChangedListener(simpleWatcher { updateRelayControls() })
+        }
+        keyCard.addView(relayKeyField)
+        saveKeyButton = pillButton("Save key") {
+            val value = relayKeyField.text.toString().trim()
+            Connections.setRelayKey(this@MainActivity, value)
+            log(
+                if (RelayCrypto.hasKey(this@MainActivity)) "Encryption key saved (E2E on)."
+                else if (value.isEmpty()) "Encryption key cleared (E2E off)."
+                else "Key saved but invalid: it must decode to 32 bytes."
+            )
+            refreshStatus()
+        }
+        keyCard.addView(buttonRow(saveKeyButton))
+    }
+
+    private fun buildAgentPage(): ScrollView = page { root ->
+        // Speaker icons animate while their reply is read aloud, and
+        // tapping the playing one stops it; refresh on each transition.
+        Inbox.onSpeakingChanged = {
+            runOnUiThread {
+                if (::agentHistoryBox.isInitialized && currentTab == 3) refreshAgent()
+            }
+        }
+        val inboxCard = card(root, "AGENT INBOX")
+        agentState = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        inboxCard.addView(agentState)
+        agentNote = TextView(this).apply {
+            textSize = 12f
+            setTextColor(amber)
+            setPadding(dp(2), dp(6), 0, 0)
+        }
+        inboxCard.addView(agentNote)
+        // Composer: text field + one round icon button. The button is the
+        // microphone (push-to-talk: hold to speak, release to send) and
+        // becomes a send button while the field has text.
+        val composerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        composerField = EditText(this).apply {
+            hint = "Type or tap the mic\u2026"
+            textSize = 14f
+            setTextColor(textPrimary)
+            setHintTextColor(textSecondary)
+            background = fieldDrawable()
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addTextChangedListener(simpleWatcher { updateComposerButton() })
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND) {
+                    sendTypedInstruction()
+                    true
+                } else false
+            }
+        }
+        composerRow.addView(composerField)
+        // The button lives in a fixed 58dp box with a pulse ring behind it:
+        // the listening animation plays entirely inside the reserved box,
+        // so no ancestor can clip the circle while it animates.
+        val buttonWrap = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply { marginStart = dp(4) }
+        }
+        pulseRing = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(2), accent)
+            }
+            alpha = 0f
+            layoutParams = FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER)
+        }
+        buttonWrap.addView(pulseRing)
+        composerButton = ImageView(this).apply {
+            setImageResource(R.drawable.ic_mic)
+            setColorFilter(textPrimary)
+            background = pillDrawable(Color.rgb(30, 39, 53), cardStroke)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER)
+            isClickable = true
+            // Toggle, not push-to-talk: one tap starts listening, the next
+            // tap stops and sends. With text in the field it sends instead.
+            setOnClickListener {
+                when {
+                    !composerField.text.isNullOrBlank() -> sendTypedInstruction()
+                    listening -> if (micToggleAllowed()) stopListening()
+                    else -> if (micToggleAllowed()) startListening()
+                }
+            }
+        }
+        buttonWrap.addView(composerButton)
+        composerRow.addView(buttonWrap)
+        inboxCard.addView(composerRow)
+        composerStatus = TextView(this).apply {
+            textSize = 12f
+            setTextColor(textSecondary)
+            setPadding(dp(2), dp(8), 0, 0)
+            visibility = View.GONE
+        }
+        inboxCard.addView(composerStatus)
+        inboxCard.addView(TextView(this).apply {
+            text = "Instructions travel end-to-end encrypted through the relay; the agent carries them out and replies here."
+            textSize = 12f
+            setTextColor(textSecondary)
+            setPadding(0, dp(10), 0, 0)
+        })
+
+        val historyCard = card(root, "HISTORY")
+        agentHistoryBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        historyCard.addView(agentHistoryBox)
+
+        val settings = card(root, "SETTINGS")
+        agentMasterSwitch = Switch(this)
+        settings.addView(switchRow(
+            "Accept voice instructions",
+            "Master switch for the agent inbox",
+            agentMasterSwitch
+        ) { on ->
+            Inbox.setMaster(this@MainActivity, on)
+            refreshAgent()
+        })
+        readAloudSwitch = Switch(this)
+        settings.addView(switchRow(
+            "Read replies aloud",
+            "When off, replies arrive as notifications",
+            readAloudSwitch
+        ) { on ->
+            Inbox.setReadAloud(this@MainActivity, on)
+        })
+        // Agent label: a tappable value line, same pattern as Devices.
+        val labelRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            setPadding(0, dp(10), 0, dp(2))
+            setOnClickListener { showAgentLabelSheet() }
+        }
+        val labelTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        labelTexts.addView(TextView(this).apply {
+            text = "Agent label"
+            textSize = 15f
+            setTextColor(textPrimary)
+        })
+        agentLabelValue = TextView(this).apply {
+            textSize = 12f
+            setTextColor(textSecondary)
+        }
+        labelTexts.addView(agentLabelValue)
+        labelRow.addView(labelTexts)
+        labelRow.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_edit)
+            setColorFilter(textSecondary)
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
+        })
+        settings.addView(labelRow)
+        // Speech language: the recognizer defaults to English on many
+        // devices regardless of the system locale, so the language is
+        // selectable and passed explicitly to the recognizer.
+        val langRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            setPadding(0, dp(10), 0, dp(2))
+            setOnClickListener { showSpeechLangSheet() }
+        }
+        val langTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        langTexts.addView(TextView(this).apply {
+            text = "Speech language"
+            textSize = 15f
+            setTextColor(textPrimary)
+        })
+        speechLangValue = TextView(this).apply {
+            textSize = 12f
+            setTextColor(textSecondary)
+        }
+        langTexts.addView(speechLangValue)
+        langRow.addView(langTexts)
+        langRow.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_edit)
+            setColorFilter(textSecondary)
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
+        })
+        settings.addView(langRow)
+        bubbleSwitch = Switch(this)
+        settings.addView(switchRow(
+            "Floating voice bubble",
+            "Tap it, speak, and the instruction sends when you stop",
+            bubbleSwitch
+        ) { on -> onBubbleToggle(on) })
+        settings.addView(actionRow(
+            icon = R.drawable.ic_close,
+            title = "Clear instruction history",
+            subtitle = "Removes the local history on this phone"
+        ) {
+            confirm(
+                "Clear instruction history?",
+                "The local history on this phone is removed. Instructions already delivered to the relay are not affected.",
+                "Clear"
+            ) {
+                Inbox.clearHistory(this@MainActivity)
+                refreshAgent()
+            }
+        })
+    }
+
+    private fun switchRow(
+        label: String,
+        subtitle: String?,
+        switch: Switch,
+        onChange: (Boolean) -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        texts.addView(TextView(this).apply {
+            text = label
+            textSize = 15f
+            setTextColor(textPrimary)
+        })
+        if (subtitle != null) {
+            texts.addView(TextView(this).apply {
+                text = subtitle
+                textSize = 12f
+                setTextColor(textSecondary)
+            })
+        }
+        row.addView(texts)
+        switch.setOnCheckedChangeListener { _, checked -> onChange(checked) }
+        row.addView(switch)
+        return row
+    }
+
+    private fun refreshAgent() {
+        if (!::agentHistoryBox.isInitialized) return
+        speakerAnimators.forEach { it.cancel() }
+        speakerAnimators.clear()
+        val master = Inbox.masterOn(this)
+        val relayOn = Connections.relayEnabled(this) &&
+            Connections.relayUrl(this).isNotBlank()
+        val hasKey = RelayCrypto.hasKey(this)
+        agentState.text = when {
+            !master -> "Agent inbox: Paused"
+            !relayOn -> "Agent inbox: Relay not configured"
+            else -> "Agent inbox: Active"
+        }
+        agentState.setTextColor(if (master && relayOn) green else textSecondary)
+        agentNote.text = when {
+            !master -> "Turn on \u201CAccept voice instructions\u201D below to use the inbox."
+            !relayOn -> "Set the relay URL and enable the cloud relay in the Relay tab."
+            !hasKey -> "Set the encryption key in the Relay tab: instructions are always end-to-end encrypted."
+            else -> ""
+        }
+        agentNote.visibility = if (agentNote.text.isEmpty()) View.GONE else View.VISIBLE
+        val composerReady = master && relayOn && hasKey
+        if (::composerField.isInitialized) {
+            composerField.isEnabled = composerReady
+            composerButton.isEnabled = composerReady
+            composerButton.alpha = if (composerReady) 1f else 0.45f
+        }
+        if (agentMasterSwitch.isChecked != master) {
+            agentMasterSwitch.setOnCheckedChangeListener(null)
+            agentMasterSwitch.isChecked = master
+            agentMasterSwitch.setOnCheckedChangeListener { _, on ->
+                Inbox.setMaster(this, on)
+                refreshAgent()
+            }
+        }
+        val readAloud = Inbox.readAloud(this)
+        if (readAloudSwitch.isChecked != readAloud) {
+            readAloudSwitch.setOnCheckedChangeListener(null)
+            readAloudSwitch.isChecked = readAloud
+            readAloudSwitch.setOnCheckedChangeListener { _, on ->
+                Inbox.setReadAloud(this, on)
+            }
+        }
+        agentLabelValue.text = Inbox.agentLabel(this)
+        if (::speechLangValue.isInitialized) {
+            speechLangValue.text = Inbox.speechLangLabel(Inbox.speechLang(this))
+        }
+        if (::bubbleSwitch.isInitialized) {
+            bubbleSwitch.isChecked =
+                VoiceBubble.isEnabled(this) && VoiceBubble.canDraw(this)
+        }
+
+        // History list.
+        agentHistoryBox.removeAllViews()
+        val items = Inbox.history(this)
+        if (items.length() == 0) {
+            agentHistoryBox.addView(TextView(this).apply {
+                text = "No instructions yet."
+                textSize = 13f
+                setTextColor(textSecondary)
+            })
+            return
+        }
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            if (i > 0) agentHistoryBox.addView(divider())
+            agentHistoryBox.addView(historyItem(
+                instrText = item.optString("text"),
+                status = item.optString("status"),
+                reply = item.optString("reply"),
+                itemId = item.optString("id")
+            ))
+        }
+    }
+
+    private fun historyItem(
+        instrText: String,
+        status: String,
+        reply: String,
+        itemId: String
+    ): LinearLayout {
+        val block = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(2), 0, dp(2))
+        }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        top.addView(TextView(this).apply {
+            text = instrText
+            textSize = 14f
+            setTextColor(textPrimary)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val (pillLabel, tone) = when (status) {
+            "claimed" -> "Received" to accent
+            "done" -> "Done" to green
+            "failed" -> "Failed" to red
+            else -> "Waiting" to amber
+        }
+        top.addView(TextView(this).apply {
+            text = pillLabel
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(tone)
+            background = pillDrawable(
+                Color.argb(38, Color.red(tone), Color.green(tone), Color.blue(tone)),
+                Color.TRANSPARENT
+            )
+            setPadding(dp(9), dp(3), dp(9), dp(3))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(10) }
+        })
+        block.addView(top)
+        if (reply.isNotEmpty()) {
+            val replyRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
+                setPadding(0, dp(6), 0, 0)
+            }
+            replyRow.addView(TextView(this).apply {
+                text = reply
+                textSize = 13f
+                setTextColor(textSecondary)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            val playing = Inbox.isSpeaking(itemId)
+            replyRow.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_speaker)
+                setColorFilter(if (playing) accent else textSecondary)
+                isClickable = true
+                setPadding(dp(6), dp(2), dp(2), dp(2))
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginStart = dp(6) }
+                if (playing) {
+                    // Pulse while this reply is being read aloud.
+                    val anim = android.animation.ValueAnimator.ofFloat(1f, 1.3f).apply {
+                        duration = 420
+                        repeatMode = android.animation.ValueAnimator.REVERSE
+                        repeatCount = android.animation.ValueAnimator.INFINITE
+                        addUpdateListener { a ->
+                            val v = a.animatedValue as Float
+                            scaleX = v
+                            scaleY = v
+                        }
+                        start()
+                    }
+                    speakerAnimators.add(anim)
+                }
+                setOnClickListener {
+                    // Tap while playing stops the audio; otherwise replay.
+                    if (Inbox.isSpeaking(itemId)) {
+                        Inbox.stopSpeaking()
+                    } else {
+                        Inbox.speak(this@MainActivity, reply, itemId)
+                    }
+                }
+            })
+            block.addView(replyRow)
+        }
+        return block
+    }
+
+    /** The bubble needs the draw-over-other-apps permission; without it
+     *  the toggle routes to the system settings screen and completes on
+     *  return (see onResume). */
+    private fun onBubbleToggle(on: Boolean) {
+        if (!on) {
+            VoiceBubble.setEnabled(this, false)
+            VoiceBubble.sync()
+            return
+        }
+        if (!VoiceBubble.canDraw(this)) {
+            pendingBubbleEnable = true
+            try {
+                startActivity(
+                    Intent(
+                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (e: Exception) {
+                pendingBubbleEnable = false
+            }
+            refreshAgent()
+            return
+        }
+        VoiceBubble.setEnabled(this, true)
+        BridgeService.start(this)
+        VoiceBubble.sync()
+    }
+
+    private fun showSpeechLangSheet() {
+        bottomSheet("Speech language") { sheet ->
+            val current = Inbox.speechLang(this@MainActivity)
+            for (code in listOf("system", "es-MX", "en-US")) {
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    setPadding(0, dp(12), 0, dp(12))
+                    setOnClickListener {
+                        Inbox.setSpeechLang(this@MainActivity, code)
+                        dismissSheetOf(it)
+                        refreshAgent()
+                    }
+                }
+                row.addView(TextView(this@MainActivity).apply {
+                    text = Inbox.speechLangLabel(code)
+                    textSize = 15f
+                    setTextColor(textPrimary)
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                    )
+                })
+                if (code == current) {
+                    row.addView(ImageView(this@MainActivity).apply {
+                        setImageResource(R.drawable.ic_check)
+                        setColorFilter(accent)
+                        layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+                    })
+                }
+                sheet.addView(row)
+            }
+        }
+    }
+
+    private fun showAgentLabelSheet() {
+        bottomSheet("Agent label") { sheet ->
+            val field = sheetField("Label").apply {
+                setText(Inbox.agentLabel(this@MainActivity))
+            }
+            sheet.addView(field)
+            sheet.addView(buttonRow(
+                pillButton("Cancel") { dismissSheetOf(it) },
+                pillButton("Save", primary = true) {
+                    val value = field.text.toString().trim()
+                    if (value.isNotEmpty()) Inbox.setAgentLabel(this@MainActivity, value)
+                    dismissSheetOf(it)
+                    refreshAgent()
+                }
+            ))
+        }
+    }
+
+    // --- composer: push-to-talk + typed instructions ----------------------
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_RECORD_AUDIO && pendingTalk) {
+            pendingTalk = false
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                setComposerStatus("Microphone ready: tap the mic button to talk.", accent)
+            } else {
+                audioDenied = true
+                setComposerStatus("Microphone off: type your instruction instead.", amber)
+            }
+        }
+    }
+
+    private fun setComposerStatus(text: String, color: Int) {
+        if (!::composerStatus.isInitialized) return
+        composerStatus.text = text
+        composerStatus.setTextColor(color)
+        composerStatus.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun updateComposerButton() {
+        if (!::composerButton.isInitialized) return
+        val hasText = !composerField.text.isNullOrBlank()
+        composerButton.setImageResource(
+            when {
+                listening -> R.drawable.ic_stop
+                hasText -> R.drawable.ic_send
+                else -> R.drawable.ic_mic
+            }
+        )
+    }
+
+    /** Debounce: a second tap within 700 ms of toggling is ignored, so a
+     *  doubled tap event can't start and instantly stop the recording. */
+    private fun micToggleAllowed(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastMicToggleMs < 700) return false
+        lastMicToggleMs = now
+        return true
+    }
+
+    private fun composerBlockedReason(): String? {
+        if (!Inbox.masterOn(this)) return "The inbox is paused."
+        if (!Connections.relayEnabled(this) || Connections.relayUrl(this).isBlank()) {
+            return "Configure and enable the cloud relay first."
+        }
+        if (!RelayCrypto.hasKey(this)) return "Set the encryption key in the Relay tab first."
+        return null
+    }
+
+    private fun sendTypedInstruction() {
+        val text = composerField.text.toString().trim()
+        if (text.isEmpty()) return
+        composerBlockedReason()?.let {
+            setComposerStatus(it, amber)
+            return
+        }
+        sendInstruction(text, clearField = true)
+    }
+
+    private fun sendInstruction(text: String, clearField: Boolean) {
+        setComposerStatus("Sending\u2026", textSecondary)
+        Inbox.send(this, text) { ok, err ->
+            runOnUiThread {
+                if (ok) {
+                    if (clearField && ::composerField.isInitialized) composerField.text.clear()
+                    setComposerStatus("Sent.", green)
+                    log("Instruction sent to the agent.")
+                    refreshAgent()
+                } else {
+                    setComposerStatus(err ?: "Send failed.", amber)
+                }
+            }
+        }
+    }
+
+    private fun startListening() {
+        composerBlockedReason()?.let {
+            setComposerStatus(it, amber)
+            return
+        }
+        val granted = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            if (!audioDenied) {
+                pendingTalk = true
+                requestPermissions(
+                    arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_RECORD_AUDIO
+                )
+            } else {
+                setComposerStatus("Microphone off: type your instruction instead.", amber)
+            }
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            setComposerStatus(
+                "Speech recognition is not available on this device; type instead.", amber
+            )
+            return
+        }
+        listening = true
+        startPulse()
+        updateComposerButton()
+        setComposerStatus("Listening\u2026 tap again to stop.", accent)
+        recognizer?.destroy()
+        recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onResults(results: Bundle?) {
+                    listening = false
+                    stopPulse()
+                    updateComposerButton()
+                    val best = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                    if (!best.isNullOrBlank()) {
+                        // Transcribe into the field; sending stays manual so
+                        // the user can review or edit before it goes out.
+                        composerField.setText(best.trim())
+                        composerField.setSelection(composerField.text.length)
+                        updateComposerButton()
+                        setComposerStatus("Transcribed. Review it, then tap send.", green)
+                    } else {
+                        setComposerStatus("Didn't catch that. Try again, or type it.", amber)
+                    }
+                }
+
+                override fun onPartialResults(partial: Bundle?) {
+                    val best = partial
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                    if (!best.isNullOrBlank()) {
+                        setComposerStatus("Listening: $best", accent)
+                    }
+                }
+
+                override fun onError(error: Int) {
+                    // Recognizer busy (a previous session is still tearing
+                    // down): retry the start instead of dying, so a quick
+                    // toggle sequence can't kill the new session.
+                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY &&
+                        listening && recognizerRetries < 2
+                    ) {
+                        recognizerRetries++
+                        android.os.Handler(android.os.Looper.getMainLooper())
+                            .postDelayed({ if (listening) startListening() }, 350)
+                        return
+                    }
+                    stopPulse()
+                    listening = false
+                    recognizerRetries = 0
+                    updateComposerButton()
+                    setComposerStatus(
+                        "Didn't catch that (error $error). Try again, or type it.", amber
+                    )
+                }
+
+                override fun onReadyForSpeech(params: Bundle?) {
+                    recognizerRetries = 0
+                }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                )
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                // NOTE: no EXTRA_PREFER_OFFLINE. Forcing offline made the
+                // session die instantly whenever the selected language had
+                // no offline model installed (e.g. Spanish), which looked
+                // exactly like the mic tap toggling itself back off.
+                // The recognizer falls back to English on many devices when
+                // no language is passed; send the user's pick explicitly.
+                val lang = Inbox.speechLang(this@MainActivity)
+                if (lang != "system") {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                }
+            })
+        }
+    }
+
+    private fun stopListening() {
+        stopPulse()
+        listening = false
+        updateComposerButton()
+        setComposerStatus("Transcribing\u2026", textSecondary)
+        try {
+            recognizer?.stopListening()
+        } catch (e: Exception) {
+            // Results may still arrive; nothing to do if it already stopped.
+        }
+    }
+
+    /** Expanding ring inside the reserved 58dp box while listening. */
+    private fun startPulse() {
+        composerButton.background = pillDrawable(Color.rgb(140, 40, 52), Color.TRANSPARENT)
+        pulseAnimator?.cancel()
+        pulseRing.scaleX = 0.79f
+        pulseRing.scaleY = 0.79f
+        pulseAnimator = android.animation.ValueAnimator.ofFloat(0.79f, 1f).apply {
+            duration = 900
+            repeatMode = android.animation.ValueAnimator.RESTART
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            addUpdateListener { anim ->
+                val v = anim.animatedValue as Float
+                pulseRing.scaleX = v
+                pulseRing.scaleY = v
+                pulseRing.alpha = 1.1f - v
+            }
+            start()
+        }
+    }
+
+    private fun stopPulse() {
+        pulseAnimator?.cancel()
+        pulseAnimator = null
+        if (::pulseRing.isInitialized) {
+            pulseRing.alpha = 0f
+            pulseRing.scaleX = 0.79f
+            pulseRing.scaleY = 0.79f
+        }
+        if (::composerButton.isInitialized) {
+            composerButton.background = pillDrawable(Color.rgb(30, 39, 53), cardStroke)
+        }
+    }
+
+    private fun buildMorePage(): ScrollView = page { root ->
+        val security = card(root, "SECURITY")
+        security.addView(actionRow(
+            icon = R.drawable.ic_refresh,
+            title = "Rotate token",
+            subtitle = "Invalidate the current bridge token and mint a new one",
+            onClick = {
+                confirm(
+                    "Rotate the bridge token?",
+                    "The old token stops working immediately. The agent loses access until it receives the new token, and the relay's stored token hash must be updated to match.",
+                    "Rotate"
+                ) {
+                    Connections.regenerateToken(this@MainActivity)
+                    tokenShown = false
+                    log("Token rotated. Show the new token and share it with the agent.")
+                    refreshStatus()
+                }
+            }
+        ))
+        security.addView(divider())
+        directBootState = TextView(this).apply {
+            textSize = 12f
+            setTextColor(textSecondary)
+        }
+        security.addView(actionRow(
+            icon = R.drawable.ic_power,
+            title = "Direct boot",
+            subtitleView = directBootState,
+            onClick = {
+                if (DirectBoot.isEnabled(this@MainActivity)) {
+                    confirm(
+                        "Turn Direct boot off?",
+                        "After a reboot, the bridge will stay down until the first unlock, as before. The bridge token moves back to credential-protected storage.",
+                        "Turn off"
+                    ) {
+                        Connections.setDirectBoot(this@MainActivity, false)
+                        log("Direct boot off.")
+                        refreshStatus()
+                    }
+                } else {
+                    confirm(
+                        "Turn Direct boot on?",
+                        "After a reboot, the relay heartbeat (ping and panic only) starts before the first unlock, so a lost phone can still check in and be killed remotely. No server, no device control until you unlock. The bridge token moves to device-protected storage, which is encrypted with a device key rather than your credentials.",
+                        "Turn on"
+                    ) {
+                        Connections.setDirectBoot(this@MainActivity, true)
+                        log("Direct boot on. Token migrated to device-protected storage.")
+                        refreshStatus()
+                    }
+                }
+            }
+        ))
+        security.addView(divider())
+        security.addView(actionRow(
+            icon = R.drawable.ic_shield,
+            title = "Panic command",
+            subtitle = "Remote self-destruct: relay off, ADB identity wiped, token rotated",
+            onClick = {
+                confirm(
+                    "About the panic command",
+                    "Panic is sent by the agent, not from this screen, so a thief holding the phone cannot trigger or block it. On panic the bridge confirms, then disables the relay, disconnects both devices, wipes its ADB identity (pairings become useless), clears the encryption key, rotates the token and stops the service.",
+                    "Got it"
+                ) {}
+            }
+        ))
+
+        val about = card(root, "ABOUT")
+        val version = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (e: Exception) {
+            "?"
+        }
+        about.addView(TextView(this).apply {
+            text = "Bifröst $version · mx.xcv.bifrost"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+        })
+        about.addView(TextView(this).apply {
+            text = "Hosts a token-gated HTTP bridge on port ${BridgeServer.PORT} and drives this phone and a TV over ADB (TLS, own pairing identity)."
+            textSize = 13f
+            setTextColor(textSecondary)
+            setPadding(0, dp(6), 0, 0)
+        })
+        about.addView(buttonRow(
+            pillButton("README") {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/LuisAnaya/bifrost/blob/main/README.md")))
+            }
+        ))
+        about.addView(TextView(this).apply {
+            text = "ADB client: libadb-android (Apache-2.0 election) · Conscrypt bundled for Android 17 pairing"
+            textSize = 11f
+            setTextColor(textSecondary)
+            setPadding(0, dp(8), 0, 0)
+        })
+    }
+
+    // --- view factories ------------------------------------------------------
+
+    private fun card(parent: LinearLayout, title: String?): LinearLayout {
+        val c = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(cardFill)
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), cardStroke)
+            }
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(14) }
+        }
+        if (title != null) {
+            c.addView(TextView(this).apply {
+                text = title
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                letterSpacing = 0.18f
+                setTextColor(textSecondary)
+                setPadding(0, 0, 0, dp(10))
+            })
+        }
+        parent.addView(c)
+        return c
+    }
+
+    private fun pillDrawable(fill: Int, stroke: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = dp(999).toFloat()
+        setStroke(dp(1), stroke)
+    }
+
+    private fun fieldDrawable(): GradientDrawable = GradientDrawable().apply {
+        setColor(fieldFill)
+        cornerRadius = dp(12).toFloat()
+        setStroke(dp(1), cardStroke)
+    }
+
+    private fun pillButton(label: String, primary: Boolean = false, danger: Boolean = false, onClick: (View) -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 13f
+            isAllCaps = false
+            // One line, always: a wrapped label grows the pill and clips
+            // against the row (the 1.5.0 "Connect port" bug).
+            maxLines = 1
+            setTextColor(
+                when {
+                    danger -> red
+                    primary -> accent
+                    else -> textPrimary
+                }
+            )
+            background = pillDrawable(
+                if (primary) Color.argb(38, 56, 225, 255) else Color.rgb(30, 39, 53),
+                if (primary) accent else cardStroke
+            )
+            setPadding(dp(14), dp(4), dp(14), dp(4))
+            setOnClickListener(onClick)
+        }
+    }
+
+    private fun buttonRow(vararg buttons: Button): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        buttons.forEachIndexed { i, b ->
+            b.layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { if (i > 0) marginStart = dp(8) }
+            row.addView(b)
+        }
+        return row
+    }
+
+    private fun dot(): View = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
+            marginEnd = dp(10)
+            topMargin = dp(5)
+        }
+    }
+
+    private fun setDot(view: View, color: Int) {
+        view.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+        }
+    }
+
+    private fun deviceState(): TextView = TextView(this).apply {
+        textSize = 12f
+        typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private fun deviceDetail(): TextView = TextView(this).apply {
+        textSize = 12f
+        typeface = Typeface.MONOSPACE
+        setTextColor(textSecondary)
+    }
+
+    private fun deviceBlock(
+        icon: Int,
+        dotView: View,
+        name: String,
+        state: TextView,
+        detail: TextView,
+        editValue: TextView,
+        onTest: () -> Unit,
+        onDisconnect: () -> Unit,
+        onEdit: () -> Unit,
+        editLabel: String
+    ): LinearLayout {
+        val block = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(6))
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        header.addView(ImageView(this).apply {
+            setImageResource(icon)
+            setColorFilter(textSecondary)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                marginEnd = dp(10)
+                topMargin = dp(1)
+            }
+        })
+        header.addView(dotView)
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val nameRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        nameRow.addView(TextView(this).apply {
+            text = name
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+        })
+        state.setPadding(dp(8), dp(2), 0, 0)
+        nameRow.addView(state)
+        texts.addView(nameRow)
+        texts.addView(detail)
+        header.addView(texts)
+        block.addView(header)
+        // The editable value is a tappable line of its own (pencil icon),
+        // not a third button crowding the action row: the value is visible
+        // at a glance and its editor opens on tap.
+        val editRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            setPadding(dp(30), dp(8), 0, dp(2))
+            setOnClickListener { onEdit() }
+        }
+        editRow.addView(TextView(this).apply {
+            text = "$editLabel: "
+            textSize = 12f
+            setTextColor(textSecondary)
+        })
+        editValue.textSize = 12f
+        editValue.typeface = Typeface.MONOSPACE
+        editValue.setTextColor(textPrimary)
+        editRow.addView(editValue)
+        editRow.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_edit)
+            setColorFilter(textSecondary)
+            layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginStart = dp(6) }
+        })
+        block.addView(editRow)
+        block.addView(buttonRow(
+            pillButton("Test") { onTest() },
+            pillButton("Disconnect") { onDisconnect() }
+        ))
+        return block
+    }
+
+    /** A tappable settings-style row: icon, title, subtitle, chevron. */
+    private fun actionRow(
+        icon: Int,
+        title: String,
+        subtitle: String? = null,
+        subtitleView: TextView? = null,
+        onClick: () -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            setPadding(0, dp(8), 0, dp(8))
+            setOnClickListener { onClick() }
+        }
+        row.addView(ImageView(this).apply {
+            setImageResource(icon)
+            setColorFilter(accent)
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(14) }
+        })
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        texts.addView(TextView(this).apply {
+            text = title
+            textSize = 15f
+            setTextColor(textPrimary)
+        })
+        if (subtitleView != null) {
+            texts.addView(subtitleView)
+        } else if (subtitle != null) {
+            texts.addView(TextView(this).apply {
+                text = subtitle
+                textSize = 12f
+                setTextColor(textSecondary)
+            })
+        }
+        row.addView(texts)
+        row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron)
+            setColorFilter(textSecondary)
+            rotation = -90f
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+        })
+        return row
+    }
+
+    private fun divider(): View = View(this).apply {
+        setBackgroundColor(cardStroke)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            topMargin = dp(12)
+            bottomMargin = dp(12)
+        }
+    }
+
+    private fun sheetField(hint: String, number: Boolean = false): EditText = EditText(this).apply {
+        this.hint = hint
+        if (number) inputType = InputType.TYPE_CLASS_NUMBER
+        textSize = 14f
+        setTextColor(textPrimary)
+        setHintTextColor(textSecondary)
+        background = fieldDrawable()
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) }
+    }
+
+    private fun simpleWatcher(after: () -> Unit): android.text.TextWatcher =
+        object : android.text.TextWatcher {
+            override fun afterTextChanged(s: android.text.Editable?) = after()
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        }
+
+    // --- dialogs and sheets ----------------------------------------------------
+
+    /** Dark-styled confirmation dialog for state-breaking actions. */
+    private fun confirm(title: String, message: String, confirmLabel: String, onConfirm: () -> Unit) {
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(20), dp(24), dp(8))
+        }
+        view.addView(TextView(this).apply {
+            text = title
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+        })
+        view.addView(TextView(this).apply {
+            text = message
+            textSize = 14f
+            setTextColor(textSecondary)
+            setPadding(0, dp(8), 0, 0)
+        })
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setView(view)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton(confirmLabel) { _, _ -> onConfirm() }
+            .create()
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
+                setColor(Color.rgb(22, 28, 38))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), cardStroke)
+            })
+            dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(textSecondary)
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)?.setTextColor(accent)
+        }
+        dialog.show()
+    }
+
+    /** Bottom sheet with the glass card look; returns the dialog. */
+    private fun bottomSheet(title: String, build: (LinearLayout) -> Unit): Dialog {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(19, 25, 34))
+                cornerRadii = floatArrayOf(
+                    dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(),
+                    0f, 0f, 0f, 0f
+                )
+                setStroke(dp(1), cardStroke)
+            }
+            setPadding(dp(20), dp(10), dp(20), dp(24))
+        }
+        sheet.addView(View(this).apply {
+            background = pillDrawable(Color.rgb(52, 64, 82), Color.TRANSPARENT)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(14)
+            }
+        })
+        sheet.addView(TextView(this).apply {
+            text = title
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+        })
+        build(sheet)
+        dialog.setContentView(sheet)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.BOTTOM)
+        }
+        activeSheet = dialog
+        dialog.show()
+        return dialog
+    }
+
+    /** Custom select: a field-styled row that opens an option sheet. */
+    private fun selectRow(
+        parent: LinearLayout,
+        label: String,
+        options: List<String>,
+        selected: Int,
+        onSelect: (Int) -> Unit
+    ) {
+        val value = TextView(this).apply {
+            text = options[selected]
+            textSize = 14f
+            setTextColor(textPrimary)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = fieldDrawable()
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+            isClickable = true
+        }
+        row.addView(value)
+        row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron)
+            setColorFilter(textSecondary)
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+        })
+        row.setOnClickListener {
+            var current = options.indexOf(value.text.toString())
+            bottomSheet(label) { sheet ->
+                options.forEachIndexed { i, option ->
+                    val opt = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, dp(13), 0, dp(13))
+                        isClickable = true
+                    }
+                    opt.addView(TextView(this).apply {
+                        text = option
+                        textSize = 15f
+                        setTextColor(textPrimary)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    val check = ImageView(this).apply {
+                        setImageResource(R.drawable.ic_check)
+                        setColorFilter(accent)
+                        layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+                        visibility = if (i == current) View.VISIBLE else View.INVISIBLE
+                    }
+                    opt.addView(check)
+                    opt.setOnClickListener {
+                        value.text = option
+                        onSelect(i)
+                        dismissSheetOf(opt)
+                    }
+                    sheet.addView(opt)
+                    if (i < options.size - 1) sheet.addView(divider())
+                }
+            }
+        }
+        parent.addView(row)
+    }
+
+    private var activeSheet: Dialog? = null
+
+    private fun dismissSheetOf(view: View) {
+        activeSheet?.dismiss()
+        activeSheet = null
+    }
+
+    private fun showPairSheet() {
+        var target = 0
+        lateinit var portField: EditText
+        lateinit var codeField: EditText
+        val dialog = bottomSheet("Pair a device") { sheet ->
+            sheet.addView(TextView(this).apply {
+                text = "Open Wireless debugging on the target and choose “Pair device with pairing code”. Enter the port and code it shows."
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(6), 0, 0)
+            })
+            selectRow(sheet, "Target", listOf("This phone", "TV"), 0) { target = it }
+            portField = sheetField("Pairing port", number = true)
+            sheet.addView(portField)
+            codeField = sheetField("6-digit pairing code", number = true)
+            sheet.addView(codeField)
+            val pairBtn = pillButton("Pair device", primary = true) {
+                val port = portField.text.toString().toIntOrNull()
+                val code = codeField.text.toString().trim()
+                if (port == null || code.length != 6) {
+                    log("Pairing needs the port and the 6-digit code from the dialog.")
+                } else {
+                    activeSheet?.dismiss()
+                    pair(target == 0, port, code)
+                }
+            }
+            sheet.addView(buttonRow(pairBtn))
+        }
+        activeSheet = dialog
+    }
+
+    private fun showPhonePortDialog() {
+        lateinit var field: EditText
+        val dialog = bottomSheet("Phone connect port") { sheet ->
+            sheet.addView(TextView(this).apply {
+                text = "Blank means auto: the app finds the phone's wireless-debugging port itself (cached port first, then discovery). Set it only when auto fails; the port is on the Wireless debugging screen and changes when the toggle flips."
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(6), 0, 0)
+            })
+            field = sheetField("Connect port (blank = auto)", number = true)
+            phoneManualPort?.let { field.setText(it.toString()) }
+            sheet.addView(field)
+            val save = pillButton("Save", primary = true) {
+                phoneManualPort = field.text.toString().toIntOrNull()
+                log("Phone connect port set to ${phoneManualPort?.toString() ?: "auto"}.")
+                activeSheet?.dismiss()
+            }
+            sheet.addView(buttonRow(save))
+        }
+        activeSheet = dialog
+    }
+
+    private fun showTvEndpointDialog() {
+        lateinit var field: EditText
+        val dialog = bottomSheet("TV endpoint") { sheet ->
+            sheet.addView(TextView(this).apply {
+                text = "The TV's wireless-debugging address, host:port. It survives reboots on most TVs; if the TV rotates it, read the new one from its Wireless debugging screen."
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(6), 0, 0)
+            })
+            field = sheetField("host:port").apply {
+                setText(Connections.tvEndpoint(this@MainActivity))
+                typeface = Typeface.MONOSPACE
+            }
+            sheet.addView(field)
+            val save = pillButton("Save endpoint", primary = true) {
+                Connections.setTvEndpoint(this@MainActivity, field.text.toString().trim())
+                log("TV endpoint saved.")
+                activeSheet?.dismiss()
+                refreshStatus()
+            }
+            sheet.addView(buttonRow(save))
+        }
+        activeSheet = dialog
+    }
+
+    // --- state ---------------------------------------------------------------
+
+    private fun refreshStatus() {
+        val running = BridgeService.isRunning()
+        serverPill.text = if (running) "RUNNING · ${BridgeServer.PORT}" else "STOPPED"
+        setDot(serverDot, if (running) green else gray)
+        heroDots.forEach { setDot(it, if (running) green else gray) }
+        heroState.text = if (running) "Bridge running" else "Bridge stopped"
+        heroDetail.text = if (running) {
+            "Listening on port ${BridgeServer.PORT} · token-gated"
+        } else {
+            "Start the server so the agent can reach this phone and the TV."
+        }
+        if (::serverToggle.isInitialized) {
+            serverToggle.text = if (running) "Stop server" else "Start server"
+        }
+        val token = Connections.token(this)
+        tokenView.text = if (tokenShown) token else "••••••••••••••••••••••••"
+
+        val phoneUp = Connections.phone.isConnected
+        setDot(phoneDot, if (phoneUp) green else gray)
+        phoneState.text = if (phoneUp) "CONNECTED" else "NOT CONNECTED"
+        phoneState.setTextColor(if (phoneUp) green else textSecondary)
+        phoneDetail.text = listOfNotNull(
+            Connections.phoneEndpoint ?: "127.0.0.1 (auto)",
+            phoneModel
+        ).joinToString(" · ")
+        if (::phoneEditValue.isInitialized) {
+            phoneEditValue.text = phoneManualPort?.toString() ?: "Auto"
+        }
+
+        val tvUp = Connections.tv.isConnected
+        setDot(tvDot, if (tvUp) green else gray)
+        tvState.text = if (tvUp) "CONNECTED" else "NOT CONNECTED"
+        tvState.setTextColor(if (tvUp) green else textSecondary)
+        tvDetail.text = listOfNotNull(
+            Connections.tvEndpoint(this),
+            tvModel
+        ).joinToString(" · ")
+        if (::tvEditValue.isInitialized) {
+            tvEditValue.text = Connections.tvEndpoint(this)
+        }
+
+        val relayOn = Connections.relayEnabled(this)
+        relayState.text = (if (relayOn) "ON · ${RelayClient.status}" else "OFF") +
+            if (RelayCrypto.hasKey(this)) " · E2E" else ""
+        relayState.setTextColor(if (relayOn) green else textSecondary)
+        if (::directBootState.isInitialized) {
+            directBootState.text = if (DirectBoot.isEnabled(this)) {
+                "On: relay heartbeat (ping and panic) runs before the first unlock"
+            } else {
+                "Off: nothing runs after a reboot until the first unlock"
+            }
+        }
+        updateRelayControls()
+        refreshAgent()
+    }
+
+    /**
+     * Enable relay is only active when a URL is actually saved and the
+     * field matches it. Unsaved edits and the already-on state disable
+     * the button and say why, instead of enabling against a stale value.
+     */
+    private fun updateRelayControls() {
+        if (!::enableRelayButton.isInitialized) return
+        val saved = Connections.relayUrl(this)
+        val field = relayUrlField.text.toString().trim()
+        val relayOn = Connections.relayEnabled(this)
+
+        val dirty = field != saved
+        saveRelayButton.isEnabled = dirty
+        saveRelayButton.alpha = if (dirty) 1f else 0.45f
+
+        if (::saveKeyButton.isInitialized) {
+            val keyDirty = relayKeyField.text.toString().trim() != Connections.relayKey(this)
+            saveKeyButton.isEnabled = keyDirty
+            saveKeyButton.alpha = if (keyDirty) 1f else 0.45f
+        }
+
+        when {
+            relayOn -> {
+                enableRelayButton.isEnabled = false
+                enableRelayButton.alpha = 0.45f
+                enableRelayButton.text = "Relay on"
+                relayHint.text = ""
+            }
+            saved.isBlank() -> {
+                enableRelayButton.isEnabled = false
+                enableRelayButton.alpha = 0.45f
+                enableRelayButton.text = "Enable relay"
+                relayHint.text = "Save a relay URL first, then enable."
+            }
+            field != saved -> {
+                enableRelayButton.isEnabled = false
+                enableRelayButton.alpha = 0.45f
+                enableRelayButton.text = "Enable relay"
+                relayHint.text = "Unsaved URL: tap Save relay URL first."
+            }
+            else -> {
+                enableRelayButton.isEnabled = true
+                enableRelayButton.alpha = 1f
+                enableRelayButton.text = "Enable relay"
+                relayHint.text = ""
+            }
+        }
+    }
+
+    private fun delayedRefresh() {
+        logView.postDelayed({ refreshStatus() }, 900)
+    }
+
+    // --- actions ---------------------------------------------------------------
+
+    private fun pair(isPhone: Boolean, port: Int, code: String) {
+        val host = if (isPhone) "127.0.0.1" else Connections.tvEndpoint(this).substringBefore(":")
+        val conn = if (isPhone) Connections.phone else Connections.tv
+        log("Pairing ${if (isPhone) "phone" else "TV"} at $host:$port ...")
+        thread {
+            try {
+                val ok = conn.pair(host, port, code)
+                log("Pair result: $ok")
+                if (ok) {
+                    if (isPhone) testPhone() else testTv()
+                }
+            } catch (e: Exception) {
+                log("Pair failed: ${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+    }
+
+    private fun testPhone() {
+        val manualPort = phoneManualPort
+        log("Connecting to this phone ...")
+        thread {
+            try {
+                val endpoint: String?
+                if (manualPort != null) {
+                    val ok = Connections.connectPhone(this, manualPort)
+                    log("Manual connect result: $ok")
+                    endpoint = if (ok) "127.0.0.1:$manualPort" else null
+                } else {
+                    endpoint = Connections.ensurePhone(this)
+                    log("Auto connect endpoint: $endpoint")
+                }
+                if (endpoint != null) {
+                    val r = Connections.exec(
+                        Connections.phone,
+                        listOf("shell", "echo BIFROST_OK; getprop ro.product.model; getprop ro.build.version.release"),
+                        binary = false, timeoutSec = 30
+                    )
+                    val lines = String(r.stdout, Charsets.UTF_8).trim().lines()
+                    phoneModel = lines.getOrNull(1)?.let { "$it · Android ${lines.getOrNull(2) ?: ""}" }
+                    log("Phone shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}")
+                }
+                runOnUiThread { refreshStatus() }
+            } catch (e: Exception) {
+                log("Phone test failed: ${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+    }
+
+    private fun testTv() {
+        log("Connecting to TV ...")
+        thread {
+            try {
+                val endpoint = Connections.ensureTv(this)
+                log("TV endpoint: $endpoint")
+                if (endpoint != null) {
+                    val r = Connections.exec(
+                        Connections.tv,
+                        listOf("shell", "echo BIFROST_TV_OK; getprop ro.product.model; getprop ro.build.version.release"),
+                        binary = false, timeoutSec = 30
+                    )
+                    val lines = String(r.stdout, Charsets.UTF_8).trim().lines()
+                    tvModel = lines.getOrNull(1)?.let { "$it · Android ${lines.getOrNull(2) ?: ""}" }
+                    log("TV shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}")
+                }
+                runOnUiThread { refreshStatus() }
+            } catch (e: Exception) {
+                log("TV test failed: ${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+    }
+
+    private fun log(message: String) {
+        runOnUiThread {
+            logView.append(message + "\n")
+            logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
+}

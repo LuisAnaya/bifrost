@@ -1,0 +1,489 @@
+package mx.xcv.bifrost
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import io.github.muntashirakon.adb.android.AdbMdns
+import java.io.ByteArrayOutputStream
+import java.net.InetSocketAddress
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.spec.GCMParameterSpec
+import kotlin.concurrent.thread
+
+/**
+ * Registry of the bridge's device connections (this phone, the TV, and any
+ * ad-hoc endpoint), plus the shell execution engine behind POST /adb.
+ * Mirrors the semantics of the Python bridge server it replaces.
+ */
+object Connections {
+
+    private const val PREFS = "bifrost"
+    private const val DEFAULT_TV_ENDPOINT = "192.168.1.100:5555"
+    private const val MAX_OUT = 8 * 1024 * 1024
+
+    val phone = DeviceConnection("bifrost")
+    val tv = DeviceConnection("bifrost")
+    private val adhoc = mutableMapOf<String, DeviceConnection>()
+
+    @Volatile
+    var phoneEndpoint: String? = null
+        private set
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    // --- Keystore-backed secrets -------------------------------------------
+    //
+    // The bridge token and the relay E2E key are stored encrypted with a
+    // per-device AES-256 key held by the Android Keystore (hardware-backed
+    // where available), so a plain preferences dump yields only ciphertext.
+    // Values written by older versions in plaintext are migrated on first
+    // read. If the Keystore is unavailable, storage falls back to plaintext
+    // rather than breaking the app.
+
+    private const val KEYSTORE_ALIAS = "bifrost_secrets_v1"
+    private const val KEYSTORE_ALIAS_DE = "bifrost_secrets_de_v1"
+
+    private fun keystoreKey(alias: String = KEYSTORE_ALIAS): java.security.Key? {
+        return try {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            (ks.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.secretKey
+                ?: run {
+                    val gen = KeyGenerator.getInstance(
+                        KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore"
+                    )
+                    gen.init(
+                        KeyGenParameterSpec.Builder(
+                            alias,
+                            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                        )
+                            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                            .setKeySize(256)
+                            .build()
+                    )
+                    gen.generateKey()
+                }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun secretPut(
+        p: SharedPreferences,
+        alias: String,
+        name: String,
+        value: String
+    ) {
+        val key = keystoreKey(alias)
+        if (key == null) {
+            p.edit().putString(name, value).apply()
+            return
+        }
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val blob = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+            p.edit()
+                .putString("sec_$name", Base64.encodeToString(blob, Base64.NO_WRAP))
+                .remove(name)
+                .apply()
+        } catch (e: Exception) {
+            p.edit().putString(name, value).apply()
+        }
+    }
+
+    private fun secretGet(p: SharedPreferences, alias: String, name: String): String? {
+        val enc = p.getString("sec_$name", null)
+        if (enc != null) {
+            val key = keystoreKey(alias) ?: return null
+            return try {
+                val blob = Base64.decode(enc, Base64.DEFAULT)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(
+                    Cipher.DECRYPT_MODE, key,
+                    GCMParameterSpec(128, blob.copyOfRange(0, 12))
+                )
+                String(cipher.doFinal(blob.copyOfRange(12, blob.size)), Charsets.UTF_8)
+            } catch (e: Exception) {
+                null
+            }
+        }
+        val legacy = p.getString(name, null)
+        if (legacy != null) secretPut(p, alias, name, legacy)
+        return legacy
+    }
+
+    private fun secretPut(context: Context, name: String, value: String) =
+        secretPut(prefs(context), KEYSTORE_ALIAS, name, value)
+
+    private fun secretGet(context: Context, name: String): String? =
+        secretGet(prefs(context), KEYSTORE_ALIAS, name)
+
+    private fun deSecretPut(context: Context, name: String, value: String) =
+        secretPut(DirectBoot.dePrefs(context), KEYSTORE_ALIAS_DE, name, value)
+
+    private fun deSecretGet(context: Context, name: String): String? =
+        secretGet(DirectBoot.dePrefs(context), KEYSTORE_ALIAS_DE, name)
+
+    // --- settings -----------------------------------------------------------
+
+    fun token(context: Context): String {
+        // With Direct Boot on, the token lives in device-protected storage
+        // so the restricted pre-unlock mode can authenticate to the relay.
+        if (DirectBoot.isEnabled(context)) {
+            deSecretGet(context, "token")?.let { return it }
+            val generated = newToken()
+            deSecretPut(context, "token", generated)
+            return generated
+        }
+        secretGet(context, "token")?.let { return it }
+        val generated = newToken()
+        secretPut(context, "token", generated)
+        return generated
+    }
+
+    private fun newToken(): String {
+        val bytes = ByteArray(24)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun regenerateToken(context: Context): String {
+        prefs(context).edit().remove("token").remove("sec_token").apply()
+        DirectBoot.dePrefs(context).edit().remove("token").remove("sec_token").apply()
+        return token(context)
+    }
+
+    /**
+     * Toggle Direct Boot, migrating the bridge token between credential-
+     * protected storage (off) and device-protected storage (on), and
+     * mirroring the relay settings the restricted mode needs.
+     */
+    fun setDirectBoot(context: Context, on: Boolean) {
+        if (on) {
+            val current = secretGet(context, "token") ?: token(context)
+            deSecretPut(context, "token", current)
+            DirectBoot.mirrorRelay(context, relayEnabled(context), relayUrl(context))
+            DirectBoot.setFlag(context, true)
+        } else {
+            val current = deSecretGet(context, "token")
+            if (current != null) secretPut(context, "token", current)
+            DirectBoot.dePrefs(context).edit()
+                .remove("token").remove("sec_token").apply()
+            DirectBoot.setFlag(context, false)
+        }
+    }
+
+    fun tvEndpoint(context: Context): String =
+        prefs(context).getString("tv_endpoint", DEFAULT_TV_ENDPOINT) ?: DEFAULT_TV_ENDPOINT
+
+    fun setTvEndpoint(context: Context, endpoint: String) {
+        prefs(context).edit().putString("tv_endpoint", endpoint).apply()
+    }
+
+    // --- connection management ----------------------------------------------
+
+    @Synchronized
+    fun ensurePhone(context: Context): String? {
+        if (phone.isConnected) return phoneEndpoint ?: "127.0.0.1"
+        // Cached port first (fast, proven); mDNS discovery as fallback.
+        val cached = prefs(context).getInt("phone_port", -1).takeIf { it > 0 }
+        if (cached != null && connectPhone(context, cached)) return phoneEndpoint
+        val discovered = discoverPhonePort(context)
+        if (discovered != null && connectPhone(context, discovered)) return phoneEndpoint
+        return null
+    }
+
+    /** Connect the phone connection to a known port; caches it on success. */
+    @Synchronized
+    fun connectPhone(context: Context, port: Int): Boolean {
+        if (phone.isConnected && phoneEndpoint == "127.0.0.1:$port") return true
+        return try {
+            if (phone.connect("127.0.0.1", port)) {
+                phoneEndpoint = "127.0.0.1:$port"
+                prefs(context).edit().putInt("phone_port", port).apply()
+                true
+            } else false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun discoverPhonePort(context: Context): Int? {
+        var foundPort: Int? = null
+        val latch = CountDownLatch(1)
+        // Samsung devices filter multicast unless the app holds a lock.
+        val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+        val lock = wifi?.createMulticastLock("bifrost-mdns")?.apply { setReferenceCounted(false) }
+        val mdns = AdbMdns(context, AdbMdns.SERVICE_TYPE_TLS_CONNECT) { _, port ->
+            if (foundPort == null) {
+                foundPort = port
+                latch.countDown()
+            }
+        }
+        return try {
+            lock?.acquire()
+            mdns.start()
+            latch.await(6, TimeUnit.SECONDS)
+            foundPort
+        } catch (e: Exception) {
+            null
+        } finally {
+            try {
+                mdns.stop()
+            } catch (e: Exception) {
+                // already stopped
+            }
+            try {
+                lock?.release()
+            } catch (e: Exception) {
+                // not held
+            }
+        }
+    }
+
+    @Synchronized
+    fun ensureTv(context: Context): String? {
+        val endpoint = tvEndpoint(context)
+        if (tv.isConnected) return endpoint
+        val parts = endpoint.split(":")
+        if (parts.size != 2) return null
+        val port = parts[1].toIntOrNull() ?: return null
+        return try {
+            if (tv.connect(parts[0], port)) endpoint else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    @Synchronized
+    fun ensureExplicit(endpoint: String): String? {
+        val parts = endpoint.split(":")
+        if (parts.size != 2) return null
+        val port = parts[1].toIntOrNull() ?: return null
+        val conn = adhoc.getOrPut(endpoint) { DeviceConnection("bifrost") }
+        if (conn.isConnected) return endpoint
+        return try {
+            if (conn.connect(parts[0], port)) endpoint else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Resolve a protocol target ("AUTO", "PHONE", or "host:port") to a live connection. */
+    fun resolve(context: Context, target: String): Pair<DeviceConnection, String>? = when {
+        target == "PHONE" -> ensurePhone(context)?.let { phone to it }
+        target == "AUTO" -> ensureTv(context)?.let { tv to it }
+        else -> ensureExplicit(target)?.let { adhoc[target]!! to it }
+    }
+
+    // --- cloud relay settings ----------------------------------------------
+
+    fun relayEnabled(context: Context): Boolean =
+        if (DirectBoot.isEnabled(context)) {
+            DirectBoot.mirroredRelayEnabled(context)
+        } else {
+            prefs(context).getBoolean("relay_enabled", false)
+        }
+
+    fun setRelayEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("relay_enabled", enabled).apply()
+        DirectBoot.mirrorRelay(context, enabled, relayUrl(context))
+    }
+
+    fun relayUrl(context: Context): String =
+        if (DirectBoot.isEnabled(context)) {
+            DirectBoot.mirroredRelayUrl(context)
+        } else {
+            prefs(context).getString("relay_url", "") ?: ""
+        }
+
+    fun setRelayUrl(context: Context, url: String) {
+        val value = url.trim()
+        prefs(context).edit().putString("relay_url", value).apply()
+        DirectBoot.mirrorRelay(context, relayEnabled(context), value)
+    }
+
+    fun relayKey(context: Context): String =
+        secretGet(context, "relay_key") ?: ""
+
+    fun setRelayKey(context: Context, key: String) {
+        val value = key.trim()
+        if (value.isEmpty()) {
+            prefs(context).edit().remove("relay_key").remove("sec_relay_key").apply()
+        } else {
+            secretPut(context, "relay_key", value)
+        }
+    }
+
+    fun disconnectPhone() {        try {
+            phone.disconnect()
+        } catch (e: Exception) {
+            // already closed
+        }
+        phoneEndpoint = null
+    }
+
+    fun disconnectTv() {
+        try {
+            tv.disconnect()
+        } catch (e: Exception) {
+            // already closed
+        }
+    }
+
+    /**
+     * Forget the TV on the app side: drop the connection and reset the saved
+     * endpoint to the default. The authoritative revocation still lives on
+     * the TV itself (Wireless debugging -> Paired devices -> Forget); ADB
+     * gives a controller no way to remove its own enrollment remotely.
+     */
+    fun forgetTv(context: Context) {
+        disconnectTv()
+        prefs(context).edit().remove("tv_endpoint").apply()
+    }
+
+    fun disconnectAll() {
+        listOf(phone, tv).forEach {
+            try {
+                it.disconnect()
+            } catch (e: Exception) {
+                // already closed
+            }
+        }
+        adhoc.values.forEach {
+            try {
+                it.disconnect()
+            } catch (e: Exception) {
+                // already closed
+            }
+        }
+        adhoc.clear()
+        phoneEndpoint = null
+    }
+
+    // --- execution ------------------------------------------------------------
+
+    data class ExecResult(val rc: Int, val stdout: ByteArray, val stderr: String)
+
+    fun exec(conn: DeviceConnection, args: List<String>, binary: Boolean, timeoutSec: Int): ExecResult {
+        if (args.isEmpty()) return ExecResult(-1, ByteArray(0), "no args")
+        val command = args.drop(1).joinToString(" ")
+        val destination: String
+        val withMarker: Boolean
+        when (args[0]) {
+            "shell" -> {
+                destination = if (binary) "shell:$command" else "shell:$command; echo __BIFROST_RC_\$?"
+                withMarker = !binary
+            }
+            "exec-out" -> {
+                destination = "shell:$command"
+                withMarker = false
+            }
+            else -> return ExecResult(-1, ByteArray(0), "unsupported adb args in app bridge: ${args[0]}")
+        }
+        var timedOut = false
+        val stream = try {
+            conn.openStream(destination)
+        } catch (e: Exception) {
+            return ExecResult(-1, ByteArray(0), "${e.javaClass.simpleName}: ${e.message}")
+        }
+        val watchdog = thread {
+            try {
+                Thread.sleep(timeoutSec * 1000L)
+                timedOut = true
+                stream.close()
+            } catch (e: Exception) {
+                // stream finished first
+            }
+        }
+        val out = ByteArrayOutputStream()
+        var rc = 0
+        var markerSeen = false
+        try {
+            val input = stream.openInputStream()
+            val buffer = ByteArray(16384)
+            val startedAt = System.currentTimeMillis()
+            var lastDataAt = startedAt
+            // The device keeps the shell stream open after the command ends,
+            // so completion is detected by the rc marker (text mode) or by
+            // an idle gap after data (binary mode), never by EOF alone.
+            while (true) {
+                if (timedOut) break
+                val available = try {
+                    input.available()
+                } catch (e: Exception) {
+                    break
+                }
+                if (available > 0) {
+                    val n = input.read(buffer, 0, minOf(buffer.size, available))
+                    if (n == -1) break
+                    out.write(buffer, 0, n)
+                    lastDataAt = System.currentTimeMillis()
+                    if (out.size() > MAX_OUT) break
+                    if (withMarker) {
+                        val text = String(out.toByteArray(), Charsets.UTF_8)
+                        val match = Regex("__BIFROST_RC_(\\d+)").find(text)
+                        if (match != null) {
+                            rc = match.groupValues[1].toIntOrNull() ?: 0
+                            markerSeen = true
+                            break
+                        }
+                    }
+                } else {
+                    if (out.size() > 0 && System.currentTimeMillis() - lastDataAt > 3000) break
+                    if (System.currentTimeMillis() - startedAt > timeoutSec * 1000L) {
+                        timedOut = true
+                        break
+                    }
+                    Thread.sleep(50)
+                }
+            }
+        } catch (e: Exception) {
+            if (!timedOut) {
+                return ExecResult(-1, out.toByteArray(), "${e.javaClass.simpleName}: ${e.message}")
+            }
+        } finally {
+            watchdog.interrupt()
+            try {
+                stream.close()
+            } catch (e: Exception) {
+                // already closed
+            }
+        }
+        if (timedOut) return ExecResult(-1, out.toByteArray(), "timeout after ${timeoutSec}s")
+        var bytes = out.toByteArray()
+        if (withMarker && markerSeen) {
+            val text = String(bytes, Charsets.UTF_8)
+            val idx = text.lastIndexOf("\n__BIFROST_RC_")
+            if (idx >= 0) {
+                bytes = text.substring(0, idx + 1).toByteArray(Charsets.UTF_8)
+            }
+        }
+        return ExecResult(rc, bytes, "")
+    }
+
+    // --- wake -------------------------------------------------------------------
+
+    /** Wake the TV via its cached endpoint and confirm it reports Awake. */
+    fun wakeTv(context: Context): Pair<Boolean, String> {
+        val endpoint = ensureTv(context) ?: return false to "TV unreachable at ${tvEndpoint(context)}"
+        exec(tv, listOf("shell", "input keyevent 224"), binary = false, timeoutSec = 20)
+        repeat(10) {
+            Thread.sleep(3000)
+            val r = exec(tv, listOf("shell", "dumpsys power"), binary = false, timeoutSec = 20)
+            if (r.rc == 0 && String(r.stdout, Charsets.UTF_8).contains("mWakefulness=Awake")) {
+                return true to endpoint
+            }
+        }
+        return false to "wake sent via $endpoint but TV did not report Awake"
+    }
+}

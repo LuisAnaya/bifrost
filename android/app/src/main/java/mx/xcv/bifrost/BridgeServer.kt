@@ -1,0 +1,248 @@
+package mx.xcv.bifrost
+
+import android.content.Context
+import android.util.Base64
+import io.github.muntashirakon.adb.android.AdbMdns
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+/**
+ * The bridge HTTP server: the same protocol the Python/Termux server spoke,
+ * so the existing agent-side client (bridge.py) works unchanged apart from
+ * the token. Endpoints: GET /ping, POST /adb, POST /wake, POST /discover.
+ * Auth: X-Bridge-Token header, constant-time comparison.
+ */
+class BridgeServer(private val context: Context) {
+
+    @Volatile
+    var isRunning: Boolean = false
+        private set
+
+    private var serverSocket: ServerSocket? = null
+
+    fun start() {
+        if (isRunning) return
+        val socket = ServerSocket()
+        socket.reuseAddress = true
+        socket.bind(InetSocketAddress("0.0.0.0", PORT))
+        serverSocket = socket
+        isRunning = true
+        thread(name = "bifrost-http") {
+            while (isRunning) {
+                try {
+                    val client = socket.accept()
+                    thread(name = "bifrost-req") { handle(client) }
+                } catch (e: Exception) {
+                    if (isRunning) {
+                        // transient accept failure; keep serving
+                    }
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        isRunning = false
+        try {
+            serverSocket?.close()
+        } catch (e: Exception) {
+            // already closed
+        }
+        serverSocket = null
+    }
+
+    private fun handle(client: Socket) {
+        try {
+            client.soTimeout = 120_000
+            val input = BufferedInputStream(client.getInputStream())
+            val head = readHead(input) ?: run {
+                client.close()
+                return
+            }
+            val lines = head.split("\r\n")
+            val requestParts = lines[0].split(" ")
+            if (requestParts.size < 2) {
+                reply(client, 400, JSONObject().put("ok", false).put("error", "bad request"))
+                return
+            }
+            val method = requestParts[0]
+            val path = requestParts[1]
+            val headers = mutableMapOf<String, String>()
+            for (line in lines.drop(1)) {
+                val idx = line.indexOf(':')
+                if (idx > 0) {
+                    headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                }
+            }
+            val givenToken = headers["x-bridge-token"] ?: ""
+            val expectedToken = Connections.token(context)
+            if (!MessageDigest.isEqual(givenToken.toByteArray(), expectedToken.toByteArray())) {
+                reply(client, 403, JSONObject().put("ok", false).put("error", "bad token"))
+                return
+            }
+            var body = JSONObject()
+            val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+            if (contentLength > 0) {
+                val raw = ByteArray(contentLength.coerceAtMost(MAX_BODY))
+                var read = 0
+                while (read < raw.size) {
+                    val n = input.read(raw, read, raw.size - read)
+                    if (n == -1) break
+                    read += n
+                }
+                body = try {
+                    JSONObject(String(raw, 0, read, Charsets.UTF_8))
+                } catch (e: Exception) {
+                    JSONObject()
+                }
+            }
+            val response = route(method, path, body)
+            reply(client, 200, response)
+        } catch (e: Exception) {
+            try {
+                reply(client, 500, JSONObject().put("ok", false).put("error", "${e.javaClass.simpleName}: ${e.message}"))
+            } catch (ignored: Exception) {
+                // socket already gone
+            }
+        } finally {
+            try {
+                client.close()
+            } catch (e: Exception) {
+                // already closed
+            }
+        }
+    }
+
+    private fun readHead(input: BufferedInputStream): String? {
+        val buffer = ByteArrayOutputStream()
+        var matched = 0
+        val terminator = byteArrayOf(13, 10, 13, 10)
+        while (buffer.size() < 16384) {
+            val b = input.read()
+            if (b == -1) return if (buffer.size() == 0) null else buffer.toString(Charsets.UTF_8.name())
+            buffer.write(b)
+            matched = if (b.toByte() == terminator[matched]) matched + 1 else 0
+            if (matched == 4) break
+        }
+        return buffer.toString(Charsets.UTF_8.name())
+    }
+
+    private fun reply(client: Socket, code: Int, obj: JSONObject) {
+        val body = obj.toString().toByteArray(Charsets.UTF_8)
+        val reason = when (code) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            403 -> "Forbidden"
+            else -> "Internal Server Error"
+        }
+        val head = "HTTP/1.1 $code $reason\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+        val out = client.getOutputStream()
+        out.write(head.toByteArray(Charsets.UTF_8))
+        out.write(body)
+        out.flush()
+    }
+
+    private fun route(method: String, path: String, body: JSONObject): JSONObject {
+        return when {
+            method == "GET" && path == "/ping" -> JSONObject()
+                .put("ok", true)
+                .put("tv_connected", Connections.tv.isConnected)
+                .put("tv_endpoint", Connections.tvEndpoint(context))
+                .put("phone_connected", Connections.phone.isConnected)
+                .put("phone_endpoint", Connections.phoneEndpoint ?: JSONObject.NULL)
+            method == "POST" && path == "/wake" -> {
+                val (ok, info) = Connections.wakeTv(context)
+                if (ok) JSONObject().put("ok", true).put("woke_via", info)
+                else JSONObject().put("ok", false).put("error", info)
+            }
+            method == "POST" && path == "/discover" -> discover()
+            method == "POST" && path == "/adb" -> adb(body)
+            method == "POST" && path == "/panic" -> {
+                // Confirmation is returned first; Panic runs on its own
+                // thread and tears everything down.
+                Panic.execute(context)
+                JSONObject().put("ok", true).put("panic", "confirmed")
+            }
+            else -> JSONObject().put("ok", false).put("error", "not found")
+        }
+    }
+
+    private fun adb(body: JSONObject): JSONObject {
+        val argsJson = body.optJSONArray("args") ?: return JSONObject().put("ok", false).put("error", "args must be a list of strings")
+        val args = (0 until argsJson.length()).map { argsJson.optString(it) }
+        val target = body.optString("target", "AUTO")
+        val binary = body.optBoolean("binary", false)
+        val timeout = body.optInt("timeout", 60).coerceIn(5, 300)
+
+        var resolved = Connections.resolve(context, target)
+            ?: return JSONObject().put("ok", false).put("error", notFoundMessage(target))
+        var result = Connections.exec(resolved.first, args, binary, timeout)
+        if (result.rc == -1 && !resolved.first.isConnected) {
+            // Stale connection: re-resolve once and retry, like the old server
+            // re-ran adb connect on every request.
+            resolved = Connections.resolve(context, target)
+                ?: return JSONObject().put("ok", false).put("error", notFoundMessage(target))
+            result = Connections.exec(resolved.first, args, binary, timeout)
+        }
+        val resp = JSONObject()
+            .put("ok", result.rc == 0)
+            .put("rc", result.rc)
+            .put("stderr", result.stderr)
+            .put("target_used", resolved.second)
+        if (binary) {
+            resp.put("stdout_b64", Base64.encodeToString(result.stdout, Base64.NO_WRAP))
+        } else {
+            resp.put("stdout", String(result.stdout, Charsets.UTF_8))
+        }
+        return resp
+    }
+
+    private fun notFoundMessage(target: String): String = when (target) {
+        "PHONE" -> "phone not found via mDNS discovery or cached port"
+        "AUTO" -> "TV not found at cached endpoint"
+        else -> "device not connected at $target"
+    }
+
+    private fun discover(): JSONObject {
+        val services = JSONArray()
+        val latch = CountDownLatch(2)
+        val scanners = listOf(AdbMdns.SERVICE_TYPE_TLS_CONNECT, AdbMdns.SERVICE_TYPE_TLS_PAIRING).map { type ->
+            AdbMdns(context, type) { address, port ->
+                val entry = JSONObject()
+                    .put("type", type)
+                    .put("host", address?.hostAddress ?: "")
+                    .put("port", port)
+                synchronized(services) { services.put(entry) }
+            }
+        }
+        scanners.forEach { it.start() }
+        // Discovery is best-effort: give NSD a few seconds, then answer with
+        // whatever was heard. The latch is not awaited per service because
+        // listeners fire zero or more times; use a timed wait instead.
+        Thread.sleep(4000)
+        scanners.forEach {
+            try {
+                it.stop()
+            } catch (e: Exception) {
+                // already stopped
+            }
+        }
+        latch.countDown()
+        latch.countDown()
+        return JSONObject().put("ok", true).put("services", services)
+    }
+
+    companion object {
+        const val PORT = 8377
+        private const val MAX_BODY = 64 * 1024
+    }
+}
