@@ -1,0 +1,10 @@
+Bifröst
+Copyright 2026 Luis Anaya
+
+A native Android app that hosts a token-gated ADB bridge on the phone,
+with a cloud relay and a voice instruction inbox for AI agents.
+Project home: https://github.com/LuisAnaya/bifrost
+
+This product includes libadb-android, developed by Muntashir Akon and
+contributors, used under the Apache License 2.0 (elected from its dual
+licensing: GPL-3.0-or-later or Apache-2.0).
