@@ -12,3 +12,7 @@ tv-bridge-server*.py
 # Release binaries and signing material never enter the tree
 releases/
 *.keystore
+
+# Kotlin daemon state
+.kotlin/
+android/.kotlin/
