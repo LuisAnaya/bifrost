@@ -167,9 +167,10 @@ object CameraClient {
                 "</trt:GetStreamUri>"
         )
         val uri = tag(xml, "Uri")
+            ?: return error("the camera gave no stream address")
         return JSONObject()
             .put("ok", true)
-            .put("uri", uri ?: "rtsp://$host:10554/tcp/av0_0")
+            .put("uri", uri)
     }
 
     private fun ptzMove(
