@@ -353,7 +353,7 @@ object VoiceBubble {
         listening = true
         showListeningUi(host)
         stopRecognizerOnly()
-        recognizer = SpeechRecognizer.createSpeechRecognizer(host).apply {
+        recognizer = RecognizerFactory.create(host).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle?) {
                     val wasListening = listening
@@ -374,9 +374,12 @@ object VoiceBubble {
 
                 override fun onError(error: Int) {
                     if (!listening) return
-                    // Busy (8) and too-many-requests (11) are usually a
-                    // previous session still tearing down: retry once.
-                    if ((error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == 11) &&
+                    // Transient failures (busy, too many requests, an
+                    // instant no-match from a service hiccup) are usually
+                    // a previous session still tearing down: retry once.
+                    if ((error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                            error == SpeechRecognizer.ERROR_NO_MATCH ||
+                            error == 10 || error == 11) &&
                         !retried
                     ) {
                         retried = true

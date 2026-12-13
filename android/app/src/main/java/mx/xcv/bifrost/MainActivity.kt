@@ -1161,8 +1161,13 @@ class MainActivity : Activity() {
         startPulse()
         updateComposerButton()
         setComposerStatus("Listening\u2026 tap again to stop.", accent)
-        recognizer?.destroy()
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+        // One recognizer instance is reused across sessions, built by
+        // RecognizerFactory with the most reliable service on the
+        // device: destroying and recreating it on every tap, on the
+        // platform-default service, is what made the mic inconsistent.
+        val freshRecognizer = recognizer == null
+        if (freshRecognizer) {
+            recognizer = RecognizerFactory.create(this).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle?) {
                     listening = false
@@ -1193,16 +1198,29 @@ class MainActivity : Activity() {
                 }
 
                 override fun onError(error: Int) {
-                    // Recognizer busy (a previous session is still tearing
-                    // down): retry the start instead of dying, so a quick
-                    // toggle sequence can't kill the new session.
-                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY &&
-                        listening && recognizerRetries < 2
+                    // Transient service failures (busy, too many requests,
+                    // an instant no-match from a service hiccup): restart
+                    // the session instead of dying, bounded, and only
+                    // while the user has not cancelled. The default
+                    // service on Samsung phones fails this way at random,
+                    // which is what made the mic feel inconsistent.
+                    if (listening && recognizerRetries < 2 &&
+                        (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                            error == SpeechRecognizer.ERROR_NO_MATCH ||
+                            error == 10 || error == 11)
                     ) {
                         recognizerRetries++
                         android.os.Handler(android.os.Looper.getMainLooper())
-                            .postDelayed({ if (listening) startListening() }, 350)
+                            .postDelayed({ if (listening) startListening() }, 400)
                         return
+                    }
+                    // Unrecoverable errors wedge the instance; drop it so
+                    // the next tap builds a fresh one.
+                    if (error == SpeechRecognizer.ERROR_CLIENT ||
+                        error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
+                    ) {
+                        recognizer?.destroy()
+                        recognizer = null
                     }
                     stopPulse()
                     listening = false
@@ -1222,25 +1240,32 @@ class MainActivity : Activity() {
                 override fun onEndOfSpeech() {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
-            startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                )
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                // NOTE: no EXTRA_PREFER_OFFLINE. Forcing offline made the
-                // session die instantly whenever the selected language had
-                // no offline model installed (e.g. Spanish), which looked
-                // exactly like the mic tap toggling itself back off.
-                // The recognizer falls back to English on many devices when
-                // no language is passed; send the user's pick explicitly.
-                val lang = Inbox.speechLang(this@MainActivity)
-                if (lang != "system") {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
-                }
-            })
+            startListening(composerIntent())
+            }
+        }
+        if (!freshRecognizer) {
+            recognizer?.startListening(composerIntent())
         }
     }
+
+    private fun composerIntent(): Intent =
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            // NOTE: no EXTRA_PREFER_OFFLINE. Forcing offline made the
+            // session die instantly whenever the selected language had
+            // no offline model installed (e.g. Spanish), which looked
+            // exactly like the mic tap toggling itself back off.
+            // The recognizer falls back to English on many devices when
+            // no language is passed; send the user's pick explicitly.
+            val lang = Inbox.speechLang(this@MainActivity)
+            if (lang != "system") {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+            }
+        }
 
     private fun stopListening() {
         stopPulse()

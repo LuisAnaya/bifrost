@@ -3,7 +3,26 @@
 Releases before 1.9.2 were published from the project's former private
 repository (now archived as `bifrost-legacy`) and are not mirrored here.
 
-## 1.9.5 — 2026-12-12 (current)
+## 1.9.6 — 2026-12-13 (current)
+
+Microphone consistency fix. Root cause: sessions ran on the
+platform-default recognition service (on Samsung phones, Samsung's
+own, which fails sessions at random with instant no-match and
+too-many-requests errors), and the composer destroyed and recreated
+the recognizer on every tap, which made it worse. A new
+RecognizerFactory picks the most reliable service on the device
+(Google's recognition service first, then the on-device recognizer,
+then the default), the composer now reuses a single recognizer
+instance across sessions, and transient errors (no-match, busy,
+too-many-requests) auto-retry in both the composer and the floating
+bubble instead of killing the tap.
+
+**Download:** [bifrost-1.9.6.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.9.6/bifrost-1.9.6.apk) (GitHub Releases)
+**SHA-256:** `c9e76cd3f2b06b56e311c4dbcabd1f8ededb85e6921479fbe037da933c51fd38`
+**Size:** 13,060,193 bytes
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.9.5 — 2026-12-12
 
 TV self-healing: a TV reboot rotates its wireless-debugging port and
 the firmware never announces the new one, which used to strand the
