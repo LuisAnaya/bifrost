@@ -223,6 +223,32 @@ object CameraClient {
             HlsLive.stop(context)
             return loaded
         }
+        // The receiver can accept the load and still fail on the
+        // stream itself a second later; only a media session
+        // actually playing our playlist counts as success.
+        val deadline = System.currentTimeMillis() + 10_000
+        var playing = false
+        while (System.currentTimeMillis() < deadline) {
+            val status = CastClient.execute(
+                context, JSONObject().put("action", "media_status")
+            )
+            val text = status.toString()
+            if (text.contains("LOAD_FAILED")) break
+            if (text.contains("live.m3u8") &&
+                text.contains("PLAYING")
+            ) {
+                playing = true
+                break
+            }
+            Thread.sleep(800)
+        }
+        if (!playing) {
+            HlsLive.stop(context)
+            return error(
+                "the TV receiver did not start playing the live " +
+                    "stream (no playing media session)"
+            )
+        }
         return JSONObject().put("ok", true).put("url", url)
             .put("mode", "live")
     }

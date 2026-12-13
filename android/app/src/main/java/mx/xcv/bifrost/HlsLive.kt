@@ -622,7 +622,7 @@ object HlsLive {
             pat.write(
                 byteArrayOf(
                     0x00, 0xB0.toByte(), 0x0D, 0x00, 0x01, 0xC1.toByte(),
-                    0x00, 0x00, 0x00, 0x01, 0xF0.toByte(), 0x00
+                    0x00, 0x00, 0x00, 0x01, 0xE1.toByte(), 0x00
                 )
             )
             pat.write(crc32Mpeg(pat.toByteArray(), 1, 12))
