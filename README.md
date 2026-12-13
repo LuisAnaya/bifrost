@@ -53,6 +53,7 @@ comparison). The token is generated on first run and shown in the app
 | ------ | ---------- | ------------- |
 | GET    | `/ping`    | `{ok, tv_connected, tv_endpoint, phone_connected, phone_endpoint}` |
 | POST   | `/adb`     | `{args: [...], binary, timeout, target}` → `{ok, rc, stdout \| stdout_b64, stderr, target_used}` |
+| POST   | `/batch`   | `{steps: [...], stop_on_error, timeout, target}` → `{ok, results: [...], stopped_at, target_used}`; runs key repeats, shell commands, waits, wake and screenshots on the device in one call |
 | POST   | `/wake`    | Wakes the TV via its LAN endpoint and confirms it reports Awake |
 | POST   | `/discover`| Lists ADB mDNS services heard on the local network |
 | POST   | `/panic`   | Confirms, then the bridge destroys itself (see Security model) |
@@ -176,6 +177,15 @@ Every request carries the header: X-Bridge-Token: <BRIDGE_TOKEN>
                    you would pass to adb. For a screenshot use
                    args ["exec-out","screencap","-p"] with "binary":true and
                    read the PNG from the base64 field "stdout_b64".
+- POST /batch   -> body {"target":"AUTO", "stop_on_error":false,
+                         "timeout":120, "steps":[...]}
+                   Runs a list of steps on the device in ONE call and
+                   returns one result per step: {"do":"key","code":24,
+                   "repeat":20,"delay_ms":120} (repeats and delays run
+                   on the phone), {"do":"keys","codes":[...]},
+                   {"do":"shell","args":[...]}, {"do":"wait","ms":500},
+                   {"do":"wake"}, {"do":"shot"}. Prefer this over many
+                   /adb calls for any sequence.
 - POST /wake    -> body {} ; wakes the TV over the home LAN.
 - POST /panic   -> body {} ; DESTRUCTIVE emergency wipe of the bridge
                    (kills the relay, wipes the ADB identity, rotates the
@@ -186,6 +196,7 @@ polls, so no inbound path to the phone is needed):
 Base URL: <RELAY_URL>   Headers: X-Relay-Token: <BRIDGE_TOKEN>
 - POST /api/commands with a command object (same shapes as above):
     {"kind":"adb","target":"TV","args":["shell","..."],"binary":false}
+    {"kind":"batch","target":"TV","timeout_ms":120000,"steps":[...]}
     {"kind":"wake"}   {"kind":"ping"}   {"kind":"panic"}
   Returns {"id":"<command id>"}.
 - GET /api/command?id=<id> polls the result: {"status":"pending"} until it
