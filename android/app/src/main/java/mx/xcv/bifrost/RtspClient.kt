@@ -143,16 +143,23 @@ object RtspClient {
         input: BufferedInputStream
     ): Triple<Int, Map<String, String>, ByteArray> {
         // Status line and headers end with a blank line; an SDP body
-        // follows when Content-Length is present.
+        // follows when Content-Length is present. Some servers
+        // answer with LF-only line endings, so accept both the
+        // CRLFCRLF and LFLF terminators.
         val headerBytes = ByteArrayOutputStream()
-        var matched = 0
-        val terminator = byteArrayOf(13, 10, 13, 10)
+        var last1 = -1
+        var last2 = -1
+        var last3 = -1
         while (true) {
             val b = input.read()
             if (b < 0) throw IllegalStateException("the camera closed the RTSP connection")
             headerBytes.write(b)
-            matched = if (b.toByte() == terminator[matched]) matched + 1 else 0
-            if (matched == 4) break
+            val crlfCrlf = last3 == 13 && last2 == 10 && last1 == 13 && b == 10
+            val lfLf = last1 == 10 && b == 10
+            last3 = last2
+            last2 = last1
+            last1 = b
+            if (crlfCrlf || lfLf) break
             if (headerBytes.size() > 16_384) {
                 throw IllegalStateException("RTSP response too large")
             }
