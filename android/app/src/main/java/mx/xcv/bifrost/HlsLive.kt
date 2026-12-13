@@ -18,8 +18,8 @@ import kotlin.concurrent.thread
  * keyframes, and served with a rolling playlist over the LAN.
  * The TV's Cast receiver plays it as a normal HLS stream, and
  * the same URL works for the phone viewer and desktop players.
- * Audio is not muxed yet (the camera's G.711 track needs an AAC
- * transcode first; that is a later addition in the same design).
+ * The camera's microphone track (G.711 A-law) is decoded on the
+ * phone, upsampled to 16 kHz and encoded to AAC for the mux.
  *
  * The RTSP handshake intentionally mirrors RtspClient's (kept
  * separate so the proven frame grabber stays untouched).
@@ -265,11 +265,29 @@ object HlsLive {
             if (session.isEmpty()) {
                 throw IllegalStateException("the camera opened no RTSP session")
             }
+            // The microphone track joins the same session when the
+            // stream offers one; its absence is not fatal.
+            val audioControl = parseAudioTrack(
+                sdpBytes.toString(Charsets.UTF_8)
+            )
+            var audioOk = false
+            if (audioControl != null) {
+                val audioUrl = resolveControl(rtspUrl, path, audioControl)
+                val (audioStatus, _, _) = request(
+                    "SETUP", audioUrl,
+                    mapOf(
+                        "Transport" to
+                            "RTP/AVP/TCP;unicast;interleaved=2-3",
+                        "Session" to session
+                    )
+                )
+                audioOk = audioStatus in 200..299
+            }
             request(
                 "PLAY", trackUrl,
                 mapOf("Session" to session, "Range" to "npt=0.000-")
             )
-            val muxer = TsMuxer(dir, track.sps, track.pps)
+            val muxer = TsMuxer(dir, track.sps, track.pps, audioOk)
             val header = ByteArray(4)
             while (running) {
                 if (!readFully(input, header, 4)) break
@@ -279,8 +297,10 @@ object HlsLive {
                     (header[3].toInt() and 0xFF)
                 val packet = ByteArray(length)
                 if (!readFully(input, packet, length)) break
-                if (channel != 0) continue
-                muxer.accept(packet)
+                when (channel) {
+                    0 -> muxer.accept(packet)
+                    2 -> if (audioOk) muxer.acceptAudio(packet)
+                }
             }
             muxer.finish()
         }
@@ -384,6 +404,19 @@ object HlsLive {
         return VideoTrack(control ?: "*", sps, pps)
     }
 
+    private fun parseAudioTrack(sdp: String): String? {
+        var inAudio = false
+        for (line in sdp.lines()) {
+            when {
+                line.startsWith("m=audio") -> inAudio = true
+                line.startsWith("m=") -> inAudio = false
+                inAudio && line.startsWith("a=control:") ->
+                    return line.removePrefix("a=control:").trim()
+            }
+        }
+        return null
+    }
+
     private fun resolveControl(base: String, path: String, control: String): String {
         return when {
             control == "*" -> base
@@ -426,7 +459,8 @@ object HlsLive {
     private class TsMuxer(
         private val dir: File,
         private val sps: ByteArray?,
-        private val pps: ByteArray?
+        private val pps: ByteArray?,
+        private val withAudio: Boolean
     ) {
         private val continuity = mutableMapOf<Int, Int>()
         private var segmentIndex = 0
@@ -593,17 +627,30 @@ object HlsLive {
             )
             pat.write(crc32Mpeg(pat.toByteArray(), 1, 12))
             packetize(0, pat.toByteArray(), firstHasPcr = false, 0)
-            // PMT: video stream 0x1B on PID 0x101.
+            // PMT: video stream 0x1B on PID 0x101, plus the audio
+            // stream 0x0F (AAC with ADTS) on PID 0x102 when the
+            // camera's microphone track joined the session.
             val pmt = ByteArrayOutputStream()
             pmt.write(0)
-            pmt.write(
+            val pmtSection = ByteArrayOutputStream()
+            pmtSection.write(
                 byteArrayOf(
-                    0x02, 0xB0.toByte(), 0x12, 0x00, 0x01, 0xC1.toByte(),
+                    0x02, 0xB0.toByte(), 0x00, 0x00, 0x01, 0xC1.toByte(),
                     0x00, 0x00, 0xE1.toByte(), 0x01, 0xF0.toByte(), 0x00,
                     0x1B, 0xE1.toByte(), 0x01, 0xF0.toByte(), 0x00
                 )
             )
-            pmt.write(crc32Mpeg(pmt.toByteArray(), 1, 17))
+            if (withAudio) {
+                pmtSection.write(
+                    byteArrayOf(
+                        0x0F, 0xE1.toByte(), 0x02, 0xF0.toByte(), 0x00
+                    )
+                )
+            }
+            val sectionBytes = pmtSection.toByteArray()
+            sectionBytes[2] = (sectionBytes.size + 4 - 3).toByte()
+            pmt.write(sectionBytes)
+            pmt.write(crc32Mpeg(pmt.toByteArray(), 1, sectionBytes.size))
             packetize(0x100, pmt.toByteArray(), firstHasPcr = false, 0)
         }
 
@@ -690,6 +737,153 @@ object HlsLive {
             flushAccessUnit()
             if (segmentStartTs >= 0) {
                 closeSegment(segmentStartTs + SEGMENT_TARGET_MS * 90L)
+            }
+            encoder?.release()
+            encoder = null
+        }
+
+        // --- audio: G.711 in, AAC in the mux -------------------------
+
+        private var encoder: AacEncoder? = null
+        private val pcmPending = ByteArrayOutputStream()
+        private var audioSamples = 0L
+
+        fun acceptAudio(packet: ByteArray) {
+            if (segmentStartTs < 0) return // video opens every segment
+            val start = rtpPayloadStart(packet) ?: return
+            if (encoder == null) encoder = AacEncoder()
+            // A-law decode at 8 kHz, each sample doubled to 16 kHz.
+            for (i in start until packet.size) {
+                val sample = alawDecode(packet[i])
+                repeat(2) {
+                    pcmPending.write(sample and 0xFF)
+                    pcmPending.write((sample shr 8) and 0xFF)
+                }
+            }
+            while (pcmPending.size() >= 2048) {
+                val all = pcmPending.toByteArray()
+                val frame = all.copyOfRange(0, 2048)
+                pcmPending.reset()
+                pcmPending.write(all, 2048, all.size - 2048)
+                val enc = encoder ?: return
+                for (adts in enc.encode(frame)) {
+                    writeAudioPes(adts, audioSamples * 45 / 8)
+                    audioSamples += 1024
+                }
+            }
+        }
+
+        private fun writeAudioPes(adtsFrame: ByteArray, pts90k: Long) {
+            val header = ByteArrayOutputStream()
+            header.write(byteArrayOf(0, 0, 1))
+            header.write(0xC0)
+            header.write(byteArrayOf(0, 0))
+            header.write(0x80)
+            header.write(0x80) // PTS only
+            header.write(5)
+            header.write(encodeTimestamp(0x2, pts90k))
+            val full = ByteArrayOutputStream()
+            full.write(header.toByteArray())
+            full.write(adtsFrame)
+            packetize(0x102, full.toByteArray(), firstHasPcr = false, 0)
+        }
+
+        /** ITU G.711 A-law decoding of one byte to a PCM sample. */
+        private fun alawDecode(code: Byte): Int {
+            val b = (code.toInt() and 0xFF) xor 0x55
+            val sign = b and 0x80
+            val seg = (b shr 4) and 0x7
+            val mant = b and 0xF
+            val mag = when (seg) {
+                0 -> (mant shl 4) + 8
+                1 -> (mant shl 4) + 0x108
+                else -> ((mant shl 4) + 0x108) shl (seg - 1)
+            }
+            return if (sign != 0) -mag else mag
+        }
+
+        /** AAC-LC encoder (16 kHz mono) adding ADTS headers. */
+        private class AacEncoder {
+            private val codec: android.media.MediaCodec
+
+            init {
+                val format = android.media.MediaFormat.createAudioFormat(
+                    android.media.MediaFormat.MIMETYPE_AUDIO_AAC,
+                    16_000, 1
+                )
+                format.setInteger(
+                    android.media.MediaFormat.KEY_AAC_PROFILE,
+                    android.media.MediaCodecInfo.CodecProfileLevel
+                        .AACObjectLC
+                )
+                format.setInteger(
+                    android.media.MediaFormat.KEY_BIT_RATE, 32_000
+                )
+                format.setInteger(
+                    android.media.MediaFormat.KEY_MAX_INPUT_SIZE, 8192
+                )
+                codec = android.media.MediaCodec.createEncoderByType(
+                    android.media.MediaFormat.MIMETYPE_AUDIO_AAC
+                )
+                codec.configure(
+                    format, null, null,
+                    android.media.MediaCodec.CONFIGURE_FLAG_ENCODE
+                )
+                codec.start()
+            }
+
+            /** PCM in (2048 bytes = 1024 samples), ADTS frames out. */
+            fun encode(pcmFrame: ByteArray): List<ByteArray> {
+                val out = mutableListOf<ByteArray>()
+                val inIndex = codec.dequeueInputBuffer(2_000)
+                if (inIndex >= 0) {
+                    val buffer = codec.getInputBuffer(inIndex)!!
+                    buffer.clear()
+                    buffer.put(pcmFrame)
+                    codec.queueInputBuffer(
+                        inIndex, 0, pcmFrame.size, 0, 0
+                    )
+                }
+                val info = android.media.MediaCodec.BufferInfo()
+                while (true) {
+                    val outIndex = codec.dequeueOutputBuffer(info, 0)
+                    if (outIndex < 0) break
+                    val buffer = codec.getOutputBuffer(outIndex)!!
+                    val raw = ByteArray(info.size)
+                    buffer.position(info.offset)
+                    buffer.get(raw)
+                    codec.releaseOutputBuffer(outIndex, false)
+                    val isConfig = info.flags and
+                        android.media.MediaCodec
+                            .BUFFER_FLAG_CODEC_CONFIG != 0
+                    if (!isConfig && raw.isNotEmpty()) {
+                        out.add(adts(raw))
+                    }
+                }
+                return out
+            }
+
+            private fun adts(aac: ByteArray): ByteArray {
+                val length = 7 + aac.size
+                val header = byteArrayOf(
+                    0xFF.toByte(), 0xF1.toByte(),
+                    // AAC LC, sampling index 8 (16 kHz), mono.
+                    ((1 shl 6) or (8 shl 2)).toByte(),
+                    ((1 shl 6) or (length shr 11)).toByte(),
+                    ((length shr 3) and 0xFF).toByte(),
+                    (((length and 7) shl 5) or 0x1F).toByte(),
+                    0xFC.toByte()
+                )
+                return header + aac
+            }
+
+            fun release() {
+                try {
+                    codec.stop()
+                    codec.release()
+                } catch (e: Exception) {
+                    // Already released.
+                }
             }
         }
 

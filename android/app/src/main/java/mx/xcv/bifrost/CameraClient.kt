@@ -82,6 +82,10 @@ object CameraClient {
                         JSONObject().put("ok", true).put("url", url)
                     }
                 }
+                "live_start" -> HlsLive.start(
+                    context, rtspUrl(context, host)
+                )
+                "talk_test" -> talkTest(context, host)
                 "ptz_move" -> ptzMove(context, host, body)
                 "ptz_stop" -> ptzStop(context, host)
                 "presets" -> presets(context, host)
@@ -227,6 +231,240 @@ object CameraClient {
         HlsLive.stop(context)
         CameraViewer.stop(context)
         return JSONObject().put("ok", true)
+    }
+
+    /**
+     * Pairing probe for the in-app form: saves the candidate
+     * credentials, runs a real device read, and restores the
+     * previous configuration when the candidate does not answer.
+     */
+    fun testPairing(
+        context: Context, host: String, password: String
+    ): JSONObject {
+        if (!isPrivateLan(host)) {
+            return error("the address must be a private LAN IPv4")
+        }
+        val oldHost = Connections.cameraHost(context)
+        val oldPassword = Connections.cameraPassword(context)
+        clearServiceCache(context)
+        Connections.setCameraHost(context, host)
+        Connections.setCameraPassword(context, password)
+        val result = try {
+            info(context, host)
+        } catch (e: Exception) {
+            error("camera failed: " + (e.message ?: "unknown error"))
+        }
+        if (!result.optBoolean("ok")) {
+            Connections.setCameraHost(context, oldHost ?: "")
+            Connections.setCameraPassword(context, oldPassword)
+            clearServiceCache(context)
+        }
+        return result
+    }
+
+    /** The configured camera's RTSP address, for in-app viewers. */
+    fun currentRtspUrl(context: Context): String? {
+        val host = Connections.cameraHost(context) ?: return null
+        if (!isPrivateLan(host)) return null
+        return try {
+            rtspUrl(context, host)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun clearServiceCache(context: Context) {
+        val prefs = context.getSharedPreferences(
+            "bifrost_camera", Context.MODE_PRIVATE
+        )
+        val editor = prefs.edit()
+        for (key in prefs.all.keys) {
+            if (key.startsWith("svc_")) editor.remove(key)
+        }
+        editor.apply()
+    }
+
+    /**
+     * Speaker experiment (CAMERA-SPEC.md): tries the ONVIF RTSP
+     * backchannel - DESCRIBE and SETUP of the audio track with
+     * the backchannel Require header - and, when the camera
+     * accepts, plays a one-second test tone as G.711 RTP. The
+     * result reports each step's status so the verdict is
+     * evidence, not a guess; many firmwares refuse the SETUP,
+     * which means their talk feature is proprietary.
+     */
+    private fun talkTest(context: Context, host: String): JSONObject {
+        val url = rtspUrl(context, host)
+        val uri = java.net.URI(url)
+        val port = if (uri.port > 0) uri.port else 554
+        val socket = java.net.Socket()
+        try {
+            socket.connect(
+                java.net.InetSocketAddress(uri.host, port), 6_000
+            )
+            socket.soTimeout = 8_000
+            val input = java.io.BufferedInputStream(socket.getInputStream())
+            val output = socket.getOutputStream()
+            var cseq = 0
+            fun request(
+                method: String, target: String,
+                headers: Map<String, String>
+            ): Triple<Int, Map<String, String>, ByteArray> {
+                cseq++
+                val sb = StringBuilder()
+                sb.append("$method $target RTSP/1.0\r\n")
+                sb.append("CSeq: $cseq\r\n")
+                sb.append("User-Agent: Bifrost\r\n")
+                for ((k, v) in headers) sb.append("$k: $v\r\n")
+                sb.append("\r\n")
+                output.write(sb.toString().toByteArray(Charsets.US_ASCII))
+                output.flush()
+                return RtspWire.readResponse(input)
+            }
+            val require = mapOf(
+                "Require" to "www.onvif.org/ver20/backchannel"
+            )
+            request("OPTIONS", url, emptyMap())
+            val (_, _, sdpBytes) = request(
+                "DESCRIBE", url,
+                mapOf("Accept" to "application/sdp") + require
+            )
+            val sdp = sdpBytes.toString(Charsets.UTF_8)
+            val audioControl = parseAudioControl(sdp)
+                ?: return error("the stream has no audio track to send to")
+            val audioUrl = resolveRtspControl(url, audioControl)
+            val (setupStatus, setupHeaders, _) = request(
+                "SETUP", audioUrl,
+                mapOf(
+                    "Transport" to
+                        "RTP/AVP/TCP;unicast;interleaved=2-3"
+                ) + require
+            )
+            if (setupStatus !in 200..299) {
+                return JSONObject().put("ok", false)
+                    .put("stage", "setup")
+                    .put("status", setupStatus)
+                    .put(
+                        "error",
+                        "the camera refused the backchannel SETUP " +
+                            "(HTTP $setupStatus): its speaker is not " +
+                            "reachable over the ONVIF backchannel"
+                    )
+            }
+            val session = (setupHeaders["session"] ?: "")
+                .substringBefore(";").trim()
+            val (playStatus, _, _) = request(
+                "PLAY", audioUrl,
+                mapOf("Session" to session, "Range" to "npt=0.000-") +
+                    require
+            )
+            if (playStatus !in 200..299) {
+                return JSONObject().put("ok", false)
+                    .put("stage", "play")
+                    .put("status", playStatus)
+                    .put("error", "the camera refused backchannel PLAY")
+            }
+            // One second of 880 Hz tone, G.711 A-law, 20 ms packets.
+            var sequence = 1
+            var timestamp = 0L
+            val packets = 50
+            for (p in 0 until packets) {
+                val payload = ByteArray(160)
+                for (i in 0 until 160) {
+                    val t = (p * 160 + i) / 8000.0
+                    val sample = (kotlin.math.sin(
+                        2.0 * kotlin.math.PI * 880.0 * t
+                    ) * 12000).toInt()
+                    payload[i] = alawEncode(sample)
+                }
+                val rtp = ByteArray(12)
+                rtp[0] = 0x80.toByte()
+                rtp[1] = 8 // PCMA
+                rtp[2] = (sequence shr 8).toByte()
+                rtp[3] = sequence.toByte()
+                rtp[4] = (timestamp shr 24).toByte()
+                rtp[5] = (timestamp shr 16).toByte()
+                rtp[6] = (timestamp shr 8).toByte()
+                rtp[7] = timestamp.toByte()
+                rtp[10] = 0x42
+                rtp[11] = 0x46
+                output.write(
+                    byteArrayOf(
+                        '$'.code.toByte(), 2,
+                        (172 shr 8).toByte(), 172.toByte()
+                    )
+                )
+                output.write(rtp)
+                output.write(payload)
+                output.flush()
+                sequence++
+                timestamp += 160
+                Thread.sleep(18)
+            }
+            try {
+                request("TEARDOWN", audioUrl, mapOf("Session" to session))
+            } catch (e: Exception) {
+                // The verdict is already in.
+            }
+            return JSONObject().put("ok", true)
+                .put("setup_status", setupStatus)
+                .put("play_status", playStatus)
+                .put("packets_sent", packets)
+        } finally {
+            try {
+                socket.close()
+            } catch (e: Exception) {
+                // Already closed.
+            }
+        }
+    }
+
+    private fun parseAudioControl(sdp: String): String? {
+        var inAudio = false
+        for (line in sdp.lines()) {
+            when {
+                line.startsWith("m=audio") -> inAudio = true
+                line.startsWith("m=") -> inAudio = false
+                inAudio && line.startsWith("a=control:") ->
+                    return line.removePrefix("a=control:").trim()
+            }
+        }
+        return null
+    }
+
+    private fun resolveRtspControl(base: String, control: String): String {
+        if (control == "*") return base
+        if (control.startsWith("rtsp://")) return control
+        val uri = java.net.URI(base)
+        val port = if (uri.port > 0) uri.port else 554
+        return if (control.startsWith("/")) {
+            "rtsp://${uri.host}:$port$control"
+        } else {
+            val parent = (uri.path ?: "").substringBeforeLast('/', "")
+            "rtsp://${uri.host}:$port$parent/$control"
+        }
+    }
+
+    /** ITU G.711 A-law encoding of one 16-bit PCM sample. */
+    private fun alawEncode(pcm: Int): Byte {
+        var sample = pcm
+        var sign = 0
+        if (sample < 0) {
+            sign = 0x80
+            sample = -sample
+        }
+        if (sample > 32635) sample = 32635
+        val segEnds = intArrayOf(
+            0xFF, 0x1FF, 0x3FF, 0x7FF, 0xFFF, 0x1FFF, 0x3FFF, 0x7FFF
+        )
+        var seg = 0
+        while (seg < 8 && sample > segEnds[seg]) seg++
+        val mantissa = if (seg < 2) {
+            (sample shr 4) and 0xF
+        } else {
+            (sample shr (seg + 3)) and 0xF
+        }
+        return ((sign or (seg shl 4) or mantissa) xor 0x55).toByte()
     }
 
     private fun ptzMove(

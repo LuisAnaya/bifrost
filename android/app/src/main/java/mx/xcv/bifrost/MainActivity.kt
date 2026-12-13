@@ -70,6 +70,11 @@ class MainActivity : Activity() {
     private lateinit var tvState: TextView
     private lateinit var tvDetail: TextView
     private lateinit var tvEditValue: TextView
+    private lateinit var cameraDot: View
+    private lateinit var cameraState: TextView
+    private lateinit var cameraDetail: TextView
+    private lateinit var cameraUnpaired: LinearLayout
+    private lateinit var cameraPaired: LinearLayout
     private lateinit var relayState: TextView
     private lateinit var relayUrlField: EditText
     private lateinit var relayHint: TextView
@@ -476,6 +481,115 @@ class MainActivity : Activity() {
                 }
             }
         ))
+
+        val cameraCard = card(root, "CAMERA")
+        cameraUnpaired = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        cameraUnpaired.addView(TextView(this).apply {
+            text = "Pair an ONVIF Wi-Fi camera on this network to control it, watch it live and show it on the TV, the phone or a PC."
+            textSize = 13f
+            setTextColor(textSecondary)
+        })
+        cameraUnpaired.addView(buttonRow(
+            pillButton("Pair a camera", primary = true) {
+                showCameraPairingSheet()
+            }
+        ))
+        cameraCard.addView(cameraUnpaired)
+        cameraPaired = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val cameraHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        cameraHeader.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_camera)
+            setColorFilter(textSecondary)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                marginEnd = dp(10)
+                topMargin = dp(1)
+            }
+        })
+        cameraDot = dot()
+        cameraHeader.addView(cameraDot)
+        val cameraTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        val cameraNameRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        cameraNameRow.addView(TextView(this).apply {
+            text = "Camera"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+        })
+        cameraState = deviceState()
+        cameraState.setPadding(dp(8), dp(2), 0, 0)
+        cameraNameRow.addView(cameraState)
+        cameraTexts.addView(cameraNameRow)
+        cameraDetail = deviceDetail()
+        cameraTexts.addView(cameraDetail)
+        cameraHeader.addView(cameraTexts)
+        cameraPaired.addView(cameraHeader)
+        cameraPaired.addView(buttonRow(
+            pillButton("Show on device", primary = true) {
+                showCameraTargetsSheet()
+            },
+            pillButton("Test") {
+                thread {
+                    val result = CameraClient.execute(
+                        this@MainActivity,
+                        org.json.JSONObject().put("action", "info")
+                    )
+                    runOnUiThread {
+                        if (result.optBoolean("ok")) {
+                            val label = listOfNotNull(
+                                result.optString("manufacturer", "")
+                                    .ifBlank { null },
+                                result.optString("model", "")
+                                    .ifBlank { null }
+                            ).joinToString(" ")
+                            if (label.isNotBlank()) {
+                                getSharedPreferences(
+                                    "bifrost_camera", MODE_PRIVATE
+                                ).edit().putString("label", label).apply()
+                            }
+                            log("Camera answered: $label.")
+                        } else {
+                            log(
+                                "Camera test failed: " +
+                                    result.optString("error", "")
+                            )
+                        }
+                        refreshStatus()
+                    }
+                }
+            }
+        ))
+        cameraPaired.addView(buttonRow(
+            pillButton("Forget camera", danger = true) {
+                confirm(
+                    "Forget camera?",
+                    "Removes the camera's address and password from this phone. The camera itself is unchanged.",
+                    "Forget"
+                ) {
+                    HlsLive.stop(this@MainActivity)
+                    Connections.setCameraHost(this@MainActivity, "")
+                    Connections.setCameraPassword(this@MainActivity, "")
+                    getSharedPreferences("bifrost_camera", MODE_PRIVATE)
+                        .edit().clear().apply()
+                    log("Camera forgotten.")
+                    refreshStatus()
+                }
+            }
+        ))
+        cameraCard.addView(cameraPaired)
 
         val pairCard = card(root, "PAIRING")
         pairCard.addView(TextView(this).apply {
@@ -2388,6 +2502,218 @@ class MainActivity : Activity() {
         activeSheet = dialog
     }
 
+    private fun showCameraPairingSheet() {
+        var lastTestLabel: String? = null
+        lateinit var addressField: EditText
+        lateinit var passwordField: EditText
+        lateinit var resultView: TextView
+        val dialog = bottomSheet("Pair a camera") { sheet ->
+            sheet.addView(TextView(this).apply {
+                text = "Scan the network for ONVIF cameras, or type the camera's address. The password is the camera's local-access password (the one its app asks for to enable ONVIF/NVR access); it is stored encrypted on this phone."
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(6), 0, 0)
+            })
+            val resultsBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            sheet.addView(resultsBox)
+            sheet.addView(buttonRow(
+                pillButton("Scan network") {
+                    resultView.text = "Scanning..."
+                    thread {
+                        val found = WsDiscovery.scan(this@MainActivity)
+                        runOnUiThread {
+                            resultsBox.removeAllViews()
+                            if (found.isEmpty()) {
+                                resultView.text =
+                                    "No ONVIF cameras answered. " +
+                                    "Type the address instead."
+                            } else {
+                                resultView.text =
+                                    "Tap a found camera to use it:"
+                                for (item in found) {
+                                    resultsBox.addView(TextView(this@MainActivity).apply {
+                                        text = "• ${item.host}"
+                                        textSize = 14f
+                                        typeface = Typeface.MONOSPACE
+                                        setTextColor(accent)
+                                        setPadding(0, dp(8), 0, dp(2))
+                                        isClickable = true
+                                        setOnClickListener {
+                                            addressField.setText(item.host)
+                                        }
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            ))
+            addressField = sheetField("Camera address (IP)").apply {
+                typeface = Typeface.MONOSPACE
+                Connections.cameraHost(this@MainActivity)?.let {
+                    setText(it)
+                }
+            }
+            sheet.addView(addressField)
+            passwordField = sheetField("Camera password").apply {
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            sheet.addView(passwordField)
+            resultView = TextView(this).apply {
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(8), 0, 0)
+            }
+            sheet.addView(resultView)
+            sheet.addView(buttonRow(
+                pillButton("Test") {
+                    val host = addressField.text.toString().trim()
+                    val password = passwordField.text.toString()
+                    resultView.text = "Testing..."
+                    thread {
+                        val result = CameraClient.testPairing(
+                            this@MainActivity, host, password
+                        )
+                        runOnUiThread {
+                            if (result.optBoolean("ok")) {
+                                lastTestLabel = listOfNotNull(
+                                    result.optString("manufacturer", "")
+                                        .ifBlank { null },
+                                    result.optString("model", "")
+                                        .ifBlank { null }
+                                ).joinToString(" ")
+                                resultView.text =
+                                    "Camera answered: $lastTestLabel. " +
+                                    "Save to pair it."
+                            } else {
+                                resultView.text = "Failed: " +
+                                    result.optString("error", "")
+                            }
+                        }
+                    }
+                },
+                pillButton("Save", primary = true) {
+                    val host = addressField.text.toString().trim()
+                    val password = passwordField.text.toString()
+                    if (host.isBlank()) {
+                        resultView.text = "Type the camera's address first."
+                    } else {
+                        Connections.setCameraHost(this@MainActivity, host)
+                        if (password.isNotEmpty()) {
+                            Connections.setCameraPassword(
+                                this@MainActivity, password
+                            )
+                        }
+                        val prefs = getSharedPreferences(
+                            "bifrost_camera", MODE_PRIVATE
+                        )
+                        val editor = prefs.edit()
+                        for (key in prefs.all.keys) {
+                            if (key.startsWith("svc_")) {
+                                editor.remove(key)
+                            }
+                        }
+                        if (lastTestLabel != null) {
+                            editor.putString("label", lastTestLabel)
+                        }
+                        editor.apply()
+                        log("Camera paired: $host.")
+                        activeSheet?.dismiss()
+                        refreshStatus()
+                    }
+                }
+            ))
+        }
+        activeSheet = dialog
+    }
+
+    private fun showCameraTargetsSheet() {
+        val dialog = bottomSheet("Show camera on") { sheet ->
+            sheet.addView(actionRow(
+                R.drawable.ic_tv, "TV",
+                "Live, on the paired TV"
+            ) {
+                activeSheet?.dismiss()
+                thread {
+                    val result = CameraClient.execute(
+                        this@MainActivity,
+                        org.json.JSONObject().put("action", "show_tv")
+                    )
+                    runOnUiThread {
+                        log(
+                            if (result.optBoolean("ok")) {
+                                "Camera is live on the TV."
+                            } else {
+                                "Show on TV failed: " +
+                                    result.optString("error", "")
+                            }
+                        )
+                    }
+                }
+            })
+            sheet.addView(actionRow(
+                R.drawable.ic_nav_devices, "This phone",
+                "The in-app viewer"
+            ) {
+                activeSheet?.dismiss()
+                startActivity(
+                    android.content.Intent(
+                        this@MainActivity, CameraViewActivity::class.java
+                    )
+                )
+            })
+            sheet.addView(actionRow(
+                R.drawable.ic_camera, "A PC",
+                "A stream address for this network"
+            ) {
+                activeSheet?.dismiss()
+                thread {
+                    val live = CameraClient.execute(
+                        this@MainActivity,
+                        org.json.JSONObject().put("action", "live_start")
+                    )
+                    val rtsp = CameraClient.currentRtspUrl(this@MainActivity)
+                    runOnUiThread {
+                        val pcDialog = bottomSheet("Watch on a PC") { pc ->
+                            pc.addView(TextView(this@MainActivity).apply {
+                                text = "On a computer on this network:"
+                                textSize = 13f
+                                setTextColor(textSecondary)
+                                setPadding(0, dp(6), 0, 0)
+                            })
+                            if (live.optBoolean("ok")) {
+                                pc.addView(TextView(this@MainActivity).apply {
+                                    text = "Live (HLS): " +
+                                        live.optString("url", "")
+                                    textSize = 13f
+                                    typeface = Typeface.MONOSPACE
+                                    setTextColor(textPrimary)
+                                    setTextIsSelectable(true)
+                                    setPadding(0, dp(8), 0, 0)
+                                })
+                            }
+                            if (rtsp != null) {
+                                pc.addView(TextView(this@MainActivity).apply {
+                                    text = "Stream (RTSP, for VLC): $rtsp"
+                                    textSize = 13f
+                                    typeface = Typeface.MONOSPACE
+                                    setTextColor(textPrimary)
+                                    setTextIsSelectable(true)
+                                    setPadding(0, dp(8), 0, 0)
+                                })
+                            }
+                        }
+                        activeSheet = pcDialog
+                    }
+                }
+            })
+        }
+        activeSheet = dialog
+    }
+
     // --- state ---------------------------------------------------------------
 
     private fun refreshStatus() {
@@ -2429,6 +2755,25 @@ class MainActivity : Activity() {
         ).joinToString(" · ")
         if (::tvEditValue.isInitialized) {
             tvEditValue.text = Connections.tvEndpoint(this)
+        }
+
+        if (::cameraDot.isInitialized) {
+            val camHost = Connections.cameraHost(this)
+            val paired = !camHost.isNullOrBlank()
+            cameraUnpaired.visibility =
+                if (paired) View.GONE else View.VISIBLE
+            cameraPaired.visibility =
+                if (paired) View.VISIBLE else View.GONE
+            if (paired) {
+                val label = getSharedPreferences(
+                    "bifrost_camera", MODE_PRIVATE
+                ).getString("label", null)
+                setDot(cameraDot, green)
+                cameraState.text = "PAIRED"
+                cameraState.setTextColor(green)
+                cameraDetail.text = listOfNotNull(camHost, label)
+                    .joinToString(" · ")
+            }
         }
 
         val relayOn = Connections.relayEnabled(this)
