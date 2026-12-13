@@ -75,7 +75,7 @@ machine and the phone**:
 | Same LAN | The agent runs on a machine on the home Wi-Fi. No VPN at all; use the phone's LAN address. |
 | Mesh VPN | The agent is remote or sandboxed. Tailscale, ZeroTier, a self-hosted WireGuard/Headscale, Cloudflare WARP, any of them: the app neither knows nor cares which. |
 | Port forwarding + dynamic DNS | Works, but exposes the port to the open internet. Not recommended; the token gate is the only protection. |
-| Cloud relay | The phone dials out to a relay and the agent meets it there, so no inbound path is needed at all. Implemented since 1.1.0 (see `relay/`); works on any internet connection, mobile data included. Since 1.2.0 relay commands and results are end-to-end encrypted (AES-256-GCM) with a key the relay never sees. |
+| Cloud relay | The phone dials out to a relay and the agent meets it there, so no inbound path is needed at all. Implemented since 1.1.0; works on any internet connection, mobile data included. Since 1.2.0 relay commands and results are end-to-end encrypted (AES-256-GCM) with a key the relay never sees. |
 
 The **reference deployment uses Tailscale** for a mundane reason: the agent
 runs in a sandboxed VM whose only route to the home is the tailnet tunnel,
