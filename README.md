@@ -61,6 +61,7 @@ comparison). The token is generated on first run and shown in the app
 | POST   | `/adb`     | `{args: [...], binary, timeout, target}` → `{ok, rc, stdout \| stdout_b64, stderr, target_used}` |
 | POST   | `/batch`   | `{steps: [...], stop_on_error, timeout, target}` → `{ok, results: [...], stopped_at, target_used}`; runs key repeats, shell commands, waits, wake and screenshots on the device in one call |
 | POST   | `/cast`    | `{action, ...}` → the TV receiver's own answer; Cast V2 to the paired TV's built-in receiver (fixed LAN destination, port 8009): `volume_get`, `status`, `volume_set` with `level` 0..1 read back from the receiver, `launch` with `app_id`, media transport of the running Cast session (`media_status`, `play`, `pause`, `stop`, `seek` with `position_s`, `load` with `content_id`), and `youtube` with `video_id` |
+| POST   | `/camera`  | `{action, ...}` → the camera's own answer; ONVIF to the one configured camera (set once with the `configure` action: LAN `host` and `password`, the password kept in Keystore-backed storage): `info`, `profiles`, `snapshot` (JPEG as `data_base64`), `stream_url`, `ptz_move` with `direction`, `ptz_stop`, `presets`, `goto_preset` |
 | POST   | `/wake`    | Wakes the TV via its LAN endpoint and confirms it reports Awake |
 | POST   | `/discover`| Lists ADB mDNS services heard on the local network |
 | POST   | `/panic`   | Confirms, then the bridge destroys itself (see Security model) |

@@ -263,6 +263,7 @@ object RelayClient {
     private fun execute(context: Context, command: JSONObject): JSONObject {
         return when (command.optString("kind")) {
             "cast" -> CastClient.execute(context, command)
+            "camera" -> CameraClient.execute(context, command)
             "batch" -> {
                 val resp = BatchRunner.run(context, command)
                 // Oversized binary step results (screenshots) get the

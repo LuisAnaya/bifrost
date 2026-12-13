@@ -1,0 +1,62 @@
+# Bifröst camera support: spec (Luis, 2026-12-13)
+
+Goal: control Luis's O-Kam Pro Wi-Fi camera from Bifröst and show
+its image on his screens (TV, phone; a future PC consumes the
+stream URL directly and needs nothing built).
+
+## Verified facts about the camera (live probes, 2026-12-13)
+
+- O-Kam Pro family unit ("WiFi Camera01"), LAN host
+  192.168.100.244, firmware 20.211.109.20.
+- RTSP on port 10554: /tcp/av0_0 (main) and /tcp/av0_1 (sub),
+  H.264 video + PCMA audio. DESCRIBE answered WITHOUT
+  authentication (the local password does not gate RTSP on this
+  firmware; the stream is open to the LAN).
+- ONVIF on port 10080 woke up only after the local (NVR/PC/WEB)
+  password was enabled in the O-Kam app. WS-Security digest auth
+  verified with GetCapabilities: device, media, events, imaging
+  and PTZ services; ONVIF 2.0 to 2.42.
+- A wider port scan found nothing else: no web UI, no native
+  HLS/FLV/MJPEG. RTSP and ONVIF are the only doors.
+
+## Architecture
+
+Two lanes, both served by the phone on the home LAN:
+
+- Control lane: a CameraClient inside the app speaks ONVIF
+  (digest auth, hand-rolled SOAP like the CastClient's protobuf)
+  to the configured camera host only. Actions: info, profiles,
+  snapshot (returns the JPEG), ptz (continuous move, stop, goto
+  preset, list presets), stream_url. Exposed as POST /camera
+  (direct) and kind "camera" (relay), mirroring /cast.
+- Video lane: an RTSP-to-HLS remuxer inside the app. It pulls
+  the camera's RTSP stream (RTP over TCP interleaved), copies
+  the H.264 bitstream untouched into fMP4 HLS segments (no
+  re-encode: cheap in CPU; the work is protocol code, not
+  compute) and serves playlist + segments through the
+  MediaServer pattern (token path, LAN only). The TV plays it
+  through the existing Cast load; the phone can play the same
+  HLS or show refreshed snapshots. Expected latency 4 to 8 s.
+  Audio (PCMA) is dropped in v1; AAC transcoding via MediaCodec
+  is a possible later add.
+
+Camera configuration (host, password) lives in the app like the
+TV endpoint does; the password is stored with the app's other
+secrets and never leaves the phone except to the camera itself.
+
+## PR plan
+
+- PR D1 (1.15.0): CameraClient (ONVIF control + snapshot),
+  /camera + kind "camera", agent-side configure action (the
+  in-app settings screen follows in D2 with the viewer),
+  bridge.py cam commands. Live tests: info, snapshot delivered
+  to chat, a PTZ move and a preset round trip.
+- PR D2 (1.16.0): RTSP-to-HLS remuxer + serving; "show on TV"
+  loads the HLS on the Default Media Receiver; phone snapshot
+  viewer (refreshed stills) in the app. Live tests: camera live
+  on the TV for several minutes, latency noted, stop leaves
+  everything clean.
+
+Out of scope: recording/NVR features, motion-event push
+(events service exists; a later PR could poll it), two-way
+audio, accessing the camera from outside the LAN.
