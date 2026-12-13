@@ -150,22 +150,29 @@ object CastClient {
                     Session(host).use { s ->
                         s.connect()
                         val failure = s.launch(appId)
-                        if (failure != null) {
-                            error("launch refused: $failure")
-                        } else {
-                            val status = s.awaitStatus()
-                            val res = JSONObject().put("ok", true)
-                                .put("app_id", appId)
-                            if (status != null) {
-                                val app = runningApp(status)
-                                if (app != null) {
-                                    res.put(
-                                        "app_name",
-                                        app.optString("displayName", "")
-                                    )
+                        when {
+                            failure == null -> {
+                                val status = s.awaitStatus()
+                                val res = JSONObject().put("ok", true)
+                                    .put("app_id", appId)
+                                if (status != null) {
+                                    val app = runningApp(status)
+                                    if (app != null) {
+                                        res.put(
+                                            "app_name",
+                                            app.optString("displayName", "")
+                                        )
+                                    }
                                 }
+                                res
                             }
-                            res
+                            failure == "no answer" -> error(
+                                "the receiver did not answer the launch"
+                            )
+                            failure.startsWith("refused:") -> error(
+                                "launch $failure"
+                            )
+                            else -> error("launch failed: $failure")
                         }
                     }
                 }
@@ -231,11 +238,15 @@ object CastClient {
                         )
                         if (app == null) {
                             val failure = s.launch(DEFAULT_MEDIA_RECEIVER)
-                            if (failure != null) {
+                            if (failure != null &&
+                                failure.startsWith("refused:")
+                            ) {
                                 return error(
                                     "could not start the media receiver: $failure"
                                 )
                             }
+                            // "no answer" may just be a slow start;
+                            // the poll below decides.
                             val deadline =
                                 System.currentTimeMillis() + 12_000
                             while (app == null &&
@@ -287,9 +298,13 @@ object CastClient {
                         )
                         if (app?.optString("appId") != YOUTUBE_APP_ID) {
                             val failure = s.launch(YOUTUBE_APP_ID)
-                            if (failure != null) {
-                                return error("youtube launch refused: $failure")
+                            if (failure != null &&
+                                failure.startsWith("refused:")
+                            ) {
+                                return error("youtube launch $failure")
                             }
+                            // "no answer" may just be a slow cold
+                            // start; the poll below decides.
                             val deadline =
                                 System.currentTimeMillis() + 12_000
                             app = null
@@ -318,19 +333,21 @@ object CastClient {
                                 "youtube stage mdx: the YouTube receiver " +
                                     "did not report a screen id"
                             )
-                        val token = loungeToken(screenId)
-                            ?: return error(
-                                "youtube stage token: YouTube did not " +
-                                    "issue a lounge token"
-                            )
-                        val bound = loungeBind(token)
-                            ?: return error(
-                                "youtube stage bind: the lounge bind failed"
-                            )
-                        if (!loungeQueue(bound.first, bound.second, token, videoId)) {
+                        val (token, tokenDiag) = loungeToken(screenId)
+                        if (token == null) {
                             return error(
-                                "youtube stage queue: YouTube refused the video"
+                                "youtube stage token: $tokenDiag"
                             )
+                        }
+                        val (bound, bindDiag) = loungeBind(token)
+                        if (bound == null) {
+                            return error("youtube stage bind: $bindDiag")
+                        }
+                        val (queued, queueDiag) = loungeQueue(
+                            bound.first, bound.second, token, videoId
+                        )
+                        if (!queued) {
+                            return error("youtube stage queue: $queueDiag")
                         }
                         JSONObject().put("ok", true)
                             .put("action", "youtube")
@@ -516,28 +533,41 @@ object CastClient {
         return code to text
     }
 
-    private fun loungeToken(screenId: String): String? {
+    /** A short diagnostic for a failed lounge stage. */
+    private fun diag(code: Int, text: String): String {
+        val snippet = text.replace('\n', ' ').trim().take(160)
+        return "HTTP $code${if (snippet.isEmpty()) "" else ": $snippet"}"
+    }
+
+    /** (token, diag): the lounge token for a screen, or why not. */
+    private fun loungeToken(screenId: String): Pair<String?, String> {
         val (code, text) = try {
             httpForm(
                 LOUNGE_TOKEN_URL, emptyMap(),
                 listOf("screen_ids" to screenId)
             )
         } catch (e: Exception) {
-            return null
+            return null to "network: ${e.message ?: e.javaClass.simpleName}"
         }
-        if (code !in 200..299) return null
+        if (code !in 200..299) return null to diag(code, text)
         val screens = try {
             JSONObject(text).optJSONArray("screens")
         } catch (e: Exception) {
             null
-        } ?: return null
+        } ?: return null to "unparsable token answer: ${diag(code, text)}"
         val token = screens.optJSONObject(0)
             ?.optString("loungeToken", "") ?: ""
-        return token.ifEmpty { null }
+        return if (token.isEmpty()) {
+            null to "no token in the answer: ${diag(code, text)}"
+        } else {
+            token to ""
+        }
     }
 
-    /** Bind a lounge session; returns (SID, gsession id). */
-    private fun loungeBind(token: String): Pair<String, String>? {
+    /** (SID + gsession, diag): bind a lounge session, or why not. */
+    private fun loungeBind(
+        token: String
+    ): Pair<Pair<String, String>?, String> {
         val fields = listOf(
             "app" to "android-phone-13.14",
             "device" to "REMOTE_CONTROL",
@@ -555,9 +585,9 @@ object CastClient {
         val (code, text) = try {
             httpForm(LOUNGE_BIND_URL, headers, fields)
         } catch (e: Exception) {
-            return null
+            return null to "network: ${e.message ?: e.javaClass.simpleName}"
         }
-        if (code !in 200..299) return null
+        if (code !in 200..299) return null to diag(code, text)
         // The bind answer is a byte-count line followed by JSON-array
         // lines; "c" entries carry the SID, "S" entries the gsession.
         var sid: String? = null
@@ -578,12 +608,17 @@ object CastClient {
         }
         val s = sid
         val g = gsession
-        return if (s != null && g != null) s to g else null
+        return if (s != null && g != null) {
+            (s to g) to ""
+        } else {
+            null to "no session in the bind answer: ${diag(code, text)}"
+        }
     }
 
+    /** (queued, diag): setPlaylist on the bound lounge session. */
     private fun loungeQueue(
         sid: String, gsession: String, token: String, videoId: String
-    ): Boolean {
+    ): Pair<Boolean, String> {
         val rid = (10000..99999).random()
         val url = LOUNGE_BIND_URL +
             "?VER=8&RID=$rid&SID=${enc(sid)}&CI=0&AID=0" +
@@ -605,12 +640,16 @@ object CastClient {
             "X-YouTube-LoungeId-Token" to token,
             "origin" to "https://www.youtube.com"
         )
-        val (code, _) = try {
+        val (code, text) = try {
             httpForm(url, headers, fields)
         } catch (e: Exception) {
-            return false
+            return false to "network: ${e.message ?: e.javaClass.simpleName}"
         }
-        return code in 200..299
+        return if (code in 200..299) {
+            true to ""
+        } else {
+            false to diag(code, text)
+        }
     }
 
     // --- one command session ---------------------------------------------
@@ -668,7 +707,15 @@ object CastClient {
             )
         }
 
-        /** Returns a refusal reason, or null when the launch was accepted. */
+        /**
+         * Returns null when a RECEIVER_STATUS confirms the launch, a
+         * "refused: ..." string for an explicit LAUNCH_ERROR /
+         * INVALID_REQUEST, or "no answer" when the deadline passes in
+         * silence. A cold app can take longer than one socket read to
+         * answer, so read timeouts inside the window are not failures;
+         * callers that poll for the app afterwards may treat "no
+         * answer" as "still starting" instead of giving up.
+         */
         fun launch(appId: String): String? {
             val id = ++requestId
             send(
@@ -677,21 +724,25 @@ object CastClient {
                     .put("requestId", id)
                     .put("appId", appId)
             )
-            val deadline = System.currentTimeMillis() + READ_TIMEOUT_MS
+            val deadline = System.currentTimeMillis() + 15_000
             while (System.currentTimeMillis() < deadline) {
-                val msg = readMessage() ?: return "the receiver closed the connection"
+                val msg = try {
+                    readMessage()
+                } catch (e: SocketTimeoutException) {
+                    continue
+                } ?: return "the receiver closed the connection"
                 if (msg.namespace != NS_RECEIVER || msg.payload == null) continue
                 when (msg.payload.optString("type")) {
                     "RECEIVER_STATUS" -> return null
-                    "LAUNCH_ERROR" -> return msg.payload.optString(
+                    "LAUNCH_ERROR" -> return "refused: " + msg.payload.optString(
                         "reason", "launch error"
                     )
-                    "INVALID_REQUEST" -> return msg.payload.optString(
+                    "INVALID_REQUEST" -> return "refused: " + msg.payload.optString(
                         "reason", "invalid request"
                     )
                 }
             }
-            return "the receiver did not answer the launch"
+            return "no answer"
         }
 
         /** CONNECT to a running app's transport (media, MDX). */
