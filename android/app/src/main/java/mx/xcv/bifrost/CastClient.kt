@@ -28,10 +28,12 @@ import javax.net.ssl.X509TrustManager
  * length prefix plus the message bytes.
  *
  * Scope of this client: the receiver namespace only. GET_STATUS (the
- * real volume level, mute, control type, running app), SET_VOLUME with
- * the level read back from the RECEIVER_STATUS the receiver broadcasts
- * after applying it, and LAUNCH by app id. Media transport and the
- * YouTube lounge flow build on this session in a later change.
+ * real volume level, mute, control type, running app), SET_VOLUME
+ * (with the level polled from follow-up status reports until the
+ * receiver confirms the new value: on the target TV the first status
+ * after a change still shows the previous level), and LAUNCH by app
+ * id. Media transport and the YouTube lounge flow build on this
+ * session in a later change.
  *
  * The destination is locked: the host is the LAN address of the TV
  * already paired for ADB (the host part of its saved endpoint), the
@@ -90,16 +92,31 @@ object CastClient {
                     Session(host).use { s ->
                         s.connect()
                         s.setVolume(level)
-                        // The receiver broadcasts RECEIVER_STATUS after
-                        // applying a volume change; if none arrives,
-                        // ask directly. Either way the answer is the
-                        // level the receiver reports, never an echo of
-                        // the request.
-                        val status = s.awaitStatus()
-                            ?: s.requestStatus()
-                            ?: return error(
-                                "the receiver did not confirm the volume"
-                            )
+                        // This receiver's first status after a SET_VOLUME
+                        // still reports the level from BEFORE the change;
+                        // the new level only shows up a moment later
+                        // (verified live on the target TV). Poll the
+                        // status until it reports the requested level or
+                        // the budget runs out, and answer with the
+                        // freshest report either way: the level in the
+                        // answer is always the receiver's own, never an
+                        // echo of the request.
+                        var status = s.awaitStatus() ?: s.requestStatus()
+                        val deadline = System.currentTimeMillis() + 6_000
+                        while (status != null &&
+                            System.currentTimeMillis() < deadline
+                        ) {
+                            val reported = status.optJSONObject("volume")
+                                ?.optDouble("level", -1.0) ?: -1.0
+                            if (kotlin.math.abs(reported - level) <= 0.01) {
+                                break
+                            }
+                            Thread.sleep(600)
+                            status = s.requestStatus() ?: status
+                        }
+                        status ?: return error(
+                            "the receiver did not confirm the volume"
+                        )
                         statusResult(status, includeApp = false)
                     }
                 }
