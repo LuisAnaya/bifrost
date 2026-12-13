@@ -294,7 +294,7 @@ object CastClient {
                             .put("currentTime", 0)
                             .put("customData", JSONObject())
                         s.sendMedia(transportId, load)
-                        val resp = s.awaitMediaSettled(transportId, 30_000)
+                        var resp = s.awaitMediaSettled(transportId, 30_000)
                         val settled = resp
                             ?.optJSONArray("status")?.optJSONObject(0)
                         if (resp?.optString("type") == "MEDIA_STATUS" &&
@@ -306,9 +306,37 @@ object CastClient {
                                     "(idleReason ERROR): it could not " +
                                     "fetch or play the content"
                             )
-                        } else {
-                            mediaCommandResult(resp, app)
                         }
+                        if (resp?.optString("type") == "MEDIA_STATUS" &&
+                            settled != null &&
+                            settled.optString("playerState") == "PLAYING"
+                        ) {
+                            // Observation window: keep this session
+                            // attached ~10 s and answer with the
+                            // freshest status. On the target TV a
+                            // sender-owned media session is reaped
+                            // when the sender disconnects, so a load
+                            // only proves itself if the position
+                            // advances while observed; the answer's
+                            // current_time is the last one seen.
+                            val observeDeadline =
+                                System.currentTimeMillis() + 10_000
+                            while (System.currentTimeMillis() <
+                                observeDeadline
+                            ) {
+                                val next = s.awaitMessage(
+                                    NS_MEDIA,
+                                    setOf("MEDIA_STATUS"),
+                                    observeDeadline -
+                                        System.currentTimeMillis()
+                                ) ?: break
+                                val entry = next.optJSONArray("status")
+                                    ?.optJSONObject(0) ?: break
+                                resp = next
+                                if (entry.has("idleReason")) break
+                            }
+                        }
+                        mediaCommandResult(resp, app)
                     }
                 }
                 "youtube" -> {
