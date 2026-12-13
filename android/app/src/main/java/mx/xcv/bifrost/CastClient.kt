@@ -291,15 +291,22 @@ object CastClient {
                             )
                             .put("autoplay", true)
                             .put("currentTime", 0)
-                        val resp = s.mediaCommand(
-                            transportId, load,
-                            setOf(
-                                "MEDIA_STATUS", "LOAD_FAILED",
-                                "INVALID_REQUEST"
-                            ),
-                            20_000
-                        )
-                        mediaCommandResult(resp, app)
+                        s.sendMedia(transportId, load)
+                        val resp = s.awaitMediaSettled(transportId, 20_000)
+                        val settled = resp
+                            ?.optJSONArray("status")?.optJSONObject(0)
+                        if (resp?.optString("type") == "MEDIA_STATUS" &&
+                            settled != null &&
+                            settled.optString("idleReason") == "ERROR"
+                        ) {
+                            error(
+                                "load failed inside the receiver " +
+                                    "(idleReason ERROR): it could not " +
+                                    "fetch or play the content"
+                            )
+                        } else {
+                            mediaCommandResult(resp, app)
+                        }
                     }
                 }
                 "youtube" -> {
@@ -469,6 +476,9 @@ object CastClient {
             val title = media.optJSONObject("metadata")
                 ?.optString("title", "") ?: ""
             if (title.isNotEmpty()) res.put("title", title)
+        }
+        if (entry.has("idleReason")) {
+            res.put("idle_reason", entry.optString("idleReason", ""))
         }
         if (app != null) {
             res.put("app_id", app.optString("appId", ""))
@@ -768,6 +778,15 @@ object CastClient {
         }
 
         /**
+         * Send a media-namespace payload (the requestId is assigned
+         * here) without waiting for the answer.
+         */
+        fun sendMedia(transportId: String, payload: JSONObject) {
+            payload.put("requestId", ++requestId)
+            send(NS_MEDIA, transportId, payload)
+        }
+
+        /**
          * Send a media-namespace command (the requestId is assigned
          * here) and return the first answering payload of the given
          * types, or null on timeout/EOF.
@@ -778,9 +797,40 @@ object CastClient {
             awaitTypes: Set<String>,
             timeoutMs: Long
         ): JSONObject? {
-            payload.put("requestId", ++requestId)
-            send(NS_MEDIA, transportId, payload)
+            sendMedia(transportId, payload)
             return awaitMessage(NS_MEDIA, awaitTypes, timeoutMs)
+        }
+
+        /**
+         * After a LOAD, keep reading MEDIA_STATUS answers until the
+         * session settles: a state other than IDLE (BUFFERING,
+         * PLAYING, PAUSED) or an idleReason explaining a failure
+         * (ERROR, CANCELLED, ...). The first status after a LOAD is
+         * a transient IDLE entry with no duration; answering with it
+         * would report a load that has not even tried yet. Returns
+         * the settling payload (or a LOAD_FAILED / INVALID_REQUEST
+         * answer, or the last status seen when the budget runs out).
+         */
+        fun awaitMediaSettled(
+            transportId: String, timeoutMs: Long
+        ): JSONObject? {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            var last: JSONObject? = null
+            while (System.currentTimeMillis() < deadline) {
+                val remaining = deadline - System.currentTimeMillis()
+                val msg = awaitMessage(
+                    NS_MEDIA,
+                    setOf("MEDIA_STATUS", "LOAD_FAILED", "INVALID_REQUEST"),
+                    remaining
+                ) ?: break
+                if (msg.optString("type") != "MEDIA_STATUS") return msg
+                last = msg
+                val entry = msg.optJSONArray("status")?.optJSONObject(0)
+                    ?: return msg
+                val state = entry.optString("playerState", "")
+                if (state != "IDLE" || entry.has("idleReason")) return msg
+            }
+            return last
         }
 
         /**
