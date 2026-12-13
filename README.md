@@ -54,6 +54,7 @@ comparison). The token is generated on first run and shown in the app
 | GET    | `/ping`    | `{ok, tv_connected, tv_endpoint, phone_connected, phone_endpoint}` |
 | POST   | `/adb`     | `{args: [...], binary, timeout, target}` → `{ok, rc, stdout \| stdout_b64, stderr, target_used}` |
 | POST   | `/batch`   | `{steps: [...], stop_on_error, timeout, target}` → `{ok, results: [...], stopped_at, target_used}`; runs key repeats, shell commands, waits, wake and screenshots on the device in one call |
+| POST   | `/cast`    | `{action, ...}` → the TV receiver's own answer; Cast V2 to the paired TV's built-in receiver (fixed LAN destination, port 8009): `volume_get`, `status`, `volume_set` with `level` 0..1 read back from the receiver, `launch` with `app_id` |
 | POST   | `/wake`    | Wakes the TV via its LAN endpoint and confirms it reports Awake |
 | POST   | `/discover`| Lists ADB mDNS services heard on the local network |
 | POST   | `/panic`   | Confirms, then the bridge destroys itself (see Security model) |
@@ -184,8 +185,20 @@ Every request carries the header: X-Bridge-Token: <BRIDGE_TOKEN>
                    "repeat":20,"delay_ms":120} (repeats and delays run
                    on the phone), {"do":"keys","codes":[...]},
                    {"do":"shell","args":[...]}, {"do":"wait","ms":500},
-                   {"do":"wake"}, {"do":"shot"}. Prefer this over many
+                   {"do":"wake"}, {"do":"shot"},
+                   {"do":"cast","action":"volume_set","level":0.25}.
+                   Prefer this over many
                    /adb calls for any sequence.
+- POST /cast    -> body {"action":"volume_get"} or
+                   {"action":"status"} or
+                   {"action":"volume_set","level":0.65} or
+                   {"action":"launch","app_id":"..."}.
+                   Speaks Google Cast V2 to the built-in receiver of the
+                   TV already paired for ADB: the destination is fixed
+                   (that TV's LAN address, port 8009) and cannot be
+                   chosen by the caller. Volume answers carry the level
+                   the receiver itself reports, plus its mute state and
+                   control type.
 - POST /wake    -> body {} ; wakes the TV over the home LAN.
 - POST /panic   -> body {} ; DESTRUCTIVE emergency wipe of the bridge
                    (kills the relay, wipes the ADB identity, rotates the
@@ -197,6 +210,7 @@ Base URL: <RELAY_URL>   Headers: X-Relay-Token: <BRIDGE_TOKEN>
 - POST /api/commands with a command object (same shapes as above):
     {"kind":"adb","target":"TV","args":["shell","..."],"binary":false}
     {"kind":"batch","target":"TV","timeout_ms":120000,"steps":[...]}
+    {"kind":"cast","action":"volume_set","level":0.65}
     {"kind":"wake"}   {"kind":"ping"}   {"kind":"panic"}
   Returns {"id":"<command id>"}.
 - GET /api/command?id=<id> polls the result: {"status":"pending"} until it

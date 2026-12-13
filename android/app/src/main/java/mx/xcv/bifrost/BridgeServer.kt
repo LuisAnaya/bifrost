@@ -18,8 +18,8 @@ import kotlin.concurrent.thread
 /**
  * The bridge HTTP server: the same protocol the Python/Termux server spoke,
  * so the existing agent-side client (bridge.py) works unchanged apart from
- * the token. Endpoints: GET /ping, POST /adb, POST /batch, POST /wake,
- * POST /discover.
+ * the token. Endpoints: GET /ping, POST /adb, POST /batch, POST /cast,
+ * POST /wake, POST /discover.
  * Auth: X-Bridge-Token header, constant-time comparison.
  */
 class BridgeServer(private val context: Context) {
@@ -168,6 +168,7 @@ class BridgeServer(private val context: Context) {
             method == "POST" && path == "/discover" -> discover()
             method == "POST" && path == "/adb" -> adb(body)
             method == "POST" && path == "/batch" -> BatchRunner.run(context, body)
+            method == "POST" && path == "/cast" -> CastClient.execute(context, body)
             method == "POST" && path == "/panic" -> {
                 // Confirmation is returned first; Panic runs on its own
                 // thread and tears everything down.
