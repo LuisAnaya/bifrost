@@ -69,10 +69,19 @@ object CameraClient {
                 "profiles" -> profiles(context, host)
                 "snapshot" -> snapshot(context, host)
                 "stream_url" -> streamUrl(context, host)
-                "show_tv" -> CameraViewer.start(
+                "show_tv" -> showTv(context, host)
+                "show_tv_stills" -> CameraViewer.start(
                     context, rtspUrl(context, host)
                 )
-                "stop_tv" -> CameraViewer.stop(context)
+                "stop_tv" -> stopTv(context)
+                "live_url" -> {
+                    val url = HlsLive.playlistUrl(context)
+                    if (url == null) {
+                        error("the live stream is not running")
+                    } else {
+                        JSONObject().put("ok", true).put("url", url)
+                    }
+                }
                 "ptz_move" -> ptzMove(context, host, body)
                 "ptz_stop" -> ptzStop(context, host)
                 "presets" -> presets(context, host)
@@ -188,6 +197,36 @@ object CameraClient {
         return JSONObject()
             .put("ok", true)
             .put("uri", rtspUrl(context, host))
+    }
+
+    /**
+     * Live on the TV: start the HLS remux and load its playlist
+     * on the TV's Cast receiver. The same URL serves the phone
+     * and PC targets (live_url).
+     */
+    private fun showTv(context: Context, host: String): JSONObject {
+        val started = HlsLive.start(context, rtspUrl(context, host))
+        if (!started.optBoolean("ok")) return started
+        val url = started.optString("url", "")
+        val loaded = CastClient.execute(
+            context,
+            JSONObject()
+                .put("action", "load")
+                .put("content_id", url)
+                .put("content_type", "application/x-mpegURL")
+        )
+        if (!loaded.optBoolean("ok")) {
+            HlsLive.stop(context)
+            return loaded
+        }
+        return JSONObject().put("ok", true).put("url", url)
+            .put("mode", "live")
+    }
+
+    private fun stopTv(context: Context): JSONObject {
+        HlsLive.stop(context)
+        CameraViewer.stop(context)
+        return JSONObject().put("ok", true)
     }
 
     private fun ptzMove(

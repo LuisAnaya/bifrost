@@ -62,6 +62,26 @@ secrets and never leaves the phone except to the camera itself.
   Live tests: camera live on the TV for several minutes,
   latency noted, stop leaves everything clean.
 
+## Additions decided 2026-12-13 (same PR)
+
+- Pairing and presence in the app: WS-Discovery scan, a
+  pairing form (address, user, password, a real test read),
+  and a camera card in Devices. The card's "Show on device"
+  action lets the user pick the target screen: the TV (Cast),
+  this phone (in-app viewer over the same HLS), or a PC (the
+  stream address, which desktop players and browsers with
+  HLS support open directly).
+- The stills viewer was the proof, not the goal: the video
+  lane ships as live HLS (above) so the picture is fluid.
+- Audio: the camera's microphone track can ride the HLS after
+  a G.711-to-AAC transcode on the phone. Transmitting audio
+  TO the camera's speaker is gated on a live experiment: the
+  ONVIF media service may not implement audio outputs at all
+  (some firmwares answer ActionNotSupported), and the RTSP
+  backchannel may not be advertised; if neither standard door
+  opens, speaker output stays a vendor-app feature and is
+  documented as such.
+
 Out of scope: recording/NVR features, motion-event push
 (the events service exists; a later PR could poll it),
 two-way audio, accessing the camera from outside the LAN.
