@@ -3,7 +3,24 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.13.0 — 2026-12-13 (current)
+## 1.14.0 — 2026-12-13 (current)
+
+Share-sheet casting: Bifröst now appears in Android's share
+sheet as "Cast to TV". Share a YouTube link and it plays on the
+paired TV through the lounge flow by video id; share a direct
+media URL and it loads on the Default Media Receiver; share a
+video or audio file and the new built-in MediaServer serves it
+to the receiver over the LAN (one file behind an unguessable
+token path, ranged requests so the receiver can seek, and an
+idle shutdown) and loads it the same way. All three routes run
+through the CastClient shipped in 1.12.0 and 1.13.0.
+
+**Download:** [bifrost-1.14.0.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.14.0/bifrost-1.14.0.apk) (GitHub Releases)
+**SHA-256:** `c09cc73d5e3446214f65ec477dff054b5363e42db2949287d7c35ee7bf187c06`
+**Size:** 12,590,012 bytes
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.13.0 — 2026-12-13
 
 Cast media transport and YouTube: the cast action set grows with
 media_status, play, pause, stop, seek, load and youtube.
