@@ -85,7 +85,7 @@ object CameraClient {
                 "live_start" -> HlsLive.start(
                     context, rtspUrl(context, host)
                 )
-                "talk_test" -> talkTest(context, host)
+                "talk_test" -> talkTest(context, host, body)
                 "ptz_move" -> ptzMove(context, host, body)
                 "ptz_stop" -> ptzStop(context, host)
                 "presets" -> presets(context, host)
@@ -319,7 +319,9 @@ object CameraClient {
      * evidence, not a guess; many firmwares refuse the SETUP,
      * which means their talk feature is proprietary.
      */
-    private fun talkTest(context: Context, host: String): JSONObject {
+    private fun talkTest(
+        context: Context, host: String, body: JSONObject
+    ): JSONObject {
         val url = rtspUrl(context, host)
         val uri = java.net.URI(url)
         val port = if (uri.port > 0) uri.port else 554
@@ -379,6 +381,13 @@ object CameraClient {
             }
             val session = (setupHeaders["session"] ?: "")
                 .substringBefore(";").trim()
+            // The SETUP answer negotiates the SSRC the camera
+            // expects on the backchannel; sending with any other
+            // SSRC is silently dropped by this server family.
+            val transport = setupHeaders["transport"] ?: ""
+            val ssrc = Regex("ssrc=([0-9a-fA-F]+)")
+                .find(transport)?.groupValues?.get(1)
+                ?.toLongOrNull(16) ?: 0x42L
             val (playStatus, _, _) = request(
                 "PLAY", audioUrl,
                 mapOf("Session" to session, "Range" to "npt=0.000-") +
@@ -390,10 +399,12 @@ object CameraClient {
                     .put("status", playStatus)
                     .put("error", "the camera refused backchannel PLAY")
             }
-            // One second of 880 Hz tone, G.711 A-law, 20 ms packets.
+            // A sustained test tone, G.711 A-law, 20 ms packets.
+            val seconds = body.optDouble("seconds", 5.0)
+                .coerceIn(1.0, 15.0)
             var sequence = 1
             var timestamp = 0L
-            val packets = 50
+            val packets = (seconds * 50).toInt()
             for (p in 0 until packets) {
                 val payload = ByteArray(160)
                 for (i in 0 until 160) {
@@ -412,8 +423,10 @@ object CameraClient {
                 rtp[5] = (timestamp shr 16).toByte()
                 rtp[6] = (timestamp shr 8).toByte()
                 rtp[7] = timestamp.toByte()
-                rtp[10] = 0x42
-                rtp[11] = 0x46
+                rtp[8] = (ssrc shr 24).toByte()
+                rtp[9] = (ssrc shr 16).toByte()
+                rtp[10] = (ssrc shr 8).toByte()
+                rtp[11] = ssrc.toByte()
                 output.write(
                     byteArrayOf(
                         '$'.code.toByte(), 2,
@@ -436,6 +449,7 @@ object CameraClient {
                 .put("setup_status", setupStatus)
                 .put("play_status", playStatus)
                 .put("packets_sent", packets)
+                .put("ssrc", java.lang.Long.toHexString(ssrc))
         } finally {
             try {
                 socket.close()
