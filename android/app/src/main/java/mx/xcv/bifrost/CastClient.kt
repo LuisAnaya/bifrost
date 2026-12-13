@@ -236,7 +236,17 @@ object CastClient {
                             s.requestStatus()
                                 ?: return error("the receiver did not report its status")
                         )
-                        if (app == null) {
+                        if (app?.optString("appId") !=
+                            DEFAULT_MEDIA_RECEIVER
+                        ) {
+                            // LOAD always targets the Default Media
+                            // Receiver: it is the app that plays an
+                            // arbitrary URL. Sending a foreign LOAD to
+                            // whatever app happens to be in front (the
+                            // YouTube receiver, say) wedges that app's
+                            // session instead of playing the media
+                            // (verified live). Launching the DMR
+                            // supersedes the running app.
                             val failure = s.launch(DEFAULT_MEDIA_RECEIVER)
                             if (failure != null &&
                                 failure.startsWith("refused:")
@@ -249,12 +259,17 @@ object CastClient {
                             // the poll below decides.
                             val deadline =
                                 System.currentTimeMillis() + 12_000
-                            while (app == null &&
-                                System.currentTimeMillis() < deadline
-                            ) {
+                            app = null
+                            while (System.currentTimeMillis() < deadline) {
                                 Thread.sleep(700)
                                 val st = s.requestStatus() ?: break
-                                app = runningApp(st)
+                                val candidate = runningApp(st)
+                                if (candidate?.optString("appId") ==
+                                    DEFAULT_MEDIA_RECEIVER
+                                ) {
+                                    app = candidate
+                                    break
+                                }
                             }
                             if (app == null) {
                                 return error("the media receiver did not come up")
