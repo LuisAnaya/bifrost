@@ -54,7 +54,7 @@ comparison). The token is generated on first run and shown in the app
 | GET    | `/ping`    | `{ok, tv_connected, tv_endpoint, phone_connected, phone_endpoint}` |
 | POST   | `/adb`     | `{args: [...], binary, timeout, target}` → `{ok, rc, stdout \| stdout_b64, stderr, target_used}` |
 | POST   | `/batch`   | `{steps: [...], stop_on_error, timeout, target}` → `{ok, results: [...], stopped_at, target_used}`; runs key repeats, shell commands, waits, wake and screenshots on the device in one call |
-| POST   | `/cast`    | `{action, ...}` → the TV receiver's own answer; Cast V2 to the paired TV's built-in receiver (fixed LAN destination, port 8009): `volume_get`, `status`, `volume_set` with `level` 0..1 read back from the receiver, `launch` with `app_id` |
+| POST   | `/cast`    | `{action, ...}` → the TV receiver's own answer; Cast V2 to the paired TV's built-in receiver (fixed LAN destination, port 8009): `volume_get`, `status`, `volume_set` with `level` 0..1 read back from the receiver, `launch` with `app_id`, media transport of the running Cast session (`media_status`, `play`, `pause`, `stop`, `seek` with `position_s`, `load` with `content_id`), and `youtube` with `video_id` |
 | POST   | `/wake`    | Wakes the TV via its LAN endpoint and confirms it reports Awake |
 | POST   | `/discover`| Lists ADB mDNS services heard on the local network |
 | POST   | `/panic`   | Confirms, then the bridge destroys itself (see Security model) |
@@ -192,13 +192,23 @@ Every request carries the header: X-Bridge-Token: <BRIDGE_TOKEN>
 - POST /cast    -> body {"action":"volume_get"} or
                    {"action":"status"} or
                    {"action":"volume_set","level":0.65} or
-                   {"action":"launch","app_id":"..."}.
+                   {"action":"launch","app_id":"..."} or
+                   {"action":"media_status"} / {"action":"play"} /
+                   {"action":"pause"} / {"action":"stop"} /
+                   {"action":"seek","position_s":120} /
+                   {"action":"load","content_id":"https://.../movie.mp4"} /
+                   {"action":"youtube","video_id":"dQw4w9WgXcQ"}.
                    Speaks Google Cast V2 to the built-in receiver of the
                    TV already paired for ADB: the destination is fixed
                    (that TV's LAN address, port 8009) and cannot be
                    chosen by the caller. Volume answers carry the level
                    the receiver itself reports, plus its mute state and
-                   control type.
+                   control type. Media transport acts on the running
+                   Cast session only (a casted video or music stream),
+                   never on the TV's native apps. The youtube action
+                   launches the YouTube receiver and queues the video
+                   through the MDX lounge flow; its errors name the
+                   stage that failed (mdx, token, bind, queue).
 - POST /wake    -> body {} ; wakes the TV over the home LAN.
 - POST /panic   -> body {} ; DESTRUCTIVE emergency wipe of the bridge
                    (kills the relay, wipes the ADB identity, rotates the

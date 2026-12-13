@@ -1,15 +1,20 @@
 package mx.xcv.bifrost
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.URLEncoder
+import java.util.UUID
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import javax.net.ssl.SSLContext
@@ -27,13 +32,18 @@ import javax.net.ssl.X509TrustManager
  * 6 payload_utf8, 7 payload_binary); frames are a 4-byte big-endian
  * length prefix plus the message bytes.
  *
- * Scope of this client: the receiver namespace only. GET_STATUS (the
- * real volume level, mute, control type, running app), SET_VOLUME
- * (with the level polled from follow-up status reports until the
+ * Scope of this client: the receiver namespace (GET_STATUS with the
+ * real volume level, mute, control type, running app; SET_VOLUME
+ * with the level polled from follow-up status reports until the
  * receiver confirms the new value: on the target TV the first status
- * after a change still shows the previous level), and LAUNCH by app
- * id. Media transport and the YouTube lounge flow build on this
- * session in a later change.
+ * after a change still shows the previous level; LAUNCH by app id),
+ * the media namespace (transport and status of the running Cast
+ * session: LOAD, PLAY, PAUSE, SEEK, STOP, GET_STATUS), and YouTube
+ * by video id through the MDX lounge flow (launch the YouTube
+ * receiver, read its screen id from the MDX namespace, then the
+ * lounge HTTP handshake at youtube.com: token, bind, setPlaylist).
+ * Media transport controls a Cast session only; native TV apps
+ * (Pluto and the like) stay on ADB, as the spec says.
  *
  * The destination is locked: the host is the LAN address of the TV
  * already paired for ADB (the host part of its saved endpoint), the
@@ -51,9 +61,15 @@ import javax.net.ssl.X509TrustManager
  *
  * Body: {"action":"volume_get"} | {"action":"status"} |
  * {"action":"volume_set","level":0.65} |
- * {"action":"launch","app_id":"..."}.
+ * {"action":"launch","app_id":"..."} |
+ * {"action":"media_status"} | {"action":"play"} | {"action":"pause"} |
+ * {"action":"stop"} | {"action":"seek","position_s":120} |
+ * {"action":"load","content_id":"https://.../movie.mp4"} |
+ * {"action":"youtube","video_id":"dQw4w9WgXcQ"}.
  * Volume answers carry the values the receiver itself reported:
  * {"ok":true,"level":0.65,"muted":false,"control":"absolute"}.
+ * Media answers carry the session's own report: player_state,
+ * current_time, duration, content_id and title when present.
  */
 object CastClient {
 
@@ -61,6 +77,14 @@ object CastClient {
     private const val NS_CONNECTION = "urn:x-cast:com.google.cast.tp.connection"
     private const val NS_HEARTBEAT = "urn:x-cast:com.google.cast.tp.heartbeat"
     private const val NS_RECEIVER = "urn:x-cast:com.google.cast.receiver"
+    private const val NS_MEDIA = "urn:x-cast:com.google.cast.media"
+    private const val NS_MDX = "urn:x-cast:com.google.youtube.mdx"
+    private const val YOUTUBE_APP_ID = "233637DE"
+    private const val DEFAULT_MEDIA_RECEIVER = "CC1AD845"
+    private const val LOUNGE_TOKEN_URL =
+        "https://www.youtube.com/api/lounge/pairing/get_lounge_token_batch"
+    private const val LOUNGE_BIND_URL =
+        "https://www.youtube.com/api/lounge/bc/bind"
     private const val SENDER_ID = "sender-0"
     private const val RECEIVER_ID = "receiver-0"
     private const val CONNECT_TIMEOUT_MS = 6_000
@@ -145,6 +169,175 @@ object CastClient {
                         }
                     }
                 }
+                "media_status" -> Session(host).use { s ->
+                    s.connect()
+                    val found = mediaSession(s)
+                        ?: return error(
+                            "no active Cast media session " +
+                                "(media transport controls a Cast session, " +
+                                "not the TV's native apps)"
+                        )
+                    mediaResult(found.second, found.first)
+                }
+                "play", "pause", "stop" -> Session(host).use { s ->
+                    s.connect()
+                    val found = mediaSession(s)
+                        ?: return error("no active Cast media session to $action")
+                    val (app, entry) = found
+                    val cmd = JSONObject()
+                        .put("type", action.uppercase())
+                        .put("mediaSessionId", entry.optInt("mediaSessionId"))
+                    val resp = s.mediaCommand(
+                        app.optString("transportId"), cmd,
+                        setOf("MEDIA_STATUS", "INVALID_REQUEST"), 10_000
+                    )
+                    mediaCommandResult(resp, app)
+                }
+                "seek" -> {
+                    if (!body.has("position_s")) {
+                        return error("seek needs position_s (seconds)")
+                    }
+                    val pos = body.optDouble("position_s", -1.0)
+                    if (pos < 0.0) return error("seek needs position_s >= 0")
+                    Session(host).use { s ->
+                        s.connect()
+                        val found = mediaSession(s)
+                            ?: return error("no active Cast media session to seek")
+                        val (app, entry) = found
+                        val cmd = JSONObject()
+                            .put("type", "SEEK")
+                            .put("mediaSessionId", entry.optInt("mediaSessionId"))
+                            .put("currentTime", pos)
+                            .put("resumeState", "PLAYBACK_START")
+                        val resp = s.mediaCommand(
+                            app.optString("transportId"), cmd,
+                            setOf("MEDIA_STATUS", "INVALID_REQUEST"), 10_000
+                        )
+                        mediaCommandResult(resp, app)
+                    }
+                }
+                "load" -> {
+                    val contentId = body.optString("content_id", "")
+                    if (contentId.isEmpty()) {
+                        return error("load needs a content_id (the media URL)")
+                    }
+                    val contentType =
+                        body.optString("content_type", "video/mp4")
+                    Session(host).use { s ->
+                        s.connect()
+                        var app = runningApp(
+                            s.requestStatus()
+                                ?: return error("the receiver did not report its status")
+                        )
+                        if (app == null) {
+                            val failure = s.launch(DEFAULT_MEDIA_RECEIVER)
+                            if (failure != null) {
+                                return error(
+                                    "could not start the media receiver: $failure"
+                                )
+                            }
+                            val deadline =
+                                System.currentTimeMillis() + 12_000
+                            while (app == null &&
+                                System.currentTimeMillis() < deadline
+                            ) {
+                                Thread.sleep(700)
+                                val st = s.requestStatus() ?: break
+                                app = runningApp(st)
+                            }
+                            if (app == null) {
+                                return error("the media receiver did not come up")
+                            }
+                        }
+                        val transportId = app.optString("transportId", "")
+                        if (transportId.isEmpty()) {
+                            return error("the running app reports no transport")
+                        }
+                        s.connectApp(transportId)
+                        val load = JSONObject()
+                            .put("type", "LOAD")
+                            .put("sessionId", app.optString("sessionId", ""))
+                            .put(
+                                "media", JSONObject()
+                                    .put("contentId", contentId)
+                                    .put("contentType", contentType)
+                                    .put("streamType", "BUFFERED")
+                            )
+                            .put("autoplay", true)
+                            .put("currentTime", 0)
+                        val resp = s.mediaCommand(
+                            transportId, load,
+                            setOf(
+                                "MEDIA_STATUS", "LOAD_FAILED",
+                                "INVALID_REQUEST"
+                            ),
+                            20_000
+                        )
+                        mediaCommandResult(resp, app)
+                    }
+                }
+                "youtube" -> {
+                    val videoId = body.optString("video_id", "").trim()
+                    if (videoId.isEmpty()) return error("youtube needs a video_id")
+                    Session(host).use { s ->
+                        s.connect()
+                        var app = runningApp(
+                            s.requestStatus()
+                                ?: return error("the receiver did not report its status")
+                        )
+                        if (app?.optString("appId") != YOUTUBE_APP_ID) {
+                            val failure = s.launch(YOUTUBE_APP_ID)
+                            if (failure != null) {
+                                return error("youtube launch refused: $failure")
+                            }
+                            val deadline =
+                                System.currentTimeMillis() + 12_000
+                            app = null
+                            while (System.currentTimeMillis() < deadline) {
+                                Thread.sleep(700)
+                                val st = s.requestStatus() ?: break
+                                val candidate = runningApp(st)
+                                if (candidate?.optString("appId") ==
+                                    YOUTUBE_APP_ID
+                                ) {
+                                    app = candidate
+                                    break
+                                }
+                            }
+                            if (app == null) {
+                                return error("the YouTube receiver did not come up")
+                            }
+                        }
+                        val transportId = app.optString("transportId", "")
+                        if (transportId.isEmpty()) {
+                            return error("the YouTube app reports no transport")
+                        }
+                        s.connectApp(transportId)
+                        val screenId = s.mdxScreenId(transportId)
+                            ?: return error(
+                                "youtube stage mdx: the YouTube receiver " +
+                                    "did not report a screen id"
+                            )
+                        val token = loungeToken(screenId)
+                            ?: return error(
+                                "youtube stage token: YouTube did not " +
+                                    "issue a lounge token"
+                            )
+                        val bound = loungeBind(token)
+                            ?: return error(
+                                "youtube stage bind: the lounge bind failed"
+                            )
+                        if (!loungeQueue(bound.first, bound.second, token, videoId)) {
+                            return error(
+                                "youtube stage queue: YouTube refused the video"
+                            )
+                        }
+                        JSONObject().put("ok", true)
+                            .put("action", "youtube")
+                            .put("video_id", videoId)
+                            .put("app_id", YOUTUBE_APP_ID)
+                    }
+                }
                 else -> error("unknown cast action: $action")
             }
         } catch (e: Exception) {
@@ -207,6 +400,217 @@ object CastClient {
     private fun runningApp(status: JSONObject): JSONObject? {
         val apps = status.optJSONArray("applications") ?: return null
         return if (apps.length() > 0) apps.optJSONObject(0) else null
+    }
+
+    /**
+     * Resolve the running Cast app and its current media session entry
+     * (status[0] of a media GET_STATUS): the pair every transport
+     * command needs. Null when no app runs, the app has no transport,
+     * or no media session is active on it.
+     */
+    private fun mediaSession(s: Session): Pair<JSONObject, JSONObject>? {
+        val status = s.requestStatus() ?: return null
+        val app = runningApp(status) ?: return null
+        val transportId = app.optString("transportId", "")
+        if (transportId.isEmpty()) return null
+        s.connectApp(transportId)
+        val payload = s.requestMediaStatus(transportId) ?: return null
+        val entry = payload.optJSONArray("status")?.optJSONObject(0)
+            ?: return null
+        return app to entry
+    }
+
+    /** A media status entry as the bridge answer. */
+    private fun mediaResult(entry: JSONObject, app: JSONObject?): JSONObject {
+        val res = JSONObject().put("ok", true)
+            .put("player_state", entry.optString("playerState", ""))
+        if (entry.has("currentTime")) {
+            res.put("current_time", entry.optDouble("currentTime"))
+        }
+        val media = entry.optJSONObject("media")
+        if (media != null) {
+            if (media.has("duration")) {
+                res.put("duration", media.optDouble("duration"))
+            }
+            val contentId = media.optString("contentId", "")
+            if (contentId.isNotEmpty()) res.put("content_id", contentId)
+            val title = media.optJSONObject("metadata")
+                ?.optString("title", "") ?: ""
+            if (title.isNotEmpty()) res.put("title", title)
+        }
+        if (app != null) {
+            res.put("app_id", app.optString("appId", ""))
+                .put("app_name", app.optString("displayName", ""))
+        }
+        return res
+    }
+
+    /** Interpret the answer to a media-namespace command. */
+    private fun mediaCommandResult(
+        resp: JSONObject?, app: JSONObject
+    ): JSONObject {
+        if (resp == null) {
+            return error("the receiver did not answer the media command")
+        }
+        return when (resp.optString("type")) {
+            "MEDIA_STATUS" -> {
+                val entry = resp.optJSONArray("status")?.optJSONObject(0)
+                if (entry == null) {
+                    // An empty status after STOP means the session ended.
+                    JSONObject().put("ok", true)
+                        .put("player_state", "IDLE")
+                        .put("note", "the media session has ended")
+                } else {
+                    mediaResult(entry, app)
+                }
+            }
+            "INVALID_REQUEST" -> error(
+                "media command refused: " +
+                    resp.optString("reason", "invalid request")
+            )
+            "LOAD_FAILED" -> error(
+                "load failed (detailed error code " +
+                    resp.optInt("detailedErrorCode", -1) + ")"
+            )
+            else -> error(
+                "unexpected media answer: " + resp.optString("type")
+            )
+        }
+    }
+
+    // --- YouTube lounge (MDX) handshake, over HTTPS from the phone ------
+    //
+    // The same public flow open-source senders use: the YouTube
+    // receiver publishes a screen id on the MDX namespace; a lounge
+    // token is issued for that screen; a bind call opens a lounge
+    // session (SID + gsession id); a setPlaylist command on the bound
+    // session queues the video. Each stage is reported separately so
+    // a failure names where the flow broke.
+
+    private fun enc(value: String): String =
+        URLEncoder.encode(value, "UTF-8")
+
+    private fun httpForm(
+        url: String,
+        headers: Map<String, String>,
+        fields: List<Pair<String, String>>
+    ): Pair<Int, String> {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 10_000
+        conn.doOutput = true
+        conn.setRequestProperty(
+            "Content-Type", "application/x-www-form-urlencoded"
+        )
+        for ((k, v) in headers) conn.setRequestProperty(k, v)
+        val body = fields.joinToString("&") { (k, v) -> "${enc(k)}=${enc(v)}" }
+        conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) {
+            conn.inputStream
+        } else {
+            conn.errorStream
+        }
+        val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        return code to text
+    }
+
+    private fun loungeToken(screenId: String): String? {
+        val (code, text) = try {
+            httpForm(
+                LOUNGE_TOKEN_URL, emptyMap(),
+                listOf("screen_ids" to screenId)
+            )
+        } catch (e: Exception) {
+            return null
+        }
+        if (code !in 200..299) return null
+        val screens = try {
+            JSONObject(text).optJSONArray("screens")
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        val token = screens.optJSONObject(0)
+            ?.optString("loungeToken", "") ?: ""
+        return token.ifEmpty { null }
+    }
+
+    /** Bind a lounge session; returns (SID, gsession id). */
+    private fun loungeBind(token: String): Pair<String, String>? {
+        val fields = listOf(
+            "app" to "android-phone-13.14",
+            "device" to "REMOTE_CONTROL",
+            "id" to UUID.randomUUID().toString(),
+            "mdx-version" to "3",
+            "name" to "Bifrost",
+            "capabilities" to "",
+            "method" to "POST",
+            "timeout" to "5000"
+        )
+        val headers = mapOf(
+            "X-YouTube-LoungeId-Token" to token,
+            "origin" to "https://www.youtube.com"
+        )
+        val (code, text) = try {
+            httpForm(LOUNGE_BIND_URL, headers, fields)
+        } catch (e: Exception) {
+            return null
+        }
+        if (code !in 200..299) return null
+        // The bind answer is a byte-count line followed by JSON-array
+        // lines; "c" entries carry the SID, "S" entries the gsession.
+        var sid: String? = null
+        var gsession: String? = null
+        for (line in text.lineSequence().drop(1)) {
+            val arr = try {
+                JSONArray(line.trim())
+            } catch (e: Exception) {
+                continue
+            }
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONArray(i) ?: continue
+                when (item.optString(0)) {
+                    "c" -> sid = item.optString(1)
+                    "S" -> gsession = item.optString(1)
+                }
+            }
+        }
+        val s = sid
+        val g = gsession
+        return if (s != null && g != null) s to g else null
+    }
+
+    private fun loungeQueue(
+        sid: String, gsession: String, token: String, videoId: String
+    ): Boolean {
+        val rid = (10000..99999).random()
+        val url = LOUNGE_BIND_URL +
+            "?VER=8&RID=$rid&SID=${enc(sid)}&CI=0&AID=0" +
+            "&gsessionid=${enc(gsession)}"
+        val fields = listOf(
+            "count" to "1",
+            "ofs" to "0",
+            "req0__sc" to "setPlaylist",
+            "req0_videoId" to videoId,
+            "req0_videoIds" to videoId,
+            "req0_listId" to "",
+            "req0_index" to "0",
+            "req0_currentTime" to "0",
+            "req0_currentIndex" to "-1",
+            "req0_listType" to "",
+            "req0_audioOnly" to "0"
+        )
+        val headers = mapOf(
+            "X-YouTube-LoungeId-Token" to token,
+            "origin" to "https://www.youtube.com"
+        )
+        val (code, _) = try {
+            httpForm(url, headers, fields)
+        } catch (e: Exception) {
+            return false
+        }
+        return code in 200..299
     }
 
     // --- one command session ---------------------------------------------
@@ -288,6 +692,89 @@ object CastClient {
                 }
             }
             return "the receiver did not answer the launch"
+        }
+
+        /** CONNECT to a running app's transport (media, MDX). */
+        fun connectApp(transportId: String) {
+            send(
+                NS_CONNECTION, transportId,
+                JSONObject().put("type", "CONNECT")
+            )
+        }
+
+        /** Media GET_STATUS to the app's transport; returns the payload. */
+        fun requestMediaStatus(transportId: String): JSONObject? {
+            send(
+                NS_MEDIA, transportId,
+                JSONObject().put("type", "GET_STATUS")
+                    .put("requestId", ++requestId)
+            )
+            return awaitMessage(
+                NS_MEDIA, setOf("MEDIA_STATUS"), READ_TIMEOUT_MS.toLong()
+            )
+        }
+
+        /**
+         * Send a media-namespace command (the requestId is assigned
+         * here) and return the first answering payload of the given
+         * types, or null on timeout/EOF.
+         */
+        fun mediaCommand(
+            transportId: String,
+            payload: JSONObject,
+            awaitTypes: Set<String>,
+            timeoutMs: Long
+        ): JSONObject? {
+            payload.put("requestId", ++requestId)
+            send(NS_MEDIA, transportId, payload)
+            return awaitMessage(NS_MEDIA, awaitTypes, timeoutMs)
+        }
+
+        /**
+         * Ask the YouTube app for its MDX session status and extract
+         * the lounge screen id. The id may sit at the top level of the
+         * answer, under "data", or deeper; the regex over the raw
+         * payload is the fallback for shapes not seen yet.
+         */
+        fun mdxScreenId(transportId: String): String? {
+            send(
+                NS_MDX, transportId,
+                JSONObject().put("type", "getMdxSessionStatus")
+            )
+            val msg = awaitMessage(
+                NS_MDX, setOf("mdxSessionStatus"), 10_000
+            ) ?: return null
+            val direct = msg.optString("screenId", "")
+            if (direct.isNotEmpty()) return direct
+            val nested = msg.optJSONObject("data")
+                ?.optString("screenId", "") ?: ""
+            if (nested.isNotEmpty()) return nested
+            return Regex(""""screenId"\s*:\s*"([^"]+)"""")
+                .find(msg.toString())?.groupValues?.get(1)
+        }
+
+        /**
+         * Read frames until a payload of one of [types] arrives on
+         * [namespace]; heartbeat PINGs are answered inside readMessage
+         * and everything else is skipped. Null on timeout/EOF.
+         */
+        fun awaitMessage(
+            namespace: String, types: Set<String>, timeoutMs: Long
+        ): JSONObject? {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                val msg = try {
+                    readMessage()
+                } catch (e: SocketTimeoutException) {
+                    continue
+                } ?: return null
+                if (msg.namespace == namespace && msg.payload != null &&
+                    msg.payload.optString("type") in types
+                ) {
+                    return msg.payload
+                }
+            }
+            return null
         }
 
         /**
