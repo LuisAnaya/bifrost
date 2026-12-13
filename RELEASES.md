@@ -3,7 +3,24 @@
 Releases before 1.9.2 were published from the project's former private
 repository (now archived as `bifrost-legacy`) and are not mirrored here.
 
-## 1.9.8 — 2026-12-13 (current)
+## 1.9.9 — 2026-12-13 (current)
+
+The bubble's listening state is now a lava orb, inspired by the
+Uiverse "AI loader" by andrew-manzyk. The pulse ring is gone:
+while listening, the button becomes a glass sphere filled with
+liquid in the app's cyan-to-violet palette. Soft blobs drift,
+rise and merge inside it using the classic gooey trick (blurred
+alpha, contrast-thresholded, masking a gradient), drawn natively
+on a small offscreen bitmap, so it costs nothing while idle: the
+animation runs only while the microphone is live. The screen-edge
+aura is unchanged.
+
+**Download:** [bifrost-1.9.9.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.9.9/bifrost-1.9.9.apk) (GitHub Releases)
+**SHA-256:** `504dfd4114bb9e025588128001958873d4e8211abd60e4408f441d72fa95cd9b`
+**Size:** 13,076,577 bytes
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.9.8 — 2026-12-13
 
 Notifications and permissions. The app finally asks for the
 notification permission (it never did, which is why the

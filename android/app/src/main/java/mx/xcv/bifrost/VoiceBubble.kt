@@ -3,11 +3,18 @@ package mx.xcv.bifrost
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
@@ -26,6 +33,10 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
 import android.widget.FrameLayout
 import android.widget.ImageView
 import java.lang.ref.WeakReference
@@ -61,7 +72,6 @@ object VoiceBubble {
     private var containerParams: WindowManager.LayoutParams? = null
     private var bubbleIcon: ImageView? = null
     private var ringView: View? = null
-    private var pulseAnimator: ValueAnimator? = null
     private var snapAnimator: ValueAnimator? = null
     private var auraView: AuraView? = null
     private var recognizer: SpeechRecognizer? = null
@@ -131,12 +141,7 @@ object VoiceBubble {
         val bubbleSize = dp(host, 56)
 
         val root = FrameLayout(host)
-        val ring = View(host).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.TRANSPARENT)
-                setStroke(dp(host, 2), Color.rgb(56, 225, 255))
-            }
+        val ring = LavaView(host).apply {
             val ringSize = dp(host, 66)
             layoutParams = FrameLayout.LayoutParams(ringSize, ringSize, Gravity.CENTER)
             alpha = 0f
@@ -241,6 +246,7 @@ object VoiceBubble {
         }
         container = null
         bubbleIcon = null
+        (ringView as? LavaView)?.stopLava()
         ringView = null
         containerParams = null
     }
@@ -470,6 +476,165 @@ object VoiceBubble {
     // --- listening visuals --------------------------------------------------
 
     /** Full-screen glowing border shown while listening. */
+    /**
+     * The listening orb: a lava-lamp sphere in the spirit of the
+     * Uiverse "AI loader" by andrew-manzyk that Luis picked. Soft
+     * radial-gradient blobs drift and rise on an offscreen bitmap;
+     * the bitmap's alpha is contrast-thresholded (the classic gooey
+     * trick) and masks a cyan-to-violet gradient, so the blobs merge
+     * like liquid inside the glass. Animates only while listening.
+     */
+    private class LavaView(context: Context) : View(context) {
+
+        private var animator: ValueAnimator? = null
+        private var phase = 0f
+        private var gooBitmap: Bitmap? = null
+        private var gooCanvas: Canvas? = null
+
+        private val blobPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val gooPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        1f, 0f, 0f, 0f, 0f,
+                        0f, 1f, 0f, 0f, 0f,
+                        0f, 0f, 1f, 0f, 0f,
+                        0f, 0f, 0f, 22f, -1900f
+                    )
+                )
+            )
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.argb(70, 255, 255, 255)
+        }
+        private val clipPath = Path()
+
+        fun startLava() {
+            if (animator != null) return
+            animator = ValueAnimator.ofFloat(0f, 60f).apply {
+                duration = 60_000
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = LinearInterpolator()
+                addUpdateListener {
+                    phase = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        fun stopLava() {
+            animator?.cancel()
+            animator = null
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            gooBitmap?.recycle()
+            gooBitmap = if (w > 0 && h > 0) {
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            } else {
+                null
+            }
+            gooCanvas = gooBitmap?.let { Canvas(it) }
+        }
+
+        private fun blob(canvas: Canvas, cx: Float, cy: Float, r: Float, alpha: Int) {
+            if (r <= 0f || alpha <= 0) return
+            blobPaint.shader = RadialGradient(
+                cx, cy, r,
+                Color.argb(alpha, 255, 255, 255),
+                Color.argb(0, 255, 255, 255),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, r, blobPaint)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val bmp = gooBitmap ?: return
+            val gc = gooCanvas ?: return
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val cx = w / 2f
+            val cy = h / 2f
+            val radius = min(w, h) / 2f
+            val t = phase
+
+            bmp.eraseColor(Color.TRANSPARENT)
+            // Core: always present and gently breathing, so the liquid
+            // never fully leaves the center.
+            blob(gc, cx, cy, radius * 0.66f * (1f + 0.07f * sin(t * 1.3f)), 255)
+            // Orbiters drifting at different speeds and directions.
+            blob(
+                gc,
+                cx + radius * 0.38f * cos(t * 0.9f),
+                cy + radius * 0.30f * sin(t * 0.9f),
+                radius * 0.56f, 255
+            )
+            blob(
+                gc,
+                cx + radius * 0.34f * cos(-t * 0.7f + 2.1f),
+                cy + radius * 0.36f * sin(-t * 0.7f + 2.1f),
+                radius * 0.50f, 255
+            )
+            blob(
+                gc,
+                cx + radius * 0.42f * cos(t * 0.55f + 4.2f),
+                cy + radius * 0.28f * sin(t * 0.55f + 4.2f),
+                radius * 0.44f, 255
+            )
+            // Riser: a blob that climbs and fades, lava-style.
+            val frac = (t * 0.09f + 0.2f) % 1f
+            val riseAlpha = (sin(frac * Math.PI.toFloat()) * 255).toInt().coerceIn(0, 255)
+            blob(
+                gc,
+                cx + radius * 0.22f * sin(t * 0.8f),
+                cy + radius * (0.72f - 1.44f * frac),
+                radius * 0.40f, riseAlpha
+            )
+
+            canvas.save()
+            clipPath.reset()
+            clipPath.addCircle(cx, cy, radius, Path.Direction.CW)
+            canvas.clipPath(clipPath)
+            // Glass body behind the liquid.
+            fillPaint.shader = null
+            fillPaint.color = Color.rgb(38, 24, 66)
+            canvas.drawCircle(cx, cy, radius, fillPaint)
+            // The liquid: a vertical gradient masked by the goo.
+            fillPaint.shader = LinearGradient(
+                0f, 0f, 0f, h,
+                intArrayOf(
+                    Color.rgb(56, 225, 255),
+                    Color.rgb(124, 77, 255),
+                    Color.rgb(88, 48, 140)
+                ),
+                null, Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, w, h, fillPaint)
+            fillPaint.shader = null
+            canvas.drawBitmap(bmp, 0f, 0f, gooPaint)
+            // Center scrim so the stop glyph stays readable.
+            fillPaint.shader = RadialGradient(
+                cx, cy, radius * 0.62f,
+                Color.argb(88, 10, 8, 24),
+                Color.argb(0, 10, 8, 24),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, radius, fillPaint)
+            fillPaint.shader = null
+            canvas.restore()
+            // Rim light.
+            val density = resources.displayMetrics.density
+            rimPaint.strokeWidth = 1.2f * density
+            canvas.drawCircle(cx, cy, radius - rimPaint.strokeWidth / 2f, rimPaint)
+        }
+    }
+
     private class AuraView(context: Context) : View(context) {
         var phase: Float = 0f
         var level: Float = 0f
@@ -578,31 +743,16 @@ object VoiceBubble {
         val bubble = (container?.getChildAt(1) as? FrameLayout)
         bubble?.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(recordingFill)
-            setStroke(dp(host, 1), bubbleStroke)
+            setColor(Color.TRANSPARENT)
         }
         val ring = ringView ?: return
-        ring.alpha = 0.85f
-        pulseAnimator?.cancel()
-        pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 950
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            addUpdateListener { anim ->
-                val t = anim.animatedValue as Float
-                val scale = 0.95f + 0.13f * t
-                ring.scaleX = scale
-                ring.scaleY = scale
-                ring.alpha = 0.85f - 0.45f * t
-            }
-            start()
-        }
+        ring.alpha = 1f
+        (ring as? LavaView)?.startLava()
         showAura(host)
     }
 
     private fun hideListeningUi(host: Context) {
-        pulseAnimator?.cancel()
-        pulseAnimator = null
+        (ringView as? LavaView)?.stopLava()
         ringView?.alpha = 0f
         bubbleIcon?.setImageResource(R.drawable.ic_mic)
         bubbleIcon?.setPadding(dp(host, 15), dp(host, 15), dp(host, 15), dp(host, 15))
