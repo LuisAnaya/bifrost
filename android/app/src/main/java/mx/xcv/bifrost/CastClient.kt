@@ -288,9 +288,11 @@ object CastClient {
                                     .put("contentId", contentId)
                                     .put("contentType", contentType)
                                     .put("streamType", "BUFFERED")
+                                    .put("metadata", JSONObject())
                             )
                             .put("autoplay", true)
                             .put("currentTime", 0)
+                            .put("customData", JSONObject())
                         s.sendMedia(transportId, load)
                         val resp = s.awaitMediaSettled(transportId, 20_000)
                         val settled = resp
@@ -511,8 +513,10 @@ object CastClient {
                     resp.optString("reason", "invalid request")
             )
             "LOAD_FAILED" -> error(
-                "load failed (detailed error code " +
-                    resp.optInt("detailedErrorCode", -1) + ")"
+                // The raw payload is the diagnosis: its fields (a
+                // detailed error code, an item id) say why the
+                // receiver refused the media.
+                "load failed: " + resp.toString().take(220)
             )
             else -> error(
                 "unexpected media answer: " + resp.optString("type")
