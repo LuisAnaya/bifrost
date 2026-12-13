@@ -1,9 +1,53 @@
 # Releases
 
 Releases before 1.9.2 were published from the project's former private
-repository (now archived as `bifrost-legacy`) and are not mirrored here.
+repository and are not mirrored here.
 
-## 1.9.9 — 2026-12-13 (current)
+## 1.11.0 — 2026-12-13 (current)
+
+Batch commands: a whole sequence of steps in one call, on both
+transports. The new POST /batch (direct) and kind "batch" (relay)
+run a shared executor with step types key, keys, shell, wait, wake
+and shot, a 200-step cap, a configurable total budget,
+stop-on-error, and one structured result per step. Sequences that
+used to take dozens of relay round trips (setting an absolute TV
+volume, waking and navigating) now take one call. The README's
+agent protocol section documents the step format.
+
+**Download:** [bifrost-1.11.0.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.11.0/bifrost-1.11.0.apk) (GitHub Releases)
+**SHA-256:** `ccab8c0b508349944f434ff5d566fa15729577c465abf7096d332434f1fbcac4`
+**Size:** 12,573,424 bytes
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.10.0 — 2026-12-13
+
+The app updates itself. The new UPDATES card in More reads the
+releases of this repo: the Stable channel offers the latest full
+release, and the Tests channel offers prereleases, including the
+per-PR test builds (pr-<number>). Downloads are verified against
+the SHA-256 digest GitHub reports for the asset before the system
+installer opens, and builds older than the installed version are
+marked as such instead of failing silently. An "Update available"
+notification can announce new builds. This release also adds the
+CI path that produces those per-PR builds.
+
+**Download:** [bifrost-1.10.0.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.10.0/bifrost-1.10.0.apk) (GitHub Releases)
+**SHA-256:** `2ed432e51b18f36e079edbbeb9f9a68e5822ca9d1afa67a0bafba3e1dd60063e`
+**Size:** 13,076,713 bytes
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.9.10 — 2026-12-13
+
+Reverts the 1.9.9 lava orb. The floating voice bubble returns to
+the 1.9.8 design; the orb read as inconsistent with the rest of
+the interface. No other changes.
+
+**Download:** [bifrost-1.9.10.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.9.10/bifrost-1.9.10.apk) (GitHub Releases)
+**SHA-256:** `01f8dfab3a5ef1e0b28b11a4de811796968a622bb9a8ffa2483ec27e81138908`
+**Size:** 13,076,581 bytes
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.9.9 — 2026-12-13
 
 The bubble's listening state is now a lava orb, inspired by the
 Uiverse "AI loader" by andrew-manzyk. The pulse ring is gone:
