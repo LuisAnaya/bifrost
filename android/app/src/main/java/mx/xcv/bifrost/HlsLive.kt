@@ -67,11 +67,12 @@ object HlsLive {
                 running = false
             }
         }
-        // Wait until two segments exist so the player has buffer.
-        val deadline = System.currentTimeMillis() + 15_000
+        // Wait until three segments exist so the player has
+        // buffer (some refuse live playlists with fewer).
+        val deadline = System.currentTimeMillis() + 20_000
         while (System.currentTimeMillis() < deadline && running) {
             val segments = dir.listFiles { f -> f.name.endsWith(".ts") }
-            if (segments != null && segments.size >= 2) break
+            if (segments != null && segments.size >= 3) break
             Thread.sleep(250)
         }
         val url = playlistUrl(appContext)
@@ -166,10 +167,16 @@ object HlsLive {
         val segments = segmentFiles(dir)
         if (segments.isEmpty()) return null
         val first = segments.first().first
+        // TARGETDURATION must cover the longest segment in the
+        // list; a segment longer than the declared target makes
+        // strict players reject the playlist outright.
+        val target = maxOf(
+            4, segments.maxOf { (it.second + 999) / 1000 }.toInt()
+        )
         val sb = StringBuilder()
         sb.append("#EXTM3U\n")
         sb.append("#EXT-X-VERSION:3\n")
-        sb.append("#EXT-X-TARGETDURATION:4\n")
+        sb.append("#EXT-X-TARGETDURATION:$target\n")
         sb.append("#EXT-X-MEDIA-SEQUENCE:$first\n")
         for ((index, durationMs) in segments) {
             sb.append("#EXTINF:${durationMs / 1000.0},\n")
