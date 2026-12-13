@@ -3,7 +3,21 @@
 Releases before 1.9.2 were published from the project's former private
 repository (now archived as `bifrost-legacy`) and are not mirrored here.
 
-## 1.9.3 — 2026-12-12 (current)
+## 1.9.4 — 2026-12-12 (current)
+
+Log scrolling fix: the log lives inside the scrollable Status page,
+and the page was swallowing every vertical drag, so the log window
+could not be scrolled at all and its content looked cut off. The log
+now owns the gesture while the finger is on it, its window is a bit
+taller, and new lines only auto-scroll when you are already at the
+bottom (reading history is never interrupted).
+
+**Download:** [bifrost-1.9.4.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.9.4/bifrost-1.9.4.apk) (GitHub Releases)
+**SHA-256:** `03d54779192534f7884135f97bc03cf19e6fed09e8412c522526febdc32a91db`
+**Size:** 13,060,197 bytes
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.9.3 — 2026-12-12
 
 Pairing feedback: the pair dialog no longer leaves the user guessing.
 It stays open while pairing, shows the result inside itself (accent

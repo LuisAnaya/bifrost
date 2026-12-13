@@ -373,8 +373,15 @@ class MainActivity : Activity() {
             setTextColor(textSecondary)
         }
         logScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(260))
             addView(logView)
+            // The page itself is a ScrollView and would otherwise swallow
+            // every vertical drag: while the finger is on the log, the log
+            // owns the gesture.
+            setOnTouchListener { v, _ ->
+                v.parent?.requestDisallowInterceptTouchEvent(true)
+                false
+            }
         }
         logCard.addView(logScroll)
     }
@@ -2103,8 +2110,14 @@ class MainActivity : Activity() {
 
     private fun log(message: String) {
         runOnUiThread {
+            // Follow new lines only when the user is already at the
+            // bottom; never yank the log away while they are reading
+            // earlier lines.
+            val wasAtBottom = !logScroll.canScrollVertically(1)
             logView.append(message + "\n")
-            logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+            if (wasAtBottom) {
+                logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+            }
         }
     }
 }
