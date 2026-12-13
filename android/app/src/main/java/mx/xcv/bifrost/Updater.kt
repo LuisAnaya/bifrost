@@ -122,6 +122,19 @@ object Updater {
         return compareVersions(name, installedVersionName(context)) > 0
     }
 
+    /**
+     * True when the installed app is strictly newer than [build]: the
+     * shape of a test build sitting ahead of the stable line. Mirrors
+     * isNewer's dual comparison, because a curated release's notes
+     * may lack the versionCode marker (then the version name decides).
+     */
+    fun isAheadOf(build: Build, context: Context): Boolean {
+        val vc = build.versionCode
+        if (vc != null) return installedVersionCode(context) > vc
+        val name = build.versionName ?: return false
+        return compareVersions(installedVersionName(context), name) > 0
+    }
+
     private fun compareVersions(a: String, b: String): Int {
         val pa = a.trimStart('v').split('.', '-').map { it.toIntOrNull() ?: 0 }
         val pb = b.trimStart('v').split('.', '-').map { it.toIntOrNull() ?: 0 }
