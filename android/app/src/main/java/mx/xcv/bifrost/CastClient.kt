@@ -568,48 +568,37 @@ object CastClient {
     private fun loungeBind(
         token: String
     ): Pair<Pair<String, String>?, String> {
+        // The bind shape mirrors the one open-source senders (casttube)
+        // use against the live service: fixed BIND data, the session
+        // counters as URL params (RID 0, VER 8, CVER 1). Deviating
+        // from it earns a plain HTTP 400 INVALID_REQUEST (verified).
+        val url = "$LOUNGE_BIND_URL?RID=0&VER=8&CVER=1"
         val fields = listOf(
-            "app" to "android-phone-13.14",
             "device" to "REMOTE_CONTROL",
-            "id" to UUID.randomUUID().toString(),
+            "id" to "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "name" to "Python",
             "mdx-version" to "3",
-            "name" to "Bifrost",
-            "capabilities" to "",
-            "method" to "POST",
-            "timeout" to "5000"
+            "pairing_type" to "cast",
+            "app" to "android-phone-13.14.55"
         )
         val headers = mapOf(
             "X-YouTube-LoungeId-Token" to token,
-            "origin" to "https://www.youtube.com"
+            "origin" to "https://www.youtube.com/"
         )
         val (code, text) = try {
-            httpForm(LOUNGE_BIND_URL, headers, fields)
+            httpForm(url, headers, fields)
         } catch (e: Exception) {
             return null to "network: ${e.message ?: e.javaClass.simpleName}"
         }
         if (code !in 200..299) return null to diag(code, text)
-        // The bind answer is a byte-count line followed by JSON-array
-        // lines; "c" entries carry the SID, "S" entries the gsession.
-        var sid: String? = null
-        var gsession: String? = null
-        for (line in text.lineSequence().drop(1)) {
-            val arr = try {
-                JSONArray(line.trim())
-            } catch (e: Exception) {
-                continue
-            }
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONArray(i) ?: continue
-                when (item.optString(0)) {
-                    "c" -> sid = item.optString(1)
-                    "S" -> gsession = item.optString(1)
-                }
-            }
-        }
-        val s = sid
-        val g = gsession
-        return if (s != null && g != null) {
-            (s to g) to ""
+        // The bind answer is a byte-count line followed by a JSON
+        // array; the session ids are extracted with the same regexes
+        // the open-source senders use ("c" carries the SID, "S" the
+        // gsession id).
+        val sid = Regex(""""c","(.*?)",""").find(text)?.groupValues?.get(1)
+        val gsession = Regex(""""S","(.*?)"]""").find(text)?.groupValues?.get(1)
+        return if (sid != null && gsession != null) {
+            (sid to gsession) to ""
         } else {
             null to "no session in the bind answer: ${diag(code, text)}"
         }
@@ -619,26 +608,24 @@ object CastClient {
     private fun loungeQueue(
         sid: String, gsession: String, token: String, videoId: String
     ): Pair<Boolean, String> {
-        val rid = (10000..99999).random()
+        // Same casttube shape as the bind: after a bind at RID 0 the
+        // first session request goes at RID 1, and the req0_ prefix
+        // applies to the underscore keys only (count stays bare).
         val url = LOUNGE_BIND_URL +
-            "?VER=8&RID=$rid&SID=${enc(sid)}&CI=0&AID=0" +
-            "&gsessionid=${enc(gsession)}"
+            "?SID=${enc(sid)}&gsessionid=${enc(gsession)}" +
+            "&RID=1&VER=8&CVER=1"
         val fields = listOf(
             "count" to "1",
-            "ofs" to "0",
-            "req0__sc" to "setPlaylist",
-            "req0_videoId" to videoId,
-            "req0_videoIds" to videoId,
             "req0_listId" to "",
-            "req0_index" to "0",
+            "req0__sc" to "setPlaylist",
             "req0_currentTime" to "0",
             "req0_currentIndex" to "-1",
-            "req0_listType" to "",
-            "req0_audioOnly" to "0"
+            "req0_audioOnly" to "false",
+            "req0_videoId" to videoId
         )
         val headers = mapOf(
             "X-YouTube-LoungeId-Token" to token,
-            "origin" to "https://www.youtube.com"
+            "origin" to "https://www.youtube.com/"
         )
         val (code, text) = try {
             httpForm(url, headers, fields)
