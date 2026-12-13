@@ -69,6 +69,10 @@ object CameraClient {
                 "profiles" -> profiles(context, host)
                 "snapshot" -> snapshot(context, host)
                 "stream_url" -> streamUrl(context, host)
+                "show_tv" -> CameraViewer.start(
+                    context, rtspUrl(context, host)
+                )
+                "stop_tv" -> CameraViewer.stop(context)
                 "ptz_move" -> ptzMove(context, host, body)
                 "ptz_stop" -> ptzStop(context, host)
                 "presets" -> presets(context, host)
@@ -137,6 +141,20 @@ object CameraClient {
     }
 
     private fun snapshot(context: Context, host: String): JSONObject {
+        // First the ONVIF snapshot address; some firmwares
+        // advertise one that never answers, so a failure falls
+        // back to grabbing a frame from the RTSP stream itself.
+        val onvif = runCatching { snapshotViaOnvif(context, host) }
+        val bytes = onvif.getOrElse {
+            RtspClient.grabJpeg(rtspUrl(context, host))
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("content_type", "image/jpeg")
+            .put("data_base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+    }
+
+    private fun snapshotViaOnvif(context: Context, host: String): ByteArray {
         val token = firstProfileToken(context, host)
         val xml = soap(
             context, serviceUrl(context, host, "media"), "trt",
@@ -145,16 +163,12 @@ object CameraClient {
                 "</trt:GetSnapshotUri>"
         )
         val uri = tag(xml, "Uri")
-            ?: return error("the camera gave no snapshot address")
-        val bytes = fetchWithDigest(context, uri)
-            ?: return error("the snapshot download failed")
-        return JSONObject()
-            .put("ok", true)
-            .put("content_type", "image/jpeg")
-            .put("data_base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+            ?: throw IllegalStateException("the camera gave no snapshot address")
+        return fetchWithDigest(context, uri)
+            ?: throw IllegalStateException("the snapshot download failed")
     }
 
-    private fun streamUrl(context: Context, host: String): JSONObject {
+    private fun rtspUrl(context: Context, host: String): String {
         val token = firstProfileToken(context, host)
         val xml = soap(
             context, serviceUrl(context, host, "media"), "trt",
@@ -166,11 +180,14 @@ object CameraClient {
                 "<trt:ProfileToken>$token</trt:ProfileToken>" +
                 "</trt:GetStreamUri>"
         )
-        val uri = tag(xml, "Uri")
-            ?: return error("the camera gave no stream address")
+        return tag(xml, "Uri")
+            ?: throw IllegalStateException("the camera gave no stream address")
+    }
+
+    private fun streamUrl(context: Context, host: String): JSONObject {
         return JSONObject()
             .put("ok", true)
-            .put("uri", uri)
+            .put("uri", rtspUrl(context, host))
     }
 
     private fun ptzMove(

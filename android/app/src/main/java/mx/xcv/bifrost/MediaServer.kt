@@ -84,6 +84,28 @@ object MediaServer {
         return "http://$ip:$port/$token/$safeName"
     }
 
+    /**
+     * Register a plain file (the camera viewer's latest frame)
+     * under a fresh token and return its URL, like serve() but
+     * with an explicit mime type and no content resolver involved.
+     */
+    fun serveFile(context: Context, file: java.io.File, mime: String): String {
+        val pfd = ParcelFileDescriptor.open(
+            file, ParcelFileDescriptor.MODE_READ_ONLY
+        )
+        val token = randomToken()
+        synchronized(this) {
+            registration?.pfd?.close()
+            registration = Registration(
+                token, pfd, file.length(), mime, file.name
+            )
+        }
+        val port = ensureServer()
+        val ip = lanAddress(context)
+            ?: error("no LAN address (is Wi-Fi on?)")
+        return "http://$ip:$port/$token/${file.name}"
+    }
+
     /** Stop serving and release the shared file, if any. */
     fun stop() {
         synchronized(this) {
