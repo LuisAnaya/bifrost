@@ -11,8 +11,8 @@ android {
         applicationId = "mx.xcv.bifrost"
         minSdk = 26
         targetSdk = 35
-        versionCode = 34
-        versionName = "1.13.0"
+        versionCode = 35
+        versionName = "1.14.0"
     }
 
     // Dedicated signing key, kept in the agent's persistent config (never

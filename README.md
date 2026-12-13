@@ -42,6 +42,12 @@ the signing note on that release.)
   speak; when you stop, the instruction sends immediately. While listening,
   a glowing aura wraps the screen edges and reacts to your voice, and light
   haptic feedback confirms taps, snaps and sends.
+- **Cast from the share sheet**: Bifröst appears in Android's share sheet
+  as "Cast to TV". Share a YouTube link and it plays on the paired TV
+  through its YouTube app; share a direct media URL and it loads on the
+  TV's media receiver; share a video file and the app serves it to the
+  receiver over your LAN from the phone (a one-file, token-guarded,
+  range-capable built-in server) and plays it the same way.
 
 ### Endpoints
 
