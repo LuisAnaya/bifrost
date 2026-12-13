@@ -3,7 +3,24 @@
 Releases before 1.9.2 were published from the project's former private
 repository (now archived as `bifrost-legacy`) and are not mirrored here.
 
-## 1.9.4 — 2026-12-12 (current)
+## 1.9.5 — 2026-12-12 (current)
+
+TV self-healing: a TV reboot rotates its wireless-debugging port and
+the firmware never announces the new one, which used to strand the
+bridge on the stale saved endpoint until a human read the port off
+the screen. Now, when the saved endpoint stops answering, the app
+scans the TV's last known IP for the new ADB port, verifies the
+device is the TV (only devices paired with this identity can
+complete the connection, and the model must match the one on
+record), saves the healed endpoint and reconnects on its own. At
+most one scan per minute.
+
+**Download:** [bifrost-1.9.5.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.9.5/bifrost-1.9.5.apk) (GitHub Releases)
+**SHA-256:** `360d95dea6602e6e4994de0dfeb1c7f051e02a5ae4258b41b2630e7d2d760a74`
+**Size:** 13,060,193 bytes
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.9.4 — 2026-12-12
 
 Log scrolling fix: the log lives inside the scrollable Status page,
 and the page was swallowing every vertical drag, so the log window

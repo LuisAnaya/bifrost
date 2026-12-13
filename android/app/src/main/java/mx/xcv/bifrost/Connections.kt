@@ -250,6 +250,9 @@ object Connections {
         }
     }
 
+    @Volatile
+    private var lastTvScanAt = 0L
+
     @Synchronized
     fun ensureTv(context: Context): String? {
         val endpoint = tvEndpoint(context)
@@ -257,11 +260,114 @@ object Connections {
         val parts = endpoint.split(":")
         if (parts.size != 2) return null
         val port = parts[1].toIntOrNull() ?: return null
-        return try {
-            if (tv.connect(parts[0], port)) endpoint else null
+        val direct = try {
+            tv.connect(parts[0], port)
         } catch (e: Exception) {
-            null
+            false
         }
+        if (direct) {
+            learnTvModel(context)
+            return endpoint
+        }
+        return healTvEndpoint(context, parts[0], port)
+    }
+
+    /** Remember what the TV calls itself, for the heal identity check. */
+    private fun learnTvModel(context: Context) {
+        if (prefs(context).getString("tv_model", null) != null) return
+        try {
+            val r = exec(tv, listOf("shell", "getprop ro.product.model"), binary = false, timeoutSec = 10)
+            val model = String(r.stdout, Charsets.UTF_8).trim()
+            if (model.isNotEmpty()) {
+                prefs(context).edit().putString("tv_model", model).apply()
+            }
+        } catch (e: Exception) {
+            // best effort only
+        }
+    }
+
+    /**
+     * Self-heal after a reboot: the TV's wireless-debugging connect port
+     * rotates on every boot and this firmware never announces it, so the
+     * saved endpoint goes stale. Scan the TV's last known IP for the new
+     * ADB port, verify the device is the TV (only devices paired with
+     * this identity can complete the connection at all, and the model
+     * must match when one is on record), then save and use the healed
+     * endpoint. At most one scan per minute.
+     */
+    private fun healTvEndpoint(context: Context, host: String, failedPort: Int): String? {
+        val now = System.currentTimeMillis()
+        if (now - lastTvScanAt < 60_000) return null
+        lastTvScanAt = now
+        val expectedModel = prefs(context).getString("tv_model", null)
+        for (candidate in scanOpenPorts(host, failedPort).take(6)) {
+            val connected = try {
+                tv.connect(host, candidate)
+            } catch (e: Exception) {
+                false
+            }
+            if (!connected) continue
+            val model = try {
+                val r = exec(tv, listOf("shell", "getprop ro.product.model"), binary = false, timeoutSec = 10)
+                String(r.stdout, Charsets.UTF_8).trim()
+            } catch (e: Exception) {
+                ""
+            }
+            if (model.isEmpty() || (expectedModel != null && model != expectedModel)) {
+                try {
+                    tv.disconnect()
+                } catch (e: Exception) {
+                    // already closed
+                }
+                continue
+            }
+            if (expectedModel == null) {
+                prefs(context).edit().putString("tv_model", model).apply()
+            }
+            val healed = "$host:$candidate"
+            setTvEndpoint(context, healed)
+            return healed
+        }
+        return null
+    }
+
+    /**
+     * Batched TCP probe of the ephemeral range on [host]. The band this
+     * TV has used so far (37000-49000) is probed first and its hits are
+     * tried first; LAN refusals are instant, so a full sweep is seconds.
+     */
+    private fun scanOpenPorts(host: String, excludePort: Int): List<Int> {
+        val near = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val far = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(96)
+        try {
+            val bands = listOf(
+                (37000..49000) to near,
+                (32768..36999) to far,
+                (49001..60999) to far
+            )
+            for ((band, sink) in bands) {
+                val jobs = band.filter { it != excludePort }.map { port ->
+                    java.util.concurrent.Callable {
+                        try {
+                            java.net.Socket().use { s ->
+                                s.connect(InetSocketAddress(host, port), 150)
+                                sink.add(port)
+                            }
+                        } catch (e: Exception) {
+                            // closed or filtered
+                        }
+                        null
+                    }
+                }
+                pool.invokeAll(jobs)
+            }
+        } catch (e: Exception) {
+            // return whatever was found
+        } finally {
+            pool.shutdown()
+        }
+        return near.sorted() + far.sorted()
     }
 
     @Synchronized
@@ -348,7 +454,7 @@ object Connections {
      */
     fun forgetTv(context: Context) {
         disconnectTv()
-        prefs(context).edit().remove("tv_endpoint").apply()
+        prefs(context).edit().remove("tv_endpoint").remove("tv_model").apply()
     }
 
     fun disconnectAll() {
