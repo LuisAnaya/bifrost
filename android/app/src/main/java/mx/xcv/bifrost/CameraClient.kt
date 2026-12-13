@@ -465,7 +465,7 @@ object CameraClient {
 
     /** First XML tag text with the given local name, any namespace. */
     private fun tag(xml: String, name: String): String? = Regex(
-        "<(?:\\w+:)?$name>([^<]+)</(?:\\w+:)?$name>"
+        "<(?:\\w+:)?$name(?:\\s[^>]*)?>([^<]+)</(?:\\w+:)?$name>"
     ).find(xml)?.groupValues?.get(1)?.trim()
 
     private fun isPrivateLan(host: String): Boolean {

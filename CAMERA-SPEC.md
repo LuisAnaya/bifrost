@@ -17,6 +17,11 @@ The design targets ONVIF cameras with an RTSP stream:
   stream with that password. The client therefore treats the
   two lanes independently: ONVIF always authenticates, RTSP is
   used exactly as the camera offers it.
+- Firmware support varies per action: a camera may advertise a
+  snapshot address that never answers, or answer preset calls
+  with ActionNotSupported. The client surfaces the camera's own
+  fault text; snapshots then fall back to grabbing a frame from
+  the RTSP stream (the video lane below).
 
 ## Architecture
 
