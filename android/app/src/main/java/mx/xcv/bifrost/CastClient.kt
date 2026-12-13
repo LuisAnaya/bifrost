@@ -294,7 +294,7 @@ object CastClient {
                             .put("currentTime", 0)
                             .put("customData", JSONObject())
                         s.sendMedia(transportId, load)
-                        val resp = s.awaitMediaSettled(transportId, 20_000)
+                        val resp = s.awaitMediaSettled(transportId, 30_000)
                         val settled = resp
                             ?.optJSONArray("status")?.optJSONObject(0)
                         if (resp?.optString("type") == "MEDIA_STATUS" &&
@@ -807,12 +807,14 @@ object CastClient {
 
         /**
          * After a LOAD, keep reading MEDIA_STATUS answers until the
-         * session settles: a state other than IDLE (BUFFERING,
-         * PLAYING, PAUSED) or an idleReason explaining a failure
-         * (ERROR, CANCELLED, ...). The first status after a LOAD is
-         * a transient IDLE entry with no duration; answering with it
-         * would report a load that has not even tried yet. Returns
-         * the settling payload (or a LOAD_FAILED / INVALID_REQUEST
+         * session settles: PLAYING or PAUSED, or an idleReason
+         * explaining a failure (ERROR, CANCELLED, ...). The first
+         * statuses after a LOAD are transient (an IDLE entry with no
+         * duration, then BUFFERING); answering on BUFFERING would
+         * report success for a session this receiver may still reap
+         * or fail, and only a session that reached PLAYING while the
+         * sender is attached proves the load took. Returns the
+         * settling payload (or a LOAD_FAILED / INVALID_REQUEST
          * answer, or the last status seen when the budget runs out).
          */
         fun awaitMediaSettled(
@@ -832,7 +834,11 @@ object CastClient {
                 val entry = msg.optJSONArray("status")?.optJSONObject(0)
                     ?: return msg
                 val state = entry.optString("playerState", "")
-                if (state != "IDLE" || entry.has("idleReason")) return msg
+                if (state == "PLAYING" || state == "PAUSED" ||
+                    entry.has("idleReason")
+                ) {
+                    return msg
+                }
             }
             return last
         }
