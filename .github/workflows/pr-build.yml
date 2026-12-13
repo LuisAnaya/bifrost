@@ -9,9 +9,15 @@ name: PR test build
 #   BIFROST_KEYSTORE_BASE64    base64 of bifrost.keystore
 #   BIFROST_KEYSTORE_PASSWORD  the keystore password
 # Fork PRs never receive secrets, so they are skipped by the job guard.
+#
+# PR builds never run automatically: a build starts only when someone
+# adds the 'build' label to the PR. To rebuild after new commits,
+# remove the label and add it again. Manual runs from main stay
+# available through workflow_dispatch.
 
 on:
   pull_request:
+    types: [labeled]
     branches: [main]
   workflow_dispatch:
 
@@ -26,7 +32,8 @@ jobs:
   build:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event.label.name == 'build' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
