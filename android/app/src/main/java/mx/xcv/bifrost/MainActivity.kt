@@ -92,6 +92,11 @@ class MainActivity : Activity() {
     private lateinit var readAloudSwitch: Switch
     private lateinit var bubbleSwitch: Switch
     private var pendingBubbleEnable = false
+    private var notifPermState: TextView? = null
+    private var overlayPermState: TextView? = null
+    private var batteryPermState: TextView? = null
+    private var micPermState: TextView? = null
+    private var notifRequestTried = false
     private lateinit var agentLabelValue: TextView
     private lateinit var speechLangValue: TextView
     private var lastMicToggleMs = 0L
@@ -103,6 +108,7 @@ class MainActivity : Activity() {
     private var pendingTalk = false
     private var audioDenied = false
     private val REQ_RECORD_AUDIO = 4101
+    private val REQ_NOTIFICATIONS = 4102
 
     private val pages = mutableListOf<ScrollView>()
     private val navItems = mutableListOf<LinearLayout>()
@@ -199,6 +205,15 @@ class MainActivity : Activity() {
         }
 
         setContentView(root)
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+        ) {
+            notifRequestTried = true
+            requestPermissions(
+                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS
+            )
+        }
         selectTab(0)
         refreshStatus()
         log("Ready.")
@@ -206,6 +221,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        refreshPermissions()
         if (pendingBubbleEnable) {
             pendingBubbleEnable = false
             if (VoiceBubble.canDraw(this)) {
@@ -983,6 +999,7 @@ class MainActivity : Activity() {
         }
         if (!VoiceBubble.canDraw(this)) {
             pendingBubbleEnable = true
+            bubbleSwitch.isChecked = false
             try {
                 startActivity(
                     Intent(
@@ -1360,6 +1377,34 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun permState(): TextView = TextView(this).apply {
+        textSize = 12f
+        setTextColor(textSecondary)
+    }
+
+    private fun refreshPermissions() {
+        fun state(view: TextView?, granted: Boolean) {
+            view?.apply {
+                text = if (granted) "Granted" else "Not granted"
+                setTextColor(if (granted) green else amber)
+            }
+        }
+        state(
+            notifPermState,
+            android.os.Build.VERSION.SDK_INT < 33 ||
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+        )
+        state(overlayPermState, VoiceBubble.canDraw(this))
+        val pm = getSystemService(android.os.PowerManager::class.java)
+        state(batteryPermState, pm?.isIgnoringBatteryOptimizations(packageName) == true)
+        state(
+            micPermState,
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
     private fun buildMorePage(): ScrollView = page { root ->
         val security = card(root, "SECURITY")
         security.addView(actionRow(
@@ -1373,6 +1418,7 @@ class MainActivity : Activity() {
                     "Rotate"
                 ) {
                     Connections.regenerateToken(this@MainActivity)
+                    Notifier.security(this@MainActivity, "Token rotated")
                     tokenShown = false
                     log("Token rotated. Show the new token and share it with the agent.")
                     refreshStatus()
@@ -1423,6 +1469,117 @@ class MainActivity : Activity() {
                     "Panic is sent by the agent, not from this screen, so a thief holding the phone cannot trigger or block it. On panic the bridge confirms, then disables the relay, disconnects both devices, wipes its ADB identity (pairings become useless), clears the encryption key, rotates the token and stops the service.",
                     "Got it"
                 ) {}
+            }
+        ))
+
+        val permissionsCard = card(root, "PERMISSIONS")
+        notifPermState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_info,
+            title = "Notifications",
+            subtitleView = notifPermState,
+            onClick = {
+                if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                        PackageManager.PERMISSION_GRANTED
+                ) {
+                    if (!notifRequestTried) {
+                        notifRequestTried = true
+                        requestPermissions(
+                            arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                            REQ_NOTIFICATIONS
+                        )
+                    } else {
+                        try {
+                            startActivity(
+                                Intent(
+                                    android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS
+                                ).putExtra(
+                                    android.provider.Settings.EXTRA_APP_PACKAGE, packageName
+                                )
+                            )
+                        } catch (e: Exception) {
+                            log("Could not open notification settings.")
+                        }
+                    }
+                } else {
+                    log("Notifications already granted.")
+                }
+            }
+        ))
+        permissionsCard.addView(divider())
+        overlayPermState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_eye,
+            title = "Display over other apps",
+            subtitleView = overlayPermState,
+            onClick = {
+                if (VoiceBubble.canDraw(this@MainActivity)) {
+                    log("Overlay permission already granted.")
+                } else {
+                    try {
+                        startActivity(
+                            Intent(
+                                android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    } catch (e: Exception) {
+                        log("Could not open overlay settings.")
+                    }
+                }
+            }
+        ))
+        permissionsCard.addView(divider())
+        batteryPermState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_power,
+            title = "Battery unrestricted",
+            subtitleView = batteryPermState,
+            onClick = {
+                val pm = getSystemService(android.os.PowerManager::class.java)
+                if (pm?.isIgnoringBatteryOptimizations(packageName) == true) {
+                    log("Battery is already unrestricted.")
+                } else {
+                    try {
+                        startActivity(
+                            Intent(
+                                android.provider.Settings
+                                    .ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    } catch (e: Exception) {
+                        try {
+                            startActivity(
+                                Intent(
+                                    android.provider.Settings
+                                        .ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+                                )
+                            )
+                        } catch (e2: Exception) {
+                            log("Could not open battery settings.")
+                        }
+                    }
+                }
+            }
+        ))
+        permissionsCard.addView(divider())
+        micPermState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_mic,
+            title = "Microphone",
+            subtitleView = micPermState,
+            onClick = {
+                if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    log("Microphone already granted.")
+                } else {
+                    requestPermissions(
+                        arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_RECORD_AUDIO
+                    )
+                }
             }
         ))
 
@@ -2118,6 +2275,7 @@ class MainActivity : Activity() {
                 log("Pair result: $ok")
                 runOnUiThread { onDone(ok) }
                 if (ok) {
+                    Notifier.security(this, "Pairing completed")
                     if (isPhone) testPhone() else testTv()
                 }
             } catch (e: Exception) {

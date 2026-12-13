@@ -25,6 +25,7 @@ object Panic {
         fired = true
         val app = context.applicationContext
         thread(name = "bifrost-panic") {
+            Notifier.security(app, "Panic executed")
             try {
                 RelayClient.setEnabled(app, false)
                 RelayClient.stop()

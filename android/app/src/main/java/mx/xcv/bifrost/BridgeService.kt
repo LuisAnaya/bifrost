@@ -6,7 +6,9 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.UserManager
 
@@ -26,6 +28,14 @@ class BridgeService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
 
+    private val watchdogHandler = Handler(Looper.getMainLooper())
+    private val watchdog = object : Runnable {
+        override fun run() {
+            Notifier.watch(applicationContext)
+            watchdogHandler.postDelayed(this, 15_000)
+        }
+    }
+
     @Volatile
     private var restrictedMode = false
 
@@ -39,22 +49,10 @@ class BridgeService : Service() {
         restrictedMode = startRestrictedRequested || (DirectBoot.isEnabled(this) && !isUnlocked())
         startRestrictedRequested = false
 
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Bifröst", NotificationManager.IMPORTANCE_LOW)
-        )
-        val notification = Notification.Builder(this, CHANNEL)
-            .setContentTitle("Bifröst")
-            .setContentText(
-                if (restrictedMode) {
-                    "Locked mode: relay heartbeat only"
-                } else {
-                    "Bridge server running on port ${BridgeServer.PORT}"
-                }
-            )
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .build()
-        startForeground(1, notification)
+        startForeground(1, Notifier.statusNotification(this, restrictedMode))
+        if (restrictedMode) {
+            Notifier.security(this, "Locked mode active")
+        }
 
         val pm = getSystemService(PowerManager::class.java)
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bifrost:server").apply {
@@ -84,9 +82,16 @@ class BridgeService : Service() {
         RelayClient.restricted = false
         RelayClient.start(applicationContext)
         VoiceBubble.hostReady(this)
+        Notifier.batteryHealthCheck(applicationContext)
+        watchdogHandler.removeCallbacks(watchdog)
+        watchdogHandler.post(watchdog)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (restrictedMode && isUnlocked()) {
             // First start after the unlock: upgrade in place.
             restrictedMode = false
@@ -96,6 +101,7 @@ class BridgeService : Service() {
     }
 
     override fun onDestroy() {
+        watchdogHandler.removeCallbacks(watchdog)
         VoiceBubble.hostGone()
         RelayClient.stop()
         server?.stop()
@@ -111,6 +117,7 @@ class BridgeService : Service() {
 
     companion object {
         const val CHANNEL = "bridge"
+        const val ACTION_STOP = "mx.xcv.bifrost.STOP"
 
         @Volatile
         var server: BridgeServer? = null

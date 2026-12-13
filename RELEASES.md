@@ -3,7 +3,30 @@
 Releases before 1.9.2 were published from the project's former private
 repository (now archived as `bifrost-legacy`) and are not mirrored here.
 
-## 1.9.7 — 2026-12-13 (current)
+## 1.9.8 — 2026-12-13 (current)
+
+Notifications and permissions. The app finally asks for the
+notification permission (it never did, which is why the
+foreground-service notification was invisible) and uses
+notifications properly, under two rules: short and clear, and no
+data that belongs in the app (no IPs, no ports). The persistent
+notification reads just "Bifröst / Active" with Open and Stop
+actions. A Connections channel announces TV, phone and relay loss
+only after 60 seconds down, and recovery only if the loss was
+announced. A Security channel announces panic, token rotation,
+completed pairings and Direct Boot locked mode. A one-time health
+warning fires if Android restricts the app's battery use. The new
+Permissions section (More tab) lists Notifications, Display over
+other apps, Battery unrestricted and Microphone with their state
+and a fix button, and the bubble switch no longer shows on while
+its overlay permission is missing.
+
+**Download:** [bifrost-1.9.8.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.9.8/bifrost-1.9.8.apk) (GitHub Releases)
+**SHA-256:** `1a832ffe9e9be90d46e3b91a9542a52b461354ddcda7936f27a7f565200c12f8`
+**Size:** 13,076,581 bytes
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.9.7 — 2026-12-13
 
 Language fallback chain for speech recognition. 1.9.6 switched to a
 steadier recognition service, but a service can also reject the

@@ -35,6 +35,14 @@ object RelayClient {
     var status: String = "off"
         private set
 
+    /** Last successful relay poll, for the connection watchdog. */
+    @Volatile
+    var lastPollOkAt: Long = 0L
+        private set
+
+    fun healthy(): Boolean =
+        running.get() && System.currentTimeMillis() - lastPollOkAt < 20_000L
+
     /**
      * Direct Boot restricted mode: while the device is locked after a
      * reboot, only payload-free plaintext commands (ping, panic) run and
@@ -76,6 +84,7 @@ object RelayClient {
         while (running.get()) {
             try {
                 var command = poll(context)
+                lastPollOkAt = System.currentTimeMillis()
                 if (command == null) {
                     // Idle cycle: sync the instruction inbox (statuses,
                     // replies, announcements) on EVERY cycle so a reply is
