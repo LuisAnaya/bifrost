@@ -22,6 +22,7 @@ import java.util.Locale
  *   {"do":"wait","ms":500}
  *   {"do":"wake"}
  *   {"do":"shot"}
+ *   {"do":"cast","action":"volume_set","level":0.25}
  * Key repeats and delays run on the phone, inside one shell invocation.
  * The response carries one result per executed step, in order; text
  * stdout is truncated so a batch result always fits the relay's body
@@ -206,6 +207,20 @@ object BatchRunner {
                 val (ok, info) = Connections.wakeTv(context)
                 res.put("ok", ok)
                 if (ok) res.put("woke_via", info) else res.put("error", info)
+                res to conn
+            }
+            "cast" -> {
+                // A Cast command as a batch step: the step body IS the
+                // cast body (action plus its fields), and the cast
+                // result fields merge into the step result. No device
+                // connection is consumed; Cast talks to the TV's
+                // receiver over the LAN.
+                val r = CastClient.execute(context, step)
+                val keys = r.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    res.put(k, r.get(k))
+                }
                 res to conn
             }
             else -> res.put("ok", false)

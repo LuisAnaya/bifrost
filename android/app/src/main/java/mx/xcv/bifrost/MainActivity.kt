@@ -1489,6 +1489,13 @@ class MainActivity : Activity() {
             if (Updater.isNewer(stable, this)) {
                 updatesStatus?.text = "Update available"
                 body.addView(updateBuildRow(stable))
+            } else if (Updater.isAheadOf(stable, this)) {
+                // Ahead of stable: the installed build is newer than
+                // any stable release, which means it came from the
+                // Tests channel. Calling it "the latest stable" would
+                // be false; name the real stable version instead.
+                updatesStatus?.text =
+                    "Ahead of the latest stable (${stable.versionName ?: stable.tag}): this is a test build."
             } else {
                 updatesStatus?.text =
                     "You are on the latest stable (${Updater.installedVersionName(this)})."
