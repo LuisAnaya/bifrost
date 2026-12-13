@@ -96,6 +96,11 @@ class MainActivity : Activity() {
     private var overlayPermState: TextView? = null
     private var batteryPermState: TextView? = null
     private var micPermState: TextView? = null
+    private var installPermState: TextView? = null
+    private var updatesBody: LinearLayout? = null
+    private var updatesStatus: TextView? = null
+    private var updateChannelValue: TextView? = null
+    private var updatesBusy = false
     private var notifRequestTried = false
     private lateinit var agentLabelValue: TextView
     private lateinit var speechLangValue: TextView
@@ -222,6 +227,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshPermissions()
+        Updater.maybeNotify(this)
         if (pendingBubbleEnable) {
             pendingBubbleEnable = false
             if (VoiceBubble.canDraw(this)) {
@@ -1403,6 +1409,155 @@ class MainActivity : Activity() {
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
         )
+        state(installPermState, Updater.canInstall(this))
+    }
+
+    private fun showUpdateChannelSheet() {
+        bottomSheet("Update channel") { sheet ->
+            val current = Updater.channel(this@MainActivity)
+            val options = listOf(
+                Triple(Updater.CHANNEL_STABLE, "Stable", "Curated releases"),
+                Triple(Updater.CHANNEL_TESTS, "Tests", "Per-PR test builds")
+            )
+            for ((code, label, _) in options) {
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    setPadding(0, dp(12), 0, dp(12))
+                    setOnClickListener {
+                        Updater.setChannel(this@MainActivity, code)
+                        dismissSheetOf(it)
+                        updateChannelValue?.text = label
+                        fetchUpdates()
+                    }
+                }
+                row.addView(TextView(this@MainActivity).apply {
+                    text = label
+                    textSize = 15f
+                    setTextColor(textPrimary)
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                    )
+                })
+                if (code == current) {
+                    row.addView(ImageView(this@MainActivity).apply {
+                        setImageResource(R.drawable.ic_check)
+                        setColorFilter(accent)
+                        layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+                    })
+                }
+                sheet.addView(row)
+            }
+        }
+    }
+
+    private fun fetchUpdates() {
+        if (updatesBusy) return
+        updatesBusy = true
+        updatesStatus?.text = "Checking…"
+        Updater.fetch { stable, tests, error ->
+            runOnUiThread {
+                updatesBusy = false
+                renderUpdates(stable, tests, error)
+            }
+        }
+    }
+
+    private fun renderUpdates(
+        stable: Updater.Build?, tests: List<Updater.Build>, error: String?
+    ) {
+        val body = updatesBody ?: return
+        body.removeAllViews()
+        if (error != null) {
+            updatesStatus?.text = "Could not check for updates."
+            log("Update check failed: $error")
+            return
+        }
+        if (Updater.channel(this) == Updater.CHANNEL_TESTS) {
+            if (tests.isEmpty()) {
+                updatesStatus?.text = "No test builds published yet."
+                return
+            }
+            updatesStatus?.text = "${tests.size} test build(s) available"
+            for (build in tests) body.addView(updateBuildRow(build))
+        } else {
+            if (stable == null) {
+                updatesStatus?.text = "No stable release found."
+                return
+            }
+            if (Updater.isNewer(stable, this)) {
+                updatesStatus?.text = "Update available"
+                body.addView(updateBuildRow(stable))
+            } else {
+                updatesStatus?.text =
+                    "You are on the latest stable (${Updater.installedVersionName(this)})."
+            }
+        }
+    }
+
+    private fun updateBuildRow(build: Updater.Build): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        val title = when {
+            build.prNumber != null -> "PR #${build.prNumber} · ${build.name}"
+            build.prerelease -> build.name
+            else -> "Bifröst ${build.versionName ?: build.tag}"
+        }
+        box.addView(TextView(this).apply {
+            text = title
+            textSize = 15f
+            setTextColor(textPrimary)
+        })
+        val installable = Updater.isInstallable(build, this)
+        val meta = StringBuilder(build.sizeText())
+        build.versionCode?.let { meta.append(" · versionCode ").append(it) }
+        if (!installable) {
+            meta.append(" · older than your current version, Android will refuse it")
+        }
+        box.addView(TextView(this).apply {
+            text = meta.toString()
+            textSize = 12f
+            setTextColor(if (installable) textSecondary else amber)
+        })
+        val installButton = pillButton("Install", primary = installable) { v ->
+            startInstall(build, v as Button)
+        }
+        box.addView(buttonRow(installButton))
+        return box
+    }
+
+    private fun startInstall(build: Updater.Build, button: Button) {
+        if (!Updater.canInstall(this)) {
+            Updater.openInstallPermissionSettings(this)
+            log("Allow Bifröst to install updates, then tap Install again.")
+            return
+        }
+        button.isEnabled = false
+        button.text = "Downloading… 0%"
+        Updater.download(this, build,
+            progress = { pct ->
+                runOnUiThread { button.text = "Downloading… $pct%" }
+            },
+            done = { file, error ->
+                runOnUiThread {
+                    button.isEnabled = true
+                    button.text = "Install"
+                    if (file != null) {
+                        log("Update ${build.tag} downloaded and verified. " +
+                            "Confirm the install to finish; reopen Bifröst afterwards.")
+                        try {
+                            Updater.install(this, file)
+                        } catch (e: Exception) {
+                            log("Could not open the installer: ${e.message}")
+                        }
+                    } else {
+                        log("Update download failed: $error")
+                    }
+                }
+            })
     }
 
     private fun buildMorePage(): ScrollView = page { root ->
@@ -1582,6 +1737,80 @@ class MainActivity : Activity() {
                 }
             }
         ))
+        permissionsCard.addView(divider())
+        installPermState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_info,
+            title = "Install updates",
+            subtitleView = installPermState,
+            onClick = {
+                if (Updater.canInstall(this@MainActivity)) {
+                    log("Update installs already allowed.")
+                } else {
+                    Updater.openInstallPermissionSettings(this@MainActivity)
+                }
+            }
+        ))
+
+        val updates = card(root, "UPDATES")
+        updates.addView(TextView(this).apply {
+            text = "Installed: Bifröst ${Updater.installedVersionName(this@MainActivity)}" +
+                " (${Updater.installedVersionCode(this@MainActivity)})"
+            textSize = 13f
+            setTextColor(textSecondary)
+        })
+        val channelRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            setPadding(0, dp(10), 0, dp(2))
+            setOnClickListener { showUpdateChannelSheet() }
+        }
+        val channelTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        channelTexts.addView(TextView(this).apply {
+            text = "Update channel"
+            textSize = 15f
+            setTextColor(textPrimary)
+        })
+        updateChannelValue = TextView(this).apply {
+            text = if (Updater.channel(this@MainActivity) == Updater.CHANNEL_TESTS) {
+                "Tests"
+            } else {
+                "Stable"
+            }
+            textSize = 12f
+            setTextColor(textSecondary)
+        }
+        channelTexts.addView(updateChannelValue)
+        channelRow.addView(channelTexts)
+        channelRow.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_edit)
+            setColorFilter(textSecondary)
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
+        })
+        updates.addView(channelRow)
+        updatesStatus = TextView(this).apply {
+            text = "Not checked yet"
+            textSize = 13f
+            setTextColor(textSecondary)
+            setPadding(0, dp(8), 0, 0)
+        }
+        updates.addView(updatesStatus)
+        updatesBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        updates.addView(updatesBody)
+        updates.addView(actionRow(
+            icon = R.drawable.ic_refresh,
+            title = "Check for updates",
+            subtitle = "Reads the releases of the public repo"
+        ) {
+            fetchUpdates()
+        })
+        fetchUpdates()
 
         val about = card(root, "ABOUT")
         val version = try {

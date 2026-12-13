@@ -11,8 +11,8 @@ android {
         applicationId = "mx.xcv.bifrost"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "1.9.10"
+        versionCode = 31
+        versionName = "1.10.0"
     }
 
     // Dedicated signing key, kept in the agent's persistent config (never
@@ -22,13 +22,24 @@ android {
     // update-compatible forever. Password read from the file next to it.
     signingConfigs {
         create("bifrost") {
-            // Absolute path on purpose: the build runs as root, whose
-            // user.home is not the persistent home directory.
-            val dir = File("/home/hatch/.config/bifrost-signing")
-            storeFile = File(dir, "bifrost.keystore")
-            storePassword = File(dir, "password").readText().trim()
-            keyAlias = "bifrost"
-            keyPassword = storePassword
+            // CI provides the same key through the environment (the
+            // keystore is decoded from a repository secret); local
+            // builds use the persistent file below.
+            val envStore = System.getenv("BIFROST_KEYSTORE_PATH")
+            if (envStore != null) {
+                storeFile = File(envStore)
+                storePassword = System.getenv("BIFROST_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("BIFROST_KEY_ALIAS") ?: "bifrost"
+                keyPassword = System.getenv("BIFROST_KEY_PASSWORD") ?: storePassword
+            } else {
+                // Absolute path on purpose: the build runs as root, whose
+                // user.home is not the persistent home directory.
+                val dir = File("/home/hatch/.config/bifrost-signing")
+                storeFile = File(dir, "bifrost.keystore")
+                storePassword = File(dir, "password").readText().trim()
+                keyAlias = "bifrost"
+                keyPassword = storePassword
+            }
         }
     }
 

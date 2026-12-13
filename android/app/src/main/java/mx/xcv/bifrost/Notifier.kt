@@ -32,6 +32,7 @@ object Notifier {
     private const val ID_RELAY = 103
     private const val ID_SECURITY = 104
     private const val ID_HEALTH = 105
+    private const val ID_UPDATE = 106
 
     /** A link must stay down this long before its loss is announced. */
     private const val DOWN_THRESHOLD_MS = 60_000L
@@ -78,6 +79,10 @@ object Notifier {
     }
 
     fun security(context: Context, text: String) = post(context, CH_SECURITY, ID_SECURITY, text)
+
+    /** One short line per new stable release; tapping opens the app. */
+    fun updateAvailable(context: Context, version: String) =
+        post(context, CH_HEALTH, ID_UPDATE, "Update available: $version")
 
     /** The persistent foreground-service notification: name and state only. */
     fun statusNotification(context: Context, restricted: Boolean): Notification {
