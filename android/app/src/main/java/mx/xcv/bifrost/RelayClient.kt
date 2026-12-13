@@ -262,6 +262,20 @@ object RelayClient {
 
     private fun execute(context: Context, command: JSONObject): JSONObject {
         return when (command.optString("kind")) {
+            "batch" -> {
+                val resp = BatchRunner.run(context, command)
+                // Oversized binary step results (screenshots) get the
+                // same shrink single binary commands get, so the batch
+                // result stays under the relay's body cap.
+                val steps = resp.optJSONArray("results")
+                if (steps != null) {
+                    for (i in 0 until steps.length()) {
+                        val step = steps.optJSONObject(i) ?: continue
+                        if (step.has("stdout_b64")) shrinkScreenshot(step)
+                    }
+                }
+                resp
+            }
             "panic" -> JSONObject().put("ok", true).put("panic", "confirmed")
             "wake" -> {
                 val (ok, info) = Connections.wakeTv(context)
