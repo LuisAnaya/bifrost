@@ -67,6 +67,9 @@ object VoiceBubble {
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
     private var retried = false
+    private var bubbleKinds: List<RecognizerFactory.Kind> = emptyList()
+    private var bubbleKindIndex = 0
+    private var bubbleLangDropped = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun isEnabled(context: Context): Boolean =
@@ -353,7 +356,10 @@ object VoiceBubble {
         listening = true
         showListeningUi(host)
         stopRecognizerOnly()
-        recognizer = RecognizerFactory.create(host).apply {
+        if (bubbleKinds.isEmpty()) {
+            bubbleKinds = RecognizerFactory.availableKinds(host)
+        }
+        recognizer = RecognizerFactory.create(host, bubbleKinds[bubbleKindIndex]).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle?) {
                     val wasListening = listening
@@ -374,6 +380,19 @@ object VoiceBubble {
 
                 override fun onError(error: Int) {
                     if (!listening) return
+                    // Language rejected by this service: drop the
+                    // explicit language, then step down to the next
+                    // service, before giving up.
+                    if ((error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                            error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) &&
+                        bubbleStepDown(host)
+                    ) {
+                        stopRecognizerOnly()
+                        mainHandler.postDelayed({
+                            if (listening) startSession(host)
+                        }, 500)
+                        return
+                    }
                     // Transient failures (busy, too many requests, an
                     // instant no-match from a service hiccup) are usually
                     // a previous session still tearing down: retry once.
@@ -409,6 +428,20 @@ object VoiceBubble {
         }
     }
 
+    /** Language-rejection fallback: drop the language, then the service. */
+    private fun bubbleStepDown(host: Context): Boolean {
+        if (!bubbleLangDropped && Inbox.speechLang(host) != "system") {
+            bubbleLangDropped = true
+            return true
+        }
+        if (bubbleKindIndex + 1 < bubbleKinds.size) {
+            bubbleKindIndex++
+            bubbleLangDropped = false
+            return true
+        }
+        return false
+    }
+
     private fun recognizerIntent(host: Context): Intent =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
@@ -416,7 +449,7 @@ object VoiceBubble {
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             )
             val lang = Inbox.speechLang(host)
-            if (lang != "system") {
+            if (lang != "system" && !bubbleLangDropped) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
             }
         }

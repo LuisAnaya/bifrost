@@ -8,49 +8,70 @@ import android.speech.RecognitionService
 import android.speech.SpeechRecognizer
 
 /**
- * Builds a SpeechRecognizer on the most reliable recognition service
- * the device offers. The platform default on Samsung phones is
- * Samsung's own service, which fails sessions at random under rapid
- * start/stop cycling (instant ERROR_NO_MATCH, ERROR_TOO_MANY_REQUESTS),
- * and that flakiness is what made the mic feel inconsistent.
- *
- * Preference order (API 31+ for the explicit paths):
- * 1. The Google app's recognition service.
- * 2. The system on-device recognizer.
- * 3. The platform default.
+ * Builds SpeechRecognizers on the device's recognition services, best
+ * first. The platform default on Samsung phones is Samsung's own
+ * service, which fails sessions at random under rapid start/stop
+ * cycling (instant ERROR_NO_MATCH, ERROR_TOO_MANY_REQUESTS). Google's
+ * service is steadier, but any given service can also reject the
+ * requested language outright (ERROR_LANGUAGE_NOT_SUPPORTED), so
+ * callers walk down the chain of kinds on those errors instead of
+ * trusting a single choice.
  */
 object RecognizerFactory {
+
+    enum class Kind { GOOGLE, ON_DEVICE, DEFAULT }
 
     /** Human-readable note of the last choice, for diagnostics. */
     @Volatile
     var lastChoice: String = "none yet"
         private set
 
-    fun create(context: Context): SpeechRecognizer {
+    /** The kinds usable on this device, most reliable first. */
+    fun availableKinds(context: Context): List<Kind> {
+        val kinds = mutableListOf<Kind>()
         if (Build.VERSION.SDK_INT >= 31) {
-            googleComponent(context)?.let { component ->
-                try {
-                    val recognizer =
-                        SpeechRecognizer.createSpeechRecognizer(context, component)
-                    lastChoice = "google service ${component.flattenToShortString()}"
-                    return recognizer
-                } catch (e: Exception) {
-                    // fall through to the next option
-                }
-            }
+            if (googleComponent(context) != null) kinds.add(Kind.GOOGLE)
             try {
                 if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                    kinds.add(Kind.ON_DEVICE)
+                }
+            } catch (e: Exception) {
+                // treated as unavailable
+            }
+        }
+        kinds.add(Kind.DEFAULT)
+        return kinds
+    }
+
+    fun create(context: Context, kind: Kind): SpeechRecognizer {
+        if (Build.VERSION.SDK_INT >= 31) {
+            when (kind) {
+                Kind.GOOGLE -> googleComponent(context)?.let { component ->
+                    try {
+                        val recognizer =
+                            SpeechRecognizer.createSpeechRecognizer(context, component)
+                        lastChoice = "google service ${component.flattenToShortString()}"
+                        return recognizer
+                    } catch (e: Exception) {
+                        // fall through to the default
+                    }
+                }
+                Kind.ON_DEVICE -> try {
                     val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
                     lastChoice = "on-device recognizer"
                     return recognizer
+                } catch (e: Exception) {
+                    // fall through to the default
                 }
-            } catch (e: Exception) {
-                // fall through
+                Kind.DEFAULT -> Unit
             }
         }
         lastChoice = "platform default"
         return SpeechRecognizer.createSpeechRecognizer(context)
     }
+
+    fun create(context: Context): SpeechRecognizer =
+        create(context, availableKinds(context).first())
 
     private fun googleComponent(context: Context): ComponentName? {
         val services = try {

@@ -97,6 +97,9 @@ class MainActivity : Activity() {
     private var lastMicToggleMs = 0L
     private var recognizerRetries = 0
     private var recognizer: SpeechRecognizer? = null
+    private var recognizerKinds: List<RecognizerFactory.Kind> = emptyList()
+    private var recognizerKindIndex = 0
+    private var recognizerLangDropped = false
     private var pendingTalk = false
     private var audioDenied = false
     private val REQ_RECORD_AUDIO = 4101
@@ -1167,7 +1170,12 @@ class MainActivity : Activity() {
         // platform-default service, is what made the mic inconsistent.
         val freshRecognizer = recognizer == null
         if (freshRecognizer) {
-            recognizer = RecognizerFactory.create(this).apply {
+            if (recognizerKinds.isEmpty()) {
+                recognizerKinds = RecognizerFactory.availableKinds(this)
+            }
+            recognizer = RecognizerFactory.create(
+                this, recognizerKinds[recognizerKindIndex]
+            ).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle?) {
                     listening = false
@@ -1198,6 +1206,23 @@ class MainActivity : Activity() {
                 }
 
                 override fun onError(error: Int) {
+                    // Language rejected by this service: walk down the
+                    // fallback chain (drop the explicit language, then
+                    // the next service) instead of dying on every tap.
+                    // Error 12 is exactly this, and it is what a service
+                    // that cannot do the selected language answers.
+                    if ((error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                            error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) &&
+                        listening && stepDownRecognizer()
+                    ) {
+                        setComposerStatus(
+                            "That speech service can't do your language; switching…",
+                            amber
+                        )
+                        android.os.Handler(android.os.Looper.getMainLooper())
+                            .postDelayed({ if (listening) startListening() }, 300)
+                        return
+                    }
                     // Transient service failures (busy, too many requests,
                     // an instant no-match from a service hiccup): restart
                     // the session instead of dying, bounded, and only
@@ -1245,7 +1270,30 @@ class MainActivity : Activity() {
         }
         if (!freshRecognizer) {
             recognizer?.startListening(composerIntent())
+        } else {
+            log("Speech service: ${RecognizerFactory.lastChoice}")
         }
+    }
+
+    /**
+     * Fallback chain for language rejections: first retry the current
+     * service without the explicit language, then move to the next
+     * service (asking for the language again), and so on. False when
+     * the chain is exhausted.
+     */
+    private fun stepDownRecognizer(): Boolean {
+        if (!recognizerLangDropped && Inbox.speechLang(this) != "system") {
+            recognizerLangDropped = true
+            return true
+        }
+        if (recognizerKindIndex + 1 < recognizerKinds.size) {
+            recognizerKindIndex++
+            recognizerLangDropped = false
+            recognizer?.destroy()
+            recognizer = null
+            return true
+        }
+        return false
     }
 
     private fun composerIntent(): Intent =
@@ -1262,7 +1310,7 @@ class MainActivity : Activity() {
             // The recognizer falls back to English on many devices when
             // no language is passed; send the user's pick explicitly.
             val lang = Inbox.speechLang(this@MainActivity)
-            if (lang != "system") {
+            if (lang != "system" && !recognizerLangDropped) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
             }
         }

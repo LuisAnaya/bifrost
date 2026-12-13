@@ -3,7 +3,24 @@
 Releases before 1.9.2 were published from the project's former private
 repository (now archived as `bifrost-legacy`) and are not mirrored here.
 
-## 1.9.6 — 2026-12-13 (current)
+## 1.9.7 — 2026-12-13 (current)
+
+Language fallback chain for speech recognition. 1.9.6 switched to a
+steadier recognition service, but a service can also reject the
+requested language outright (error 12, language not supported),
+which left the mic dead on every tap for that configuration. Now a
+language rejection walks down a chain automatically: retry the same
+service without the explicit language, then the next service (with
+the language again), and so on, in both the composer and the
+floating bubble. The service in use is also written to the app log
+for diagnosis.
+
+**Download:** [bifrost-1.9.7.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.9.7/bifrost-1.9.7.apk) (GitHub Releases)
+**SHA-256:** `b65ab4b33e41b9a6e3344b7b1aefc6e8931305747fcbc35e375f45ab146b6e52`
+**Size:** 13,060,197 bytes
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.9.6 — 2026-12-13
 
 Microphone consistency fix. Root cause: sessions ran on the
 platform-default recognition service (on Samsung phones, Samsung's
