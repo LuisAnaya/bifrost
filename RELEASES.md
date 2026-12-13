@@ -3,7 +3,31 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.12.0 — 2026-12-13 (current)
+## 1.13.0 — 2026-12-13 (current)
+
+Cast media transport and YouTube: the cast action set grows with
+media_status, play, pause, stop, seek, load and youtube.
+media_status reports the live media session (player state,
+position, duration, content and title). The transport commands
+drive whichever receiver app holds the session. youtube takes a
+video id, launches the TV's YouTube app and queues the video
+through its MDX lounge protocol (the handshake mirrors the
+casttube reference implementation). load plays a direct media
+URL on the Default Media Receiver: it always launches that
+receiver first (loading into another app's session can wedge
+it), waits until the session reports PLAYING, and keeps a short
+observation window before answering, so a reported load is one
+that actually started. Two receiver behaviors shaped this: the
+first status after a change can be a stale or transient entry,
+and this receiver answers some unreachable media hosts with a
+bare LOAD_FAILED, which the client now surfaces verbatim.
+
+**Download:** [bifrost-1.13.0.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.13.0/bifrost-1.13.0.apk) (GitHub Releases)
+**SHA-256:** `15f74286d2ef77edccbeb60fc70e64c4ff6afae38a5c3d75a693556cdb2db92c`
+**Size:** 12,573,424 bytes
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.12.0 — 2026-12-13
 
 Cast core: the bridge now speaks the Cast V2 protocol to the
 paired TV's built-in receiver, over POST /cast (direct), kind
