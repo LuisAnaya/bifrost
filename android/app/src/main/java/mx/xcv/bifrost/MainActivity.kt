@@ -1790,6 +1790,10 @@ class MainActivity : Activity() {
         var target = 0
         lateinit var portField: EditText
         lateinit var codeField: EditText
+        lateinit var statusRow: LinearLayout
+        lateinit var statusIcon: ImageView
+        lateinit var statusText: TextView
+        lateinit var pairBtn: TextView
         val dialog = bottomSheet("Pair a device") { sheet ->
             sheet.addView(TextView(this).apply {
                 text = "Open Wireless debugging on the target and choose “Pair device with pairing code”. Enter the port and code it shows."
@@ -1802,14 +1806,61 @@ class MainActivity : Activity() {
             sheet.addView(portField)
             codeField = sheetField("6-digit pairing code", number = true)
             sheet.addView(codeField)
-            val pairBtn = pillButton("Pair device", primary = true) {
+            statusRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(12), 0, 0)
+                visibility = View.GONE
+            }
+            statusIcon = ImageView(this).apply {
+                setImageResource(R.drawable.ic_check)
+                setColorFilter(accent)
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+            }
+            statusRow.addView(statusIcon)
+            statusText = TextView(this).apply {
+                textSize = 14f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setPadding(dp(8), 0, 0, 0)
+            }
+            statusRow.addView(statusText)
+            sheet.addView(statusRow)
+            pairBtn = pillButton("Pair device", primary = true) {
                 val port = portField.text.toString().toIntOrNull()
                 val code = codeField.text.toString().trim()
                 if (port == null || code.length != 6) {
-                    log("Pairing needs the port and the 6-digit code from the dialog.")
+                    statusIcon.visibility = View.GONE
+                    statusText.text = "Enter the pairing port and the 6-digit code."
+                    statusText.setTextColor(amber)
+                    statusRow.visibility = View.VISIBLE
                 } else {
-                    activeSheet?.dismiss()
-                    pair(target == 0, port, code)
+                    pairBtn.isEnabled = false
+                    pairBtn.alpha = 0.5f
+                    portField.isEnabled = false
+                    codeField.isEnabled = false
+                    statusIcon.visibility = View.GONE
+                    statusText.text = "Pairing…"
+                    statusText.setTextColor(textSecondary)
+                    statusRow.visibility = View.VISIBLE
+                    pair(target == 0, port, code) { ok ->
+                        if (ok) {
+                            statusIcon.visibility = View.VISIBLE
+                            statusText.text = "Connected"
+                            statusText.setTextColor(accent)
+                            refreshStatus()
+                            android.os.Handler(android.os.Looper.getMainLooper())
+                                .postDelayed({ activeSheet?.dismiss() }, 1200)
+                        } else {
+                            statusIcon.visibility = View.GONE
+                            statusText.text =
+                                "Pairing failed. Check the code and port, then try again."
+                            statusText.setTextColor(red)
+                            pairBtn.isEnabled = true
+                            pairBtn.alpha = 1f
+                            portField.isEnabled = true
+                            codeField.isEnabled = true
+                        }
+                    }
                 }
             }
             sheet.addView(buttonRow(pairBtn))
@@ -1977,7 +2028,7 @@ class MainActivity : Activity() {
 
     // --- actions ---------------------------------------------------------------
 
-    private fun pair(isPhone: Boolean, port: Int, code: String) {
+    private fun pair(isPhone: Boolean, port: Int, code: String, onDone: (Boolean) -> Unit) {
         val host = if (isPhone) "127.0.0.1" else Connections.tvEndpoint(this).substringBefore(":")
         val conn = if (isPhone) Connections.phone else Connections.tv
         log("Pairing ${if (isPhone) "phone" else "TV"} at $host:$port ...")
@@ -1985,11 +2036,13 @@ class MainActivity : Activity() {
             try {
                 val ok = conn.pair(host, port, code)
                 log("Pair result: $ok")
+                runOnUiThread { onDone(ok) }
                 if (ok) {
                     if (isPhone) testPhone() else testTv()
                 }
             } catch (e: Exception) {
                 log("Pair failed: ${e.javaClass.simpleName}: ${e.message}")
+                runOnUiThread { onDone(false) }
             }
         }
     }
