@@ -145,7 +145,10 @@ object RtspClient {
         // Status line and headers end with a blank line; an SDP body
         // follows when Content-Length is present. Some servers
         // answer with LF-only line endings, so accept both the
-        // CRLFCRLF and LFLF terminators.
+        // CRLFCRLF and LFLF terminators. Around PLAY the media
+        // flow may already be running: interleaved frames (a '$'
+        // byte) arriving before the response are skipped, not
+        // mistaken for header bytes.
         val headerBytes = ByteArrayOutputStream()
         var last1 = -1
         var last2 = -1
@@ -153,6 +156,23 @@ object RtspClient {
         while (true) {
             val b = input.read()
             if (b < 0) throw IllegalStateException("the camera closed the RTSP connection")
+            if (headerBytes.size() == 0 && b == '$'.code) {
+                val frameHeader = ByteArray(3)
+                if (!readFully(input, frameHeader, 3)) {
+                    throw IllegalStateException(
+                        "the camera closed the RTSP connection"
+                    )
+                }
+                val length = ((frameHeader[1].toInt() and 0xFF) shl 8) or
+                    (frameHeader[2].toInt() and 0xFF)
+                val skip = ByteArray(length)
+                if (!readFully(input, skip, length)) {
+                    throw IllegalStateException(
+                        "the camera closed the RTSP connection"
+                    )
+                }
+                continue
+            }
             headerBytes.write(b)
             val crlfCrlf = last3 == 13 && last2 == 10 && last1 == 13 && b == 10
             val lfLf = last1 == 10 && b == 10
