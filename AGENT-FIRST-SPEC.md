@@ -149,7 +149,12 @@ parameter (the paired name, its list index, or its address) instead
 of a raw address. Pairing also emits a `ble.paired` event (layer 2)
 carrying the peripheral's name and address, so the agent learns of
 the new device the moment it is linked and can research what it is
-and what it exposes. The bridge connects on demand and lets the
+and what it exposes. The camera pairing flow emits the mirror event
+`camera.paired` (host and the manufacturer/model label the pairing
+test read), which suits a lighter lookup: the class is a standard
+and the client already interrogates the device, so the agent's
+added value there is the model's known firmware quirks. Android
+pairing emits nothing: that class is fully self-describing over ADB. The bridge connects on demand and lets the
 connection go after 90 idle seconds, so the peripheral's own app is
 never blocked for long. Pairing stores no protocol knowledge: it is
 identity only, for any BLE peripheral. HDMI-CEC gets a pragmatic surface on the TV
