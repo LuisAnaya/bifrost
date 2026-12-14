@@ -3714,11 +3714,13 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             // Glass: a translucent fill over a blurred backdrop
             // (Luis, 2026-12-14); the blur is what keeps the text
-            // readable over whatever sits behind the tooltip.
+            // readable over whatever sits behind the tooltip. The
+            // fill must stay translucent enough for the blur to
+            // read through it (at 215/255 it was invisible).
             background = GradientDrawable().apply {
                 setColor(
                     Color.argb(
-                        215,
+                        150,
                         Color.red(cardFill),
                         Color.green(cardFill),
                         Color.blue(cardFill)
@@ -3791,7 +3793,7 @@ class MainActivity : Activity() {
                 attrs.flags = attrs.flags or
                     android.view.WindowManager.LayoutParams
                         .FLAG_BLUR_BEHIND
-                attrs.blurBehindRadius = dp(40)
+                attrs.blurBehindRadius = dp(56)
             }
             win.attributes = attrs
         }
