@@ -3,7 +3,30 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.26.12 — 2026-12-14 (current)
+## 1.27.0 — 2026-12-14 (current)
+
+The Direct Boot feature (added in 1.4.0) is removed end to
+end (PR #15). Its live test failed: with the option enabled
+and the phone left locked after a reboot, the restricted
+mode never came up (no relay answer, no queued start event),
+so rather than debug a pre-unlock start chain, the feature
+goes away. Removed: the device-protected secret store and
+token migration, the restricted modes in the service and the
+relay client (the ping command returns the full status
+again, always), the locked-boot receiver branch, the
+manifest's directBootAware flags, and the settings row.
+After a reboot the bridge stays down until the first
+unlock, exactly as before 1.4.0; the server still restores
+itself after app updates. The upgrade is lossless: enabling
+the option only ever copied the bridge token, so the
+existing token and relay configuration take effect from
+their original store again.
+
+**Download:** [bifrost-1.27.0.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.27.0/bifrost-1.27.0.apk) (GitHub Releases)
+**SHA-256:** `3e504fd76e163b73b1097fe46b82c0c4a198fb47e0032e77c2829b2c24e764a1`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.26.12 — 2026-12-14
 
 The UX pass (PR #14), iterated live with the owner. All eight
 audit findings: the camera pairing sheet probes before it saves
