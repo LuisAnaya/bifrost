@@ -196,7 +196,13 @@ object CameraEvents {
                 )
                 while (events.size > MAX_EVENTS) events.removeAt(0)
             }
-            if (motion) Notifier.cameraMotion(context)
+            if (motion) {
+                Notifier.cameraMotion(context)
+                EventOutbox.emit(
+                    context, "camera.motion", "camera",
+                    JSONObject().put("topic", topic)
+                )
+            }
         }
     }
 

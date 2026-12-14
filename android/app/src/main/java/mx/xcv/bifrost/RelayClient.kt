@@ -97,6 +97,11 @@ object RelayClient {
                         } catch (e: Exception) {
                             // Inbox sync is best-effort; commands keep flowing.
                         }
+                        try {
+                            EventOutbox.flush(context)
+                        } catch (e: Exception) {
+                            // Events are best-effort; commands keep flowing.
+                        }
                     }
                     sleep(3000)
                     continue
@@ -242,6 +247,24 @@ object RelayClient {
             ?.readBytes()?.toString(Charsets.UTF_8) ?: ""
         if (code !in 200..299) {
             throw RuntimeException("instructions HTTP $code: ${text.take(120)}")
+        }
+        return JSONObject(text).getString("id")
+    }
+
+    /** POST /api/events with an encrypted envelope; returns the id. */
+    fun postEvent(context: Context, envelope: JSONObject): String {
+        val body = JSONObject().put("enc", envelope).toString()
+            .toByteArray(Charsets.UTF_8)
+        val conn = open(context, "/api/events", "POST")
+        conn.doOutput = true
+        conn.readTimeout = 30000
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.outputStream.use { it.write(body) }
+        val code = conn.responseCode
+        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.readBytes()?.toString(Charsets.UTF_8) ?: ""
+        if (code !in 200..299) {
+            throw RuntimeException("events HTTP $code: ${text.take(120)}")
         }
         return JSONObject(text).getString("id")
     }

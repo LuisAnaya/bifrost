@@ -11,6 +11,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.UserManager
+import org.json.JSONObject
 
 /**
  * Foreground service hosting the bridge HTTP server. Started from the
@@ -66,6 +67,13 @@ class BridgeService : Service() {
         } else {
             startFull()
         }
+        // Layer 2: the agent learns the bridge started. In restricted
+        // mode this only queues on-device (no key access); it is
+        // delivered after unlock with its original timestamp.
+        EventOutbox.emit(
+            applicationContext, "bridge.service_started", "bridge",
+            JSONObject().put("restricted", restrictedMode)
+        )
     }
 
     private fun startFull() {
@@ -112,6 +120,11 @@ class BridgeService : Service() {
             // not held
         }
         wakeLock = null
+        // Queued only: the relay loop is already stopped, so this is
+        // delivered on the next service start.
+        EventOutbox.emit(
+            applicationContext, "bridge.service_stopped", "bridge"
+        )
         super.onDestroy()
     }
 

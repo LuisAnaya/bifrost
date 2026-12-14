@@ -30,14 +30,24 @@ Firmware-dependent camera actions are listed because the client supports
 them; a given unit may still refuse one at call time, which surfaces as that
 command's normal error.
 
-## Layer 2: events toward the agent
+## Layer 2: events toward the agent — 1.22.0
 
-The bridge watches and reports instead of waiting to be asked. Needs a relay
-events channel (encrypted bodies, same model as the instruction inbox, in the
-opposite direction) plus an app outbox. First event set: device connected /
-disconnected (sustained), camera motion (where the firmware delivers it),
-live stream started / stopped, service started / stopped. The agent polls or
-long-polls pending events and acknowledges them.
+The bridge watches and reports instead of waiting to be asked. The relay
+gained an events channel (encrypted bodies, same model as the instruction
+inbox, in the opposite direction): `POST /api/events`,
+`GET /api/events/pending`, `POST /api/events/ack`. Reading never consumes;
+the agent acks explicitly, so delivery is at-least-once and consumers
+dedupe by event id. The app side is an outbox: emit points only queue
+on-device (cap 200, oldest dropped), the relay loop flushes oldest-first,
+and an event is never sent in plaintext (no E2E key means it stays
+queued). First event set: device connected / disconnected (sustained,
+reusing the connection watchdog's 60 s rule, so the agent and the owner
+hear the same story), camera motion (debounced to one per 60 s; only
+where the firmware delivers ONVIF events at all), live stream started /
+stopped, service started / stopped (a restricted Direct Boot start queues
+its event and delivers it after unlock, with its original timestamp).
+`describe` exposes the event surface: pending-on-device count and the
+event type list.
 
 ## Later layers (not yet scheduled)
 
