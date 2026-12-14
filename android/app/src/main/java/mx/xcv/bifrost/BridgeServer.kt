@@ -153,7 +153,7 @@ class BridgeServer(private val context: Context) {
     }
 
     private fun route(method: String, path: String, body: JSONObject): JSONObject {
-        return when {
+        val resp = when {
             method == "GET" && path == "/ping" -> JSONObject()
                 .put("ok", true)
                 .put("tv_connected", Connections.tv.isConnected)
@@ -173,6 +173,10 @@ class BridgeServer(private val context: Context) {
             method == "POST" && path == "/describe" -> Describe.build(context)
             method == "POST" && path == "/act" -> Actions.execute(context, body)
             method == "POST" && path == "/ui" -> UiTree.command(context, body)
+            method == "POST" && path == "/files" -> Transfers.command(context, body)
+            method == "POST" && path == "/automation" -> Automation.command(context, body)
+            method == "POST" && path == "/audit" -> Audit.command(context, body)
+            method == "POST" && path == "/ble" -> BleClient.command(context, body)
             method == "POST" && path == "/panic" -> {
                 // Confirmation is returned first; Panic runs on its own
                 // thread and tears everything down.
@@ -181,7 +185,26 @@ class BridgeServer(private val context: Context) {
             }
             else -> JSONObject().put("ok", false).put("error", "not found")
         }
+        // Layer 7: every executed command lands in the audit log.
+        if (method == "POST") {
+            Audit.record(
+                context, "local", auditLabel(path, body),
+                resp.optBoolean("ok")
+            )
+        }
+        return resp
     }
+
+    private fun auditLabel(path: String, body: JSONObject): String =
+        when (path) {
+            "/act" -> "act ${body.optString("device")} " +
+                body.optString("action")
+            "/cast", "/camera", "/files", "/ble",
+            "/automation", "/audit" ->
+                "${path.removePrefix("/")} ${body.optString("action")}"
+            "/ui" -> "ui ${body.optString("device")}"
+            else -> path.removePrefix("/")
+        }.trim()
 
     private fun adb(body: JSONObject): JSONObject {
         val argsJson = body.optJSONArray("args") ?: return JSONObject().put("ok", false).put("error", "args must be a list of strings")

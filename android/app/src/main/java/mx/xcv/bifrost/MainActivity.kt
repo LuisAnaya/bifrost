@@ -2,6 +2,11 @@ package mx.xcv.bifrost
 
 import android.app.Activity
 import android.app.Dialog
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.os.Handler
+import android.os.Looper
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -76,6 +81,7 @@ class MainActivity : Activity() {
     private lateinit var cameraMotionDetail: TextView
     private lateinit var cameraDivider: View
     private lateinit var cameraPaired: LinearLayout
+    private lateinit var bleDevicesBox: LinearLayout
     private lateinit var relayState: TextView
     private lateinit var relayUrlField: EditText
     private lateinit var relayHint: TextView
@@ -103,6 +109,10 @@ class MainActivity : Activity() {
     private var batteryPermState: TextView? = null
     private var micPermState: TextView? = null
     private var installPermState: TextView? = null
+    private var listenerPermState: TextView? = null
+    private var blePermState: TextView? = null
+    private var notifEventsState: TextView? = null
+    private var approvalsState: TextView? = null
     private var updatesBody: LinearLayout? = null
     private var updatesStatus: TextView? = null
     private var updateChannelValue: TextView? = null
@@ -120,6 +130,7 @@ class MainActivity : Activity() {
     private var audioDenied = false
     private val REQ_RECORD_AUDIO = 4101
     private val REQ_NOTIFICATIONS = 4102
+    private val REQ_BLE = 4103
 
     private val pages = mutableListOf<ScrollView>()
     private val navItems = mutableListOf<LinearLayout>()
@@ -618,10 +629,14 @@ class MainActivity : Activity() {
             }
         ))
         devicesCard.addView(cameraPaired)
+        bleDevicesBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        devicesCard.addView(bleDevicesBox)
 
         val pairCard = card(root, "PAIRING")
         pairCard.addView(TextView(this).apply {
-            text = "Pairing is the one step that needs a human. An Android device or TV pairs with the six-digit code from its Wireless debugging screen; a camera pairs with its address and its local-access password."
+            text = "Pairing is the one step that needs a human. An Android device or TV pairs with the six-digit code from its Wireless debugging screen; a camera pairs with its address and its local-access password; a Bluetooth device pairs from the scan list."
             textSize = 13f
             setTextColor(textSecondary)
         })
@@ -1552,6 +1567,16 @@ class MainActivity : Activity() {
                 PackageManager.PERMISSION_GRANTED
         )
         state(installPermState, Updater.canInstall(this))
+        state(listenerPermState, Senses.listenerGranted(this))
+        state(blePermState, BleClient.hasPermissions(this))
+        fun onOff(view: TextView?, on: Boolean) {
+            view?.apply {
+                text = if (on) "On" else "Off"
+                setTextColor(if (on) green else amber)
+            }
+        }
+        onOff(notifEventsState, Senses.notificationsEnabled(this))
+        onOff(approvalsState, ApprovalGate.enabled(this))
     }
 
     private fun showUpdateChannelSheet() {
@@ -1898,6 +1923,100 @@ class MainActivity : Activity() {
                 } else {
                     Updater.openInstallPermissionSettings(this@MainActivity)
                 }
+            }
+        ))
+        permissionsCard.addView(divider())
+        listenerPermState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_eye,
+            title = "Notification access",
+            subtitleView = listenerPermState,
+            onClick = {
+                if (Senses.listenerGranted(this@MainActivity)) {
+                    log("Notification access already granted.")
+                } else {
+                    try {
+                        startActivity(
+                            Intent(
+                                android.provider.Settings
+                                    .ACTION_NOTIFICATION_LISTENER_SETTINGS
+                            )
+                        )
+                    } catch (e: Exception) {
+                        log("Could not open notification access settings.")
+                    }
+                }
+            }
+        ))
+        permissionsCard.addView(divider())
+        blePermState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_info,
+            title = "Bluetooth",
+            subtitleView = blePermState,
+            onClick = {
+                if (BleClient.hasPermissions(this@MainActivity)) {
+                    log("Bluetooth already granted.")
+                } else if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    requestPermissions(
+                        arrayOf(
+                            android.Manifest.permission.BLUETOOTH_SCAN,
+                            android.Manifest.permission.BLUETOOTH_CONNECT
+                        ),
+                        REQ_BLE
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    requestPermissions(
+                        arrayOf(
+                            android.Manifest.permission.BLUETOOTH,
+                            android.Manifest.permission
+                                .ACCESS_FINE_LOCATION
+                        ),
+                        REQ_BLE
+                    )
+                }
+            }
+        ))
+        permissionsCard.addView(divider())
+        notifEventsState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_info,
+            title = "Notification events",
+            subtitleView = notifEventsState,
+            onClick = {
+                if (!Senses.listenerGranted(this@MainActivity)) {
+                    try {
+                        startActivity(
+                            Intent(
+                                android.provider.Settings
+                                    .ACTION_NOTIFICATION_LISTENER_SETTINGS
+                            )
+                        )
+                    } catch (e: Exception) {
+                        log("Could not open notification access settings.")
+                    }
+                } else {
+                    Senses.setNotificationsEnabled(
+                        this@MainActivity,
+                        !Senses.notificationsEnabled(this@MainActivity)
+                    )
+                    refreshPermissions()
+                }
+            }
+        ))
+        permissionsCard.addView(divider())
+        approvalsState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_shield,
+            title = "Destructive approvals",
+            subtitleView = approvalsState,
+            onClick = {
+                ApprovalGate.setEnabled(
+                    this@MainActivity,
+                    !ApprovalGate.enabled(this@MainActivity)
+                )
+                refreshPermissions()
             }
         ))
 
@@ -2418,6 +2537,251 @@ class MainActivity : Activity() {
                 activeSheet?.dismiss()
                 showCameraPairingSheet()
             })
+            sheet.addView(actionRow(
+                R.drawable.ic_bluetooth, "Bluetooth device",
+                "Low-energy peripheral: scan and pair"
+            ) {
+                activeSheet?.dismiss()
+                showBlePairingSheet()
+            })
+        }
+    }
+
+    /**
+     * Paired Bluetooth devices in Linked devices: one block per
+     * record, rebuilt on every refresh. A block exists only while
+     * the device is paired, like the camera's.
+     */
+    private fun refreshBleRows() {
+        if (!::bleDevicesBox.isInitialized) return
+        bleDevicesBox.removeAllViews()
+        val list = Connections.bleDevices(this)
+        val connected = BleClient.currentConnection()
+        for (i in 0 until list.length()) {
+            val item = list.optJSONObject(i) ?: continue
+            val address = item.optString("address")
+            if (address.isBlank()) continue
+            val name = item.optString("name").ifBlank { "Bluetooth device" }
+            val isConnected = connected != null &&
+                connected.equals(address, ignoreCase = true)
+            bleDevicesBox.addView(divider())
+            val block = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            val header = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
+            }
+            header.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_bluetooth)
+                setColorFilter(textSecondary)
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+                    .apply {
+                        marginEnd = dp(10)
+                        topMargin = dp(1)
+                    }
+            })
+            val dotView = dot()
+            header.addView(dotView)
+            setDot(dotView, green)
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
+            }
+            val nameRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            nameRow.addView(TextView(this).apply {
+                text = name
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(textPrimary)
+            })
+            val stateView = deviceState()
+            stateView.setPadding(dp(8), dp(2), 0, 0)
+            stateView.text = if (isConnected) "CONNECTED" else "PAIRED"
+            stateView.setTextColor(green)
+            nameRow.addView(stateView)
+            texts.addView(nameRow)
+            val detailView = deviceDetail()
+            detailView.text = address
+            texts.addView(detailView)
+            header.addView(texts)
+            block.addView(header)
+            block.addView(buttonRow(
+                pillButton(if (isConnected) "Disconnect" else "Connect") {
+                    thread {
+                        BleClient.command(
+                            this@MainActivity,
+                            org.json.JSONObject()
+                                .put(
+                                    "action",
+                                    if (isConnected) {
+                                        "disconnect"
+                                    } else {
+                                        "connect"
+                                    }
+                                )
+                                .put("address", address)
+                        )
+                        runOnUiThread { refreshStatus() }
+                    }
+                },
+                pillButton("Forget", danger = true) {
+                    confirm(
+                        "Forget this device?",
+                        "Removes the device's address from this phone. " +
+                            "The device itself is unchanged.",
+                        "Forget"
+                    ) {
+                        thread {
+                            if (isConnected) {
+                                BleClient.command(
+                                    this@MainActivity,
+                                    org.json.JSONObject()
+                                        .put("action", "disconnect")
+                                )
+                            }
+                            Connections.removeBleDevice(
+                                this@MainActivity, address
+                            )
+                            runOnUiThread {
+                                log("Bluetooth device forgotten.")
+                                refreshStatus()
+                            }
+                        }
+                    }
+                }
+            ))
+            bleDevicesBox.addView(block)
+        }
+    }
+
+    /** BLE pairing: scan, tap a result, the record is stored. */
+    private fun showBlePairingSheet() {
+        val found = LinkedHashMap<String, Pair<String, Int>>()
+        var scanner: android.bluetooth.le.BluetoothLeScanner? = null
+        var resultsBox: LinearLayout? = null
+        var statusView: TextView? = null
+        var scanBtn: Button? = null
+        val callback = object : ScanCallback() {
+            override fun onScanResult(type: Int, result: ScanResult) {
+                val self = this
+                val device = result.device ?: return
+                val address = try {
+                    device.address
+                } catch (e: Exception) {
+                    return
+                }
+                val name = (try {
+                    device.name
+                } catch (e: Exception) {
+                    null
+                }) ?: result.scanRecord?.deviceName ?: "Unknown device"
+                val prev = found[address]
+                if (prev == null || result.rssi > prev.second) {
+                    found[address] = name to result.rssi
+                }
+                runOnUiThread {
+                    val box = resultsBox ?: return@runOnUiThread
+                    box.removeAllViews()
+                    for ((addr, pair) in found) {
+                        box.addView(actionRow(
+                            R.drawable.ic_bluetooth, pair.first,
+                            "$addr \u00b7 ${pair.second} dBm"
+                        ) {
+                            try {
+                                scanner?.stopScan(self)
+                            } catch (e: Exception) {
+                                // Already stopped.
+                            }
+                            Connections.addBleDevice(
+                                this@MainActivity, addr, pair.first
+                            )
+                            activeSheet?.dismiss()
+                            log("Bluetooth device paired: ${pair.first}.")
+                            refreshStatus()
+                        })
+                    }
+                }
+            }
+        }
+        val dialog = bottomSheet("Pair a Bluetooth device") { sheet ->
+            sheet.addView(TextView(this).apply {
+                text = "Pairing only stores the device's name and address. " +
+                    "The bridge connects when your agent uses the device " +
+                    "and lets go when idle, so the device's own app keeps " +
+                    "working."
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(6), 0, 0)
+            })
+            val status = TextView(this).apply {
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(10), 0, 0)
+            }
+            statusView = status
+            sheet.addView(status)
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            resultsBox = box
+            sheet.addView(box)
+            val btn = pillButton("Scan", primary = true) {
+                val manager = getSystemService(
+                    BluetoothManager::class.java
+                )
+                val adapter = manager?.adapter
+                when {
+                    adapter == null -> status.text =
+                        "This phone has no Bluetooth adapter."
+                    !BleClient.hasPermissions(this@MainActivity) ->
+                        status.text = "Bluetooth permission is not " +
+                            "granted. Grant it under More, Permissions, " +
+                            "Bluetooth, then scan again."
+                    !adapter.isEnabled -> status.text =
+                        "Bluetooth is off on this phone."
+                    else -> {
+                        found.clear()
+                        box.removeAllViews()
+                        status.text = "Scanning for 6 seconds\u2026"
+                        scanBtn?.isEnabled = false
+                        scanner = adapter.bluetoothLeScanner
+                        try {
+                            scanner?.startScan(callback)
+                        } catch (e: Exception) {
+                            status.text = "Scan failed: ${e.message}"
+                            scanBtn?.isEnabled = true
+                        }
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            try {
+                                scanner?.stopScan(callback)
+                            } catch (e: Exception) {
+                                // Already stopped.
+                            }
+                            status.text = if (found.isEmpty()) {
+                                "No devices found. Keep the device " +
+                                    "awake and nearby, then scan again."
+                            } else {
+                                "Tap a device to pair it."
+                            }
+                            scanBtn?.isEnabled = true
+                        }, 6_000)
+                    }
+                }
+            }
+            scanBtn = btn
+            sheet.addView(buttonRow(btn))
+        }
+        dialog.setOnDismissListener {
+            try {
+                scanner?.stopScan(callback)
+            } catch (e: Exception) {
+                // Already stopped.
+            }
         }
     }
 
@@ -2836,6 +3200,7 @@ class MainActivity : Activity() {
                 }
             }
         }
+        refreshBleRows()
 
         val relayOn = Connections.relayEnabled(this)
         relayState.text = (if (relayOn) "ON · ${RelayClient.status}" else "OFF") +

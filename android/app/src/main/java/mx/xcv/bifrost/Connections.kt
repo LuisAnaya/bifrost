@@ -2,6 +2,8 @@ package mx.xcv.bifrost
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -145,6 +147,74 @@ object Connections {
 
     fun setCameraPassword(context: Context, password: String) =
         secretPut(context, "camera_password", password)
+
+    // --- paired Bluetooth devices -----------------------------------------
+    //
+    // Layer 8 pairing: a stored list of {address, name} in plain
+    // preferences (an address is not a secret). Pairing gives a BLE
+    // peripheral an identity in Linked devices and in the registry;
+    // the agent refers to it by address, by name, or by list index
+    // through the ble command's "device" parameter.
+
+    fun bleDevices(context: Context): JSONArray {
+        val raw = prefs(context).getString("ble_devices", "") ?: ""
+        if (raw.isBlank()) return JSONArray()
+        return try {
+            JSONArray(raw)
+        } catch (e: Exception) {
+            JSONArray()
+        }
+    }
+
+    fun addBleDevice(context: Context, address: String, name: String) {
+        val list = bleDevices(context)
+        for (i in 0 until list.length()) {
+            if (list.optJSONObject(i)?.optString("address")
+                    .equals(address, ignoreCase = true)
+            ) {
+                return
+            }
+        }
+        list.put(JSONObject().put("address", address).put("name", name))
+        prefs(context).edit()
+            .putString("ble_devices", list.toString()).apply()
+    }
+
+    fun removeBleDevice(context: Context, address: String) {
+        val list = bleDevices(context)
+        val kept = JSONArray()
+        for (i in 0 until list.length()) {
+            val item = list.optJSONObject(i) ?: continue
+            if (!item.optString("address")
+                    .equals(address, ignoreCase = true)
+            ) {
+                kept.put(item)
+            }
+        }
+        prefs(context).edit()
+            .putString("ble_devices", kept.toString()).apply()
+    }
+
+    /** Resolve a paired-device reference: address, name, or index. */
+    fun bleDeviceAddress(context: Context, ref: String): String? {
+        val list = bleDevices(context)
+        ref.trim().toIntOrNull()?.let { idx ->
+            if (idx in 0 until list.length()) {
+                return list.optJSONObject(idx)?.optString("address")
+                    ?.ifBlank { null }
+            }
+            return null
+        }
+        for (i in 0 until list.length()) {
+            val item = list.optJSONObject(i) ?: continue
+            if (item.optString("address").equals(ref, ignoreCase = true) ||
+                item.optString("name").equals(ref, ignoreCase = true)
+            ) {
+                return item.optString("address")
+            }
+        }
+        return null
+    }
 
     private fun deSecretPut(context: Context, name: String, value: String) =
         secretPut(DirectBoot.dePrefs(context), KEYSTORE_ALIAS_DE, name, value)

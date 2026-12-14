@@ -33,6 +33,11 @@ class BridgeService : Service() {
     private val watchdog = object : Runnable {
         override fun run() {
             Notifier.watch(applicationContext)
+            // Layer 4 senses sampling and layer 6 automation share
+            // the watchdog's 15-second cadence.
+            Senses.tick(applicationContext)
+            Automation.tick(applicationContext)
+            BleClient.tick()
             watchdogHandler.postDelayed(this, 15_000)
         }
     }
