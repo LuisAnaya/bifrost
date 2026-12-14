@@ -95,11 +95,9 @@ class BridgeService : Service() {
         }
         RelayClient.restricted = false
         RelayClient.start(applicationContext)
-        // Bring back the device links that were left on, the same
-        // way the server itself came back (boot, update, start).
-        thread(name = "bifrost-link-restore") {
-            Connections.restoreLinks(applicationContext)
-        }
+        // Device links stay manual (Luis, 2026-12-14): nothing
+        // reconnects on its own, not on start, not on resume. The
+        // server restores itself; devices connect when asked.
         VoiceBubble.hostReady(this)
         Notifier.batteryHealthCheck(applicationContext)
         watchdogHandler.removeCallbacks(watchdog)
