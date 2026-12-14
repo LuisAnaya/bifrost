@@ -3720,7 +3720,7 @@ class MainActivity : Activity() {
             background = GradientDrawable().apply {
                 setColor(
                     Color.argb(
-                        205,
+                        160,
                         Color.red(cardFill),
                         Color.green(cardFill),
                         Color.blue(cardFill)
@@ -3773,45 +3773,92 @@ class MainActivity : Activity() {
             body.text = sb
         }
         box.addView(body)
-        val dialog = Dialog(this)
-        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
-        dialog.setContentView(box)
-        dialog.setCanceledOnTouchOutside(true)
-        val win = dialog.window
-        if (win != null) {
-            win.setBackgroundDrawable(
-                android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
-            )
-            val loc = IntArray(2)
-            anchor.getLocationOnScreen(loc)
-            val attrs = win.attributes
-            attrs.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            attrs.width = resources.displayMetrics.widthPixels - dp(48)
-            attrs.y = loc[1] + anchor.height + dp(6)
-            attrs.dimAmount = 0f
+        // Real glass, drawn by the app itself (Luis, 2026-12-14):
+        // the system blur-behind flag never engaged on his phone
+        // across three builds, so the tooltip is now an overlay in
+        // the activity's own window. The activity is snapshotted,
+        // blurred with a RenderEffect and darkened; the card sits
+        // on top in the same coordinate space as the tapped header,
+        // so it lands exactly under the name with no offset drift.
+        val decor = window.decorView as ViewGroup
+        decor.findViewWithTag<View>("deviceTooltip")?.let {
+            decor.removeView(it)
+        }
+        val shot = android.graphics.Bitmap.createBitmap(
+            decor.width, decor.height,
+            android.graphics.Bitmap.Config.ARGB_8888
+        )
+        decor.draw(android.graphics.Canvas(shot))
+        val overlay = FrameLayout(this).apply {
+            tag = "deviceTooltip"
+            isClickable = true
+        }
+        val blurred = ImageView(this).apply {
+            setImageBitmap(shot)
             if (android.os.Build.VERSION.SDK_INT >= 31) {
-                attrs.flags = attrs.flags or
-                    android.view.WindowManager.LayoutParams
-                        .FLAG_BLUR_BEHIND
-                attrs.blurBehindRadius = dp(56)
+                setRenderEffect(
+                    android.graphics.RenderEffect.createBlurEffect(
+                        30f, 30f,
+                        android.graphics.Shader.TileMode.CLAMP
+                    )
+                )
             }
-            win.attributes = attrs
         }
-        dialog.show()
-        // Re-assert after show: the dialog's own setup can drop
-        // window flags, and with them the blur (Luis, 2026-12-14).
-        val win2 = dialog.window
-        if (win2 != null &&
-            android.os.Build.VERSION.SDK_INT >= 31
-        ) {
-            win2.addFlags(
-                android.view.WindowManager.LayoutParams
-                    .FLAG_BLUR_BEHIND
+        overlay.addView(
+            blurred,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
-            val attrs2 = win2.attributes
-            attrs2.blurBehindRadius = dp(56)
-            win2.attributes = attrs2
+        )
+        overlay.addView(
+            View(this).apply {
+                setBackgroundColor(Color.argb(90, 0, 0, 0))
+            },
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        val loc = IntArray(2)
+        anchor.getLocationInWindow(loc)
+        val cardWidth =
+            resources.displayMetrics.widthPixels - dp(48)
+        box.measure(
+            View.MeasureSpec.makeMeasureSpec(
+                cardWidth, View.MeasureSpec.EXACTLY
+            ),
+            View.MeasureSpec.makeMeasureSpec(
+                0, View.MeasureSpec.UNSPECIFIED
+            )
+        )
+        var top = loc[1] + anchor.height + dp(6)
+        if (top + box.measuredHeight > decor.height - dp(16)) {
+            top = (loc[1] - box.measuredHeight - dp(6))
+                .coerceAtLeast(dp(16))
         }
+        overlay.addView(
+            box,
+            FrameLayout.LayoutParams(
+                cardWidth,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                topMargin = top
+            }
+        )
+        box.isClickable = true
+        overlay.setOnClickListener {
+            decor.removeView(overlay)
+            shot.recycle()
+        }
+        decor.addView(
+            overlay,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
     }
 
     // The log reads like a terminal (Luis, 2026-12-14): neutral
