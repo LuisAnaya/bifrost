@@ -257,6 +257,40 @@ class MainActivity : Activity() {
         )
     }
 
+    @Volatile private var probingLinks = false
+    private var lastProbeMs = 0L
+
+    /**
+     * Opening or returning to the app refreshes the phone and TV
+     * link states by itself (Luis, 2026-12-14): the status rows sat
+     * stale until their header was tapped, because nothing probed
+     * the links while the server was stopped. The ensure calls
+     * short-circuit when a link is already up; throttled so sheet
+     * and settings round trips do not hammer them.
+     */
+    private fun probeDeviceLinks() {
+        val now = System.currentTimeMillis()
+        if (probingLinks || now - lastProbeMs < 10_000) return
+        probingLinks = true
+        lastProbeMs = now
+        val manualPort = phoneManualPort
+        thread {
+            try {
+                if (manualPort != null) {
+                    Connections.connectPhone(this, manualPort)
+                } else {
+                    Connections.ensurePhone(this)
+                }
+                Connections.ensureTv(this)
+            } catch (e: Exception) {
+                // A failed probe leaves the last known state.
+            } finally {
+                probingLinks = false
+                runOnUiThread { refreshStatus() }
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         val statesNow = permStates()
@@ -277,6 +311,7 @@ class MainActivity : Activity() {
             }
         }
         refreshStatus()
+        probeDeviceLinks()
         if (::agentHistoryBox.isInitialized && currentTab == 3) refreshAgent()
     }
 
@@ -568,7 +603,9 @@ class MainActivity : Activity() {
             },
             pillButton("Other target") {
                 showCameraTargetsSheet()
-            },
+            }
+        ))
+        cameraPaired.addView(buttonRow(
             pillButton("Test") {
                 thread {
                     val result = CameraClient.execute(
@@ -598,12 +635,12 @@ class MainActivity : Activity() {
                         refreshStatus()
                     }
                 }
+            },
+            pillButton("Change camera") {
+                showCameraPairingSheet()
             }
         ))
         cameraPaired.addView(buttonRow(
-            pillButton("Change camera") {
-                showCameraPairingSheet()
-            },
             pillButton("Motion alerts") {
                 thread {
                     val action = if (CameraEvents.isRunning()) {
