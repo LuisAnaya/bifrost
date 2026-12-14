@@ -89,6 +89,25 @@ object Describe {
             devices.put(cam)
         }
 
+        // Paired Bluetooth devices, one entry each. The ble actions
+        // take the device by name, index or address ("device" param).
+        val bleList = Connections.bleDevices(context)
+        for (i in 0 until bleList.length()) {
+            val item = bleList.optJSONObject(i) ?: continue
+            val address = item.optString("address")
+            if (address.isBlank()) continue
+            devices.put(JSONObject()
+                .put("id", "ble:$address")
+                .put("type", "ble_device")
+                .put("name", item.optString("name"))
+                .put("address", address)
+                .put("connected", BleClient.currentConnection() == address)
+                .put("actions", actions(
+                    "ble.connect", "ble.disconnect", "ble.services",
+                    "ble.read", "ble.write", "ble.subscribe"
+                )))
+        }
+
         val events = JSONObject()
             .put("pending_on_device", EventOutbox.pendingCount(context))
             .put("types", actions(*EventOutbox.TYPES.toTypedArray()))

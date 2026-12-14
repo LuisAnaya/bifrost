@@ -37,6 +37,7 @@ class BridgeService : Service() {
             // the watchdog's 15-second cadence.
             Senses.tick(applicationContext)
             Automation.tick(applicationContext)
+            BleClient.tick()
             watchdogHandler.postDelayed(this, 15_000)
         }
     }

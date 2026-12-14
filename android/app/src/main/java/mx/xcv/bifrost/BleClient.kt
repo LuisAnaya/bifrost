@@ -40,6 +40,32 @@ object BleClient {
 
     @Volatile private var connectedAddress: String? = null
 
+    @Volatile private var lastUsedMs = 0L
+
+    /** The address of the live connection, if any. */
+    fun currentConnection(): String? = connectedAddress
+
+    /**
+     * Watchdog tick: a connection the agent stops using is let go
+     * after 90 idle seconds, so the peripheral's own app is never
+     * blocked for long. Pairing records are unaffected.
+     */
+    fun tick() {
+        if (connectedAddress != null &&
+            System.currentTimeMillis() - lastUsedMs > 90_000
+        ) {
+            try {
+                gatt?.disconnect()
+                gatt?.close()
+            } catch (e: Exception) {
+                // Already gone.
+            }
+            gatt = null
+            connectedAddress = null
+            subscribed.clear()
+        }
+    }
+
     private val subscribed = mutableSetOf<String>()
 
     @Volatile private var opLatch: CountDownLatch? = null
@@ -70,6 +96,7 @@ object BleClient {
         ) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 connectedAddress = g.device.address
+                lastUsedMs = System.currentTimeMillis()
                 try {
                     g.discoverServices()
                 } catch (e: Exception) {
@@ -265,6 +292,20 @@ object BleClient {
                 .put("status", statusSummary(context))
         }
         guard(context)?.let { return it }
+        // A paired device may be referenced by name, index or address
+        // through "device" instead of a raw "address".
+        if (body.has("device") && !body.has("address")) {
+            val ref = body.optString("device")
+            val resolved = Connections.bleDeviceAddress(context, ref)
+                ?: return Actions.fail(
+                    "device_unavailable",
+                    "no paired Bluetooth device matches '$ref'"
+                )
+            body.put("address", resolved)
+        }
+        if (connectedAddress != null) {
+            lastUsedMs = System.currentTimeMillis()
+        }
         val adapter = adapter(context)!!
         return when (action) {
             "scan" -> {

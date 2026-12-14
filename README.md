@@ -68,7 +68,7 @@ comparison). The token is generated on first run and shown in the app
 | POST   | `/files`   | `{action, ...}` → the data plane over the phone's transfer folder: `list`, `put_start` / `put_chunk` / `put_finish` (SHA-256 verified), `get_start` / `get_chunk`, `delete` (destructive: passes the approval gate) |
 | POST   | `/automation` | `{action, ...}` → on-device scheduling and watchers: `schedule_add` / `schedule_list` / `schedule_cancel`, `watch_add` / `watch_list` / `watch_cancel`, `queue_list` / `queue_clear`. Commands whose target device is asleep wait in a queue (30 min default expiry) instead of failing |
 | POST   | `/audit`   | `{action}` → the on-device audit log of executed commands: `list` (latest entries: time, transport, command, outcome) or `clear` |
-| POST   | `/ble`     | `{action, ...}` → generic BLE GATT surface: `scan`, `connect`, `disconnect`, `services`, `read`, `write`, `subscribe` (values arrive as `ble.value` events), `status` |
+| POST   | `/ble`     | `{action, ...}` → generic BLE GATT surface: `scan`, `connect`, `disconnect`, `services`, `read`, `write`, `subscribe` (values arrive as `ble.value` events), `status`. A peripheral paired in the app (Pair a device → Bluetooth device) appears in Linked devices and in the registry, and can be passed as `device` (its name, index or address) instead of a raw `address`; connections are released after 90 idle seconds |
 | POST   | `/wake`    | Wakes the TV via its LAN endpoint and confirms it reports Awake |
 | POST   | `/discover`| Lists ADB mDNS services heard on the local network |
 | POST   | `/panic`   | Confirms, then the bridge destroys itself (see Security model) |

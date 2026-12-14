@@ -140,7 +140,16 @@ strengths, connect to one peripheral, enumerate its services and
 characteristics, read, write, and subscribe to notifications (values
 arrive as `ble.value` events). Peripherals are addressed by their
 Bluetooth address; vendor protocols stay the agent's business, driven
-through this surface. HDMI-CEC gets a pragmatic surface on the TV
+through this surface. A peripheral can also be paired, like the
+camera: "Pair a device" gains a Bluetooth type whose scan list stores
+the chosen peripheral's name and address on the phone. A paired
+peripheral appears in Linked devices (with Forget) and in the
+registry as a `ble_device`; the `ble` command then takes a `device`
+parameter (the paired name, its list index, or its address) instead
+of a raw address. The bridge connects on demand and lets the
+connection go after 90 idle seconds, so the peripheral's own app is
+never blocked for long. Pairing stores no protocol knowledge: it is
+identity only, for any BLE peripheral. HDMI-CEC gets a pragmatic surface on the TV
 device: `cec.info` reads the TV's HDMI control state, `cec.on` and
 `cec.off` use the platform's wake and sleep paths that CEC one-touch
 play and standby ride on. Matter is deliberately not in this layer:
