@@ -3780,6 +3780,12 @@ class MainActivity : Activity() {
         // blurred with a RenderEffect and darkened; the card sits
         // on top in the same coordinate space as the tapped header,
         // so it lands exactly under the name with no offset drift.
+        // The blur is isolated to the card's own area (Luis,
+        // 2026-12-14): the overlay stays transparent, and only a
+        // holder the size of the card shows the blurred snapshot,
+        // offset so the region under the card lines up, clipped
+        // to the card's rounded outline. The rest of the screen
+        // stays sharp.
         val decor = window.decorView as ViewGroup
         decor.findViewWithTag<View>("deviceTooltip")?.let {
             decor.removeView(it)
@@ -3789,9 +3795,37 @@ class MainActivity : Activity() {
             android.graphics.Bitmap.Config.ARGB_8888
         )
         decor.draw(android.graphics.Canvas(shot))
-        val overlay = FrameLayout(this).apply {
-            tag = "deviceTooltip"
-            isClickable = true
+        val cardWidth =
+            resources.displayMetrics.widthPixels - dp(48)
+        box.measure(
+            View.MeasureSpec.makeMeasureSpec(
+                cardWidth, View.MeasureSpec.EXACTLY
+            ),
+            View.MeasureSpec.makeMeasureSpec(
+                0, View.MeasureSpec.UNSPECIFIED
+            )
+        )
+        val loc = IntArray(2)
+        anchor.getLocationInWindow(loc)
+        var top = loc[1] + anchor.height + dp(6)
+        if (top + box.measuredHeight > decor.height - dp(16)) {
+            top = (loc[1] - box.measuredHeight - dp(6))
+                .coerceAtLeast(dp(16))
+        }
+        val cardX = (decor.width - cardWidth) / 2
+        val holder = FrameLayout(this).apply {
+            clipToOutline = true
+            outlineProvider = object :
+                android.view.ViewOutlineProvider() {
+                override fun getOutline(
+                    view: View, outline: android.graphics.Outline
+                ) {
+                    outline.setRoundRect(
+                        0, 0, view.width, view.height,
+                        dp(18).toFloat()
+                    )
+                }
+            }
         }
         val blurred = ImageView(this).apply {
             setImageBitmap(shot)
@@ -3803,15 +3837,14 @@ class MainActivity : Activity() {
                     )
                 )
             }
+            translationX = -cardX.toFloat()
+            translationY = -top.toFloat()
         }
-        overlay.addView(
+        holder.addView(
             blurred,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
+            FrameLayout.LayoutParams(decor.width, decor.height)
         )
-        overlay.addView(
+        holder.addView(
             View(this).apply {
                 setBackgroundColor(Color.argb(90, 0, 0, 0))
             },
@@ -3820,28 +3853,35 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
-        val loc = IntArray(2)
-        anchor.getLocationInWindow(loc)
-        val cardWidth =
-            resources.displayMetrics.widthPixels - dp(48)
-        box.measure(
-            View.MeasureSpec.makeMeasureSpec(
-                cardWidth, View.MeasureSpec.EXACTLY
-            ),
-            View.MeasureSpec.makeMeasureSpec(
-                0, View.MeasureSpec.UNSPECIFIED
-            )
-        )
-        var top = loc[1] + anchor.height + dp(6)
-        if (top + box.measuredHeight > decor.height - dp(16)) {
-            top = (loc[1] - box.measuredHeight - dp(6))
-                .coerceAtLeast(dp(16))
-        }
-        overlay.addView(
+        box.background = null
+        holder.addView(
             box,
             FrameLayout.LayoutParams(
-                cardWidth,
+                ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        holder.addView(
+            View(this).apply {
+                background = GradientDrawable().apply {
+                    setColor(Color.TRANSPARENT)
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(1), cardStroke)
+                }
+            },
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        val overlay = FrameLayout(this).apply {
+            tag = "deviceTooltip"
+            isClickable = true
+        }
+        overlay.addView(
+            holder,
+            FrameLayout.LayoutParams(
+                cardWidth, box.measuredHeight
             ).apply {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 topMargin = top
