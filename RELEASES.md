@@ -3,7 +3,42 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.23.0 — 2026-12-14 (current)
+## 1.24.0 — 2026-12-14 (current)
+
+Agent-first layers 4 to 8, the updater ordering fix, and BLE
+device pairing (see AGENT-FIRST-SPEC.md). Senses: the bridge
+emits phone.battery, phone.battery_low and phone.network events
+from its watchdog, and phone.notification events from a
+notification listener gated by both the system access grant and
+an in-app toggle (default off); `describe` publishes a senses
+block. Data plane: a `files` command moves files between the
+agent and an app transfers folder in chunks, verified by size
+and SHA-256, with no shell tricks. Automation: one-shot
+schedules, event watchers, and a queue that holds commands for
+sleeping or disconnected devices and flushes them on return
+(30-minute expiry), all on-device. Audit and approvals: every
+executed command is appended to an on-device audit log, and
+destructive actions (app_stop, camera.device_reboot, file
+delete) wait for an on-device Approve or Deny (90-second
+timeout; panic is never gated). Transports: a generic BLE GATT
+surface (scan, connect, services, read, write, subscribe;
+values arrive as ble.value events) and TV CEC actions
+(cec.info, cec.on, cec.off). A BLE peripheral can be paired
+from the Devices tab: its name and address are stored on the
+phone, it appears in Linked devices and in the registry as a
+ble_device, commands take it by name, index or address, and
+the bridge releases the connection after 90 idle seconds.
+Updater: the build list is sorted on the client (versionCode
+descending, versionName as fallback), because the releases API
+does not answer in publication order. README corrections ride
+along (the TV port can change on reboot; the bridge
+re-discovers it).
+
+**Download:** [bifrost-1.24.0.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.24.0/bifrost-1.24.0.apk) (GitHub Releases)
+**SHA-256:** `e264ccdc50c0a01e14d6684b44beeb2da5b18c9fe619580ddc5141d1f781d20b`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.23.0 — 2026-12-14
 
 Agent-first layer 3: typed actions and the UI surface (see
 AGENT-FIRST-SPEC.md). Above the raw shell, the bridge now
