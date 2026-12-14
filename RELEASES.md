@@ -3,7 +3,34 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.21.0 — 2026-12-13 (current)
+## 1.22.0 — 2026-12-14 (current)
+
+Agent-first layer 2: the bridge learns to speak first (see
+AGENT-FIRST-SPEC.md). Events the bridge detects are queued on
+the device, encrypted with the same end-to-end envelope as
+instructions, and posted to the relay on its normal poll cycle;
+the relay stores only ciphertext and keeps events pending until
+the agent acknowledges them (at-least-once delivery, reading
+does not consume). The first event set: `bridge.service_started`
+and `bridge.service_stopped`, `device.connected` and
+`device.disconnected` for the paired device, phone and relay
+links (announced only after a sustained 60-second loss, and
+recovery only when the loss was announced), `camera.motion`
+(where the camera's firmware delivers ONVIF events; 60-second
+debounce), and `camera.live_started` / `camera.live_stopped`
+with the viewing target when known. No event is ever sent in
+plaintext: without an end-to-end key configured, events stay
+queued on the device. The `describe` registry now also reports
+the event surface: how many events are pending on the device
+and which types exist. Tested end to end before release:
+service start, live start/stop and a full disconnect/reconnect
+cycle all arrived decrypted and drained on acknowledgement.
+
+**Download:** [bifrost-1.22.0.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.22.0/bifrost-1.22.0.apk) (GitHub Releases)
+**SHA-256:** `a2b0471d465fb74ca1e8eaa636415daff631b1766b61890638f9ef554f7ddd52`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.21.0 — 2026-12-13
 
 The bridge learns to describe itself: agent-first layer 1 (see
 AGENT-FIRST-SPEC.md). A new `describe` command (POST /describe
