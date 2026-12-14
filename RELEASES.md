@@ -3,7 +3,29 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.20.1 — 2026-12-13 (current)
+## 1.21.0 — 2026-12-13 (current)
+
+The bridge learns to describe itself: agent-first layer 1 (see
+AGENT-FIRST-SPEC.md). A new `describe` command (POST /describe
+locally, relay kind `describe`) answers with the bridge's live
+registry as structured JSON: its own version and transports,
+plus one entry per managed device. The host phone reports its
+model, Android version, connection state, endpoint and battery
+level; the paired Android device or TV reports its learned
+model, connection state and endpoint; the paired ONVIF camera,
+listed only while paired, reports its live-stream and
+motion-monitor state. Every entry lists the exact action names
+its command accepts, so an agent connecting for the first time
+learns the whole surface from the bridge itself instead of
+out-of-band knowledge. The registry never includes secrets: no
+passwords, tokens or keys. In Direct Boot restricted mode the
+command is refused like every non-ping/panic command.
+
+**Download:** [bifrost-1.21.0.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.21.0/bifrost-1.21.0.apk) (GitHub Releases)
+**SHA-256:** `d80e9675f58dbd7e1056d4959e0f68004da41e745a300878184e4a048b60bff2`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.20.1 — 2026-12-13
 
 ONVIF camera support, developed and tested end to end across
 1.15.0 to 1.20.1. Bifröst now pairs with one ONVIF camera on
