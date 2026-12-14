@@ -23,6 +23,13 @@ object Describe {
         return arr
     }
 
+    /** Registry api 2: the device's typed actions, with parameters. */
+    private fun actionDefs(device: String): JSONArray {
+        val arr = JSONArray()
+        for (d in Actions.forDevice(device)) arr.put(d.toJson())
+        return arr
+    }
+
     fun build(context: Context): JSONObject {
         val info = try {
             context.packageManager.getPackageInfo(context.packageName, 0)
@@ -37,7 +44,7 @@ object Describe {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info?.longVersionCode ?: 0
                 else @Suppress("DEPRECATION") (info?.versionCode ?: 0)
             )
-            .put("api", 1)
+            .put("api", 2)
             .put("transports", actions("local_http", "relay_e2e"))
 
         val devices = JSONArray()
@@ -51,7 +58,7 @@ object Describe {
             .put("android", Build.VERSION.RELEASE)
             .put("connected", Connections.phone.isConnected)
             .put("endpoint", Connections.phoneEndpoint ?: JSONObject.NULL)
-            .put("actions", actions("adb", "batch"))
+            .put("actions", actionDefs("phone"))
         batteryLevel(context)?.let { phone.put("battery", it) }
         devices.put(phone)
 
@@ -62,16 +69,7 @@ object Describe {
             .put("model", Connections.tvModel(context) ?: JSONObject.NULL)
             .put("connected", Connections.tv.isConnected)
             .put("endpoint", Connections.tvEndpoint(context))
-            .put(
-                "actions",
-                actions(
-                    "adb", "batch", "wake",
-                    "cast:volume_set", "cast:volume_get", "cast:status",
-                    "cast:launch", "cast:load", "cast:media_status",
-                    "cast:play", "cast:pause", "cast:stop", "cast:seek",
-                    "cast:youtube"
-                )
-            )
+            .put("actions", actionDefs("tv"))
         devices.put(tv)
 
         // The paired ONVIF camera, listed only while paired.
@@ -87,17 +85,7 @@ object Describe {
                 .put("label", label ?: JSONObject.NULL)
                 .put("live", HlsLive.isRunning())
                 .put("motion_monitor", CameraEvents.isRunning())
-                .put(
-                    "actions",
-                    actions(
-                        "info", "profiles", "snapshot", "stream_url",
-                        "live_start", "live_url", "show_tv", "show_tv_stills",
-                        "stop_tv", "ptz_move", "ptz_stop", "presets",
-                        "goto_preset", "imaging_get", "imaging_set",
-                        "device_time", "device_reboot", "events_start",
-                        "events_stop", "events_status", "events_topics"
-                    )
-                )
+                .put("actions", actionDefs("camera"))
             devices.put(cam)
         }
 
@@ -112,7 +100,7 @@ object Describe {
             .put("events", events)
             .put(
                 "commands",
-                actions("adb", "batch", "cast", "camera", "wake", "discover", "describe", "panic")
+                actions("adb", "batch", "cast", "camera", "act", "ui", "wake", "discover", "describe", "panic")
             )
     }
 

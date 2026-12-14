@@ -288,6 +288,15 @@ object RelayClient {
             "cast" -> CastClient.execute(context, command)
             "camera" -> CameraClient.execute(context, command)
             "describe" -> Describe.build(context)
+            "act" -> {
+                val resp = Actions.execute(context, command)
+                val result = resp.optJSONObject("result")
+                if (result != null && result.has("stdout_b64")) {
+                    shrinkScreenshot(result)
+                }
+                resp
+            }
+            "ui" -> UiTree.command(context, command)
             "batch" -> {
                 val resp = BatchRunner.run(context, command)
                 // Oversized binary step results (screenshots) get the

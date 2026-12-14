@@ -49,10 +49,42 @@ its event and delivers it after unlock, with its original timestamp).
 `describe` exposes the event surface: pending-on-device count and the
 event type list.
 
+## Layer 3: typed actions and the UI surface — 1.23.0
+
+The raw shell stays as the escape hatch; above it, the bridge now exposes a
+typed action registry. `describe` (registry api 2) lists, per device, every
+action as an object: its name and its parameters (name, type, required,
+allowed values for enums). A new `act` command (POST /act locally, relay
+kind `act`) invokes one action with a body of the form
+`{"device": "tv", "action": "cast.volume_set", "params": {"level": 0.4}}`.
+The bridge validates the call against the registry before running anything:
+an unknown device, an unknown action, a missing required parameter or a
+wrongly typed one is refused with a structured error
+(`{"ok": false, "error": {"code": ..., "message": ..., "param": ...}}`,
+codes: unknown_device, unknown_action, missing_param, invalid_param,
+device_unavailable, not_found, ui_unavailable, exec_failed, internal).
+Successful calls answer `{"ok": true, "action": ..., "device": ...,
+"result": {...}}`. The first action set covers the input primitives of the
+Android devices (key, tap, swipe, text, launch, app_stop, screenshot) and
+wraps every existing Cast and camera action under `cast.*` and `camera.*`
+names, so the typed surface and the raw commands can never drift apart.
+The camera's `configure` action is deliberately not typed: pairing carries
+a password and stays a UI flow.
+
+The UI surface makes the hierarchy of the TV's or the phone's current
+screen readable: a `ui` command (POST /ui locally, relay kind `ui`) runs a
+UI hierarchy dump on the target device and answers either a compact nested
+tree (class, resource id, text, content description, bounds, center, and
+the interactive flags that are set) or, by default, a flat list of the
+actionable elements with their tap centers. The matching typed action
+`ui_tap` takes a text, description or id fragment and taps the center of
+the first matching element, so an agent can act on what it reads instead
+of guessing coordinates from a screenshot. Protected video surfaces still
+return no pixels, but their hierarchy is metadata and reads normally;
+apps that render without accessibility nodes answer ui_unavailable.
+
 ## Later layers (not yet scheduled)
 
-- Typed actions with schemas and structured errors over the raw shell, plus
-  the phone's UI hierarchy as a readable surface.
 - Senses: phone notifications, network and battery state as subscriptions.
 - A real data plane: file push and pull without shell tricks.
 - On-device scheduling and watchers ("at time T", "when X, do Y"), and a
