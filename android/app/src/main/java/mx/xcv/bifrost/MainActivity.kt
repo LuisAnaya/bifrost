@@ -3712,6 +3712,21 @@ class MainActivity : Activity() {
     ) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            // Glass: a translucent fill over a blurred backdrop
+            // (Luis, 2026-12-14); the blur is what keeps the text
+            // readable over whatever sits behind the tooltip.
+            background = GradientDrawable().apply {
+                setColor(
+                    Color.argb(
+                        215,
+                        Color.red(cardFill),
+                        Color.green(cardFill),
+                        Color.blue(cardFill)
+                    )
+                )
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), cardStroke)
+            }
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
         box.addView(TextView(this).apply {
@@ -3756,19 +3771,31 @@ class MainActivity : Activity() {
             body.text = sb
         }
         box.addView(body)
-        val popup = android.widget.PopupWindow(
-            box,
-            anchor.width.coerceAtLeast(dp(240)),
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            true
-        )
-        popup.elevation = dp(8).toFloat()
-        popup.setBackgroundDrawable(GradientDrawable().apply {
-            setColor(cardFill)
-            cornerRadius = dp(18).toFloat()
-            setStroke(dp(1), cardStroke)
-        })
-        popup.showAsDropDown(anchor, 0, dp(6))
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.setContentView(box)
+        dialog.setCanceledOnTouchOutside(true)
+        val win = dialog.window
+        if (win != null) {
+            win.setBackgroundDrawable(
+                android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+            )
+            val loc = IntArray(2)
+            anchor.getLocationOnScreen(loc)
+            val attrs = win.attributes
+            attrs.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            attrs.width = resources.displayMetrics.widthPixels - dp(48)
+            attrs.y = loc[1] + anchor.height + dp(6)
+            attrs.dimAmount = 0f
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                attrs.flags = attrs.flags or
+                    android.view.WindowManager.LayoutParams
+                        .FLAG_BLUR_BEHIND
+                attrs.blurBehindRadius = dp(40)
+            }
+            win.attributes = attrs
+        }
+        dialog.show()
     }
 
     // The log reads like a terminal (Luis, 2026-12-14): neutral
