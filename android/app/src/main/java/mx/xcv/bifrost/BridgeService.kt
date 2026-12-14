@@ -146,7 +146,22 @@ class BridgeService : Service() {
 
         fun isRunning(): Boolean = server?.isRunning == true
 
+        /**
+         * The durable server toggle: whether the user left the server
+         * on. An app update kills the process; BootReceiver reads
+         * this to restore the service afterwards (UX audit finding 8).
+         */
+        fun wasOn(context: Context): Boolean =
+            context.getSharedPreferences("bifrost_service", Context.MODE_PRIVATE)
+                .getBoolean("server_on", false)
+
+        private fun setWasOn(context: Context, on: Boolean) {
+            context.getSharedPreferences("bifrost_service", Context.MODE_PRIVATE)
+                .edit().putBoolean("server_on", on).apply()
+        }
+
         fun start(context: Context) {
+            setWasOn(context, true)
             context.startForegroundService(Intent(context, BridgeService::class.java))
         }
 
@@ -156,6 +171,7 @@ class BridgeService : Service() {
         }
 
         fun stop(context: Context) {
+            setWasOn(context, false)
             context.stopService(Intent(context, BridgeService::class.java))
         }
     }

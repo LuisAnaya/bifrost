@@ -131,6 +131,8 @@ class MainActivity : Activity() {
     private val REQ_RECORD_AUDIO = 4101
     private val REQ_NOTIFICATIONS = 4102
     private val REQ_BLE = 4103
+    private var blePermRetry: (() -> Unit)? = null
+    private var permSnapshot: Map<String, Boolean>? = null
 
     private val pages = mutableListOf<ScrollView>()
     private val navItems = mutableListOf<LinearLayout>()
@@ -241,8 +243,64 @@ class MainActivity : Activity() {
         log("Ready.")
     }
 
+    /** The permission states whose grant is worth confirming in
+     *  place when the user returns from a settings round trip (UX
+     *  audit finding 7). */
+    private fun permStates(): Map<String, Boolean> {
+        val listeners = android.provider.Settings.Secure.getString(
+            contentResolver, "enabled_notification_listeners"
+        ) ?: ""
+        return mapOf(
+            "Notification access" to listeners.contains(packageName),
+            "Overlay permission" to VoiceBubble.canDraw(this),
+            "Bluetooth permission" to BleClient.hasPermissions(this)
+        )
+    }
+
+    @Volatile private var probingLinks = false
+    private var lastProbeMs = 0L
+
+    /**
+     * Opening or returning to the app refreshes the phone and TV
+     * link states by itself (Luis, 2026-12-14): the status rows sat
+     * stale until their header was tapped, because nothing probed
+     * the links while the server was stopped. The ensure calls
+     * short-circuit when a link is already up; throttled so sheet
+     * and settings round trips do not hammer them.
+     */
+    private fun probeDeviceLinks() {
+        val now = System.currentTimeMillis()
+        if (probingLinks || now - lastProbeMs < 10_000) return
+        probingLinks = true
+        lastProbeMs = now
+        val manualPort = phoneManualPort
+        thread {
+            try {
+                if (manualPort != null) {
+                    Connections.connectPhone(this, manualPort)
+                } else {
+                    Connections.ensurePhone(this)
+                }
+                Connections.ensureTv(this)
+            } catch (e: Exception) {
+                // A failed probe leaves the last known state.
+            } finally {
+                probingLinks = false
+                runOnUiThread { refreshStatus() }
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        val statesNow = permStates()
+        val before = permSnapshot
+        if (before != null) {
+            for ((name, on) in statesNow) {
+                if (on && before[name] == false) log("$name on.")
+            }
+        }
+        permSnapshot = statesNow
         refreshPermissions()
         Updater.maybeNotify(this)
         if (pendingBubbleEnable) {
@@ -253,6 +311,7 @@ class MainActivity : Activity() {
             }
         }
         refreshStatus()
+        probeDeviceLinks()
         if (::agentHistoryBox.isInitialized && currentTab == 3) refreshAgent()
     }
 
@@ -440,7 +499,7 @@ class MainActivity : Activity() {
             icon = R.drawable.ic_nav_devices,
             dotView = phoneDot, name = "This phone", state = phoneState, detail = phoneDetail,
             editValue = phoneEditValue,
-            onTest = { testPhone() },
+            onHeaderTap = { testPhone() },
             onDisconnect = {
                 confirm("Disconnect phone?", "Drops the live ADB connection to this phone. The bridge server keeps running and can reconnect.", "Disconnect") {
                     thread {
@@ -463,7 +522,7 @@ class MainActivity : Activity() {
             icon = R.drawable.ic_tv,
             dotView = tvDot, name = "TV", state = tvState, detail = tvDetail,
             editValue = tvEditValue,
-            onTest = { testTv() },
+            onHeaderTap = { testTv() },
             onDisconnect = {
                 confirm("Disconnect TV?", "Drops the live ADB connection to the TV. The bridge server keeps running and can reconnect.", "Disconnect") {
                     thread {
@@ -540,8 +599,13 @@ class MainActivity : Activity() {
         cameraPaired.addView(cameraHeader)
         cameraPaired.addView(buttonRow(
             pillButton("Show on device", primary = true) {
-                showCameraTargetsSheet()
+                runCameraTarget(lastCameraTarget())
             },
+            pillButton("Other target") {
+                showCameraTargetsSheet()
+            }
+        ))
+        cameraPaired.addView(buttonRow(
             pillButton("Test") {
                 thread {
                     val result = CameraClient.execute(
@@ -571,12 +635,12 @@ class MainActivity : Activity() {
                         refreshStatus()
                     }
                 }
+            },
+            pillButton("Change camera") {
+                showCameraPairingSheet()
             }
         ))
         cameraPaired.addView(buttonRow(
-            pillButton("Change camera") {
-                showCameraPairingSheet()
-            },
             pillButton("Motion alerts") {
                 thread {
                     val action = if (CameraEvents.isRunning()) {
@@ -673,7 +737,12 @@ class MainActivity : Activity() {
             setPadding(dp(2), dp(6), 0, 0)
         }
         relayCard.addView(relayHint)
-        enableRelayButton = pillButton("Enable relay", primary = true) {
+        relayCard.addView(buttonRow(
+            pillButton("Set up relay", primary = true) {
+                showRelaySetupSheet()
+            }
+        ))
+        enableRelayButton = pillButton("Enable relay") {
             RelayClient.setEnabled(this@MainActivity, true)
             log("Relay enabled.")
             delayedRefresh()
@@ -749,6 +818,163 @@ class MainActivity : Activity() {
             refreshStatus()
         }
         keyCard.addView(buttonRow(saveKeyButton))
+    }
+
+
+    /**
+     * One-sheet relay setup (UX audit finding 4): address and
+     * encryption key go in together, saving validates and enables in
+     * a single action, and the bridge token (generated by this
+     * phone) sits one copy away for the agent. The Relay tab fields
+     * stay editable afterwards for individual changes.
+     */
+    private fun showRelaySetupSheet() {
+        lateinit var urlField: EditText
+        lateinit var keyField: EditText
+        lateinit var pasteField: EditText
+        lateinit var status: TextView
+        val dialog = bottomSheet("Set up the relay") { sheet ->
+            sheet.addView(TextView(this).apply {
+                text = "Everything the relay needs, in one place. " +
+                    "Saving checks the address, stores the key and " +
+                    "enables the relay in a single step."
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(6), 0, 0)
+            })
+            urlField = sheetField("Relay URL (https://...)")
+            urlField.setText(Connections.relayUrl(this@MainActivity))
+            sheet.addView(urlField)
+            keyField = sheetField(
+                "Encryption key (base64, blank = off)", password = true
+            )
+            keyField.setText(Connections.relayKey(this@MainActivity))
+            sheet.addView(keyField)
+            pasteField = sheetField(
+                "Or paste a configuration block (url=..., key=...)"
+            )
+            sheet.addView(pasteField)
+            sheet.addView(buttonRow(
+                pillButton("Fill from paste") {
+                    var filled = 0
+                    for (raw in pasteField.text.toString().lines()) {
+                        val line = raw.trim()
+                        val lower = line.lowercase()
+                        when {
+                            lower.startsWith("url=") ||
+                                lower.startsWith("relay=") -> {
+                                urlField.setText(
+                                    line.substringAfter('=').trim()
+                                )
+                                filled++
+                            }
+                            lower.startsWith("key=") ||
+                                lower.startsWith("e2e=") -> {
+                                keyField.setText(
+                                    line.substringAfter('=').trim()
+                                )
+                                filled++
+                            }
+                            line.startsWith("https://") -> {
+                                urlField.setText(line)
+                                filled++
+                            }
+                            line.length >= 40 &&
+                                line.all {
+                                    it.isLetterOrDigit() ||
+                                        it in "+/=_-"
+                                } -> {
+                                keyField.setText(line)
+                                filled++
+                            }
+                        }
+                    }
+                    status.text = if (filled > 0) {
+                        "Filled from the paste. Review, then save."
+                    } else {
+                        "Nothing recognizable in that paste."
+                    }
+                }
+            ))
+            sheet.addView(TextView(this).apply {
+                text = "Bridge token, generated by this phone. " +
+                    "Give it to your agent:"
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(12), 0, 0)
+            })
+            val tokenText = Connections.token(this@MainActivity)
+            sheet.addView(TextView(this).apply {
+                text = tokenText
+                textSize = 13f
+                typeface = Typeface.MONOSPACE
+                setTextColor(textPrimary)
+                setTextIsSelectable(true)
+                setPadding(0, dp(6), 0, 0)
+            })
+            sheet.addView(buttonRow(
+                pillButton("Copy token") {
+                    val cm = getSystemService(
+                        android.content.ClipboardManager::class.java
+                    )
+                    cm?.setPrimaryClip(
+                        android.content.ClipData.newPlainText(
+                            "bifrost token", tokenText
+                        )
+                    )
+                    status.text = "Token copied."
+                }
+            ))
+            status = TextView(this).apply {
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(10), 0, 0)
+            }
+            sheet.addView(status)
+            sheet.addView(buttonRow(
+                pillButton("Save and enable", primary = true) {
+                    val url = urlField.text.toString().trim()
+                    val uri = try {
+                        java.net.URI(url)
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (uri == null || uri.scheme != "https" ||
+                        uri.host.isNullOrBlank()
+                    ) {
+                        status.text =
+                            "The relay URL must be a full https address."
+                    } else {
+                        val key = keyField.text.toString().trim()
+                        val keyOk = key.isEmpty() || try {
+                            android.util.Base64.decode(
+                                key, android.util.Base64.DEFAULT
+                            ).size == 32
+                        } catch (e: Exception) {
+                            false
+                        }
+                        if (!keyOk) {
+                            status.text = "That key does not decode " +
+                                "to 32 bytes. Fix it or leave it blank."
+                        } else {
+                            RelayClient.setUrl(this@MainActivity, url)
+                            Connections.setRelayKey(
+                                this@MainActivity, key
+                            )
+                            RelayClient.setEnabled(
+                                this@MainActivity, true
+                            )
+                            relayUrlField.setText(url)
+                            relayKeyField.setText(key)
+                            log("Relay set up and enabled.")
+                            activeSheet?.dismiss()
+                            refreshStatus()
+                        }
+                    }
+                }
+            ))
+        }
+        activeSheet = dialog
     }
 
     private fun buildAgentPage(): ScrollView = page { root ->
@@ -1242,6 +1468,14 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_BLE) {
+            val retry = blePermRetry
+            blePermRetry = null
+            if (BleClient.hasPermissions(this)) {
+                retry?.invoke()
+            }
+            refreshPermissions()
+        }
         if (requestCode == REQ_RECORD_AUDIO && pendingTalk) {
             pendingTalk = false
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
@@ -2222,7 +2456,7 @@ class MainActivity : Activity() {
         state: TextView,
         detail: TextView,
         editValue: TextView,
-        onTest: () -> Unit,
+        onHeaderTap: () -> Unit,
         onDisconnect: () -> Unit,
         onEdit: () -> Unit,
         editLabel: String
@@ -2260,6 +2494,11 @@ class MainActivity : Activity() {
         texts.addView(nameRow)
         texts.addView(detail)
         header.addView(texts)
+        // No Test button (UX audit finding 5): the status dot already
+        // shows the passive truth, and tapping the header re-checks on
+        // demand.
+        header.isClickable = true
+        header.setOnClickListener { onHeaderTap() }
         block.addView(header)
         // The editable value is a tappable line of its own (pencil icon),
         // not a third button crowding the action row: the value is visible
@@ -2287,7 +2526,6 @@ class MainActivity : Activity() {
         })
         block.addView(editRow)
         block.addView(buttonRow(
-            pillButton("Test") { onTest() },
             pillButton("Disconnect") { onDisconnect() }
         ))
         return block
@@ -2349,9 +2587,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun sheetField(hint: String, number: Boolean = false): EditText = EditText(this).apply {
+    private fun sheetField(hint: String, number: Boolean = false, password: Boolean = false): EditText = EditText(this).apply {
         this.hint = hint
         if (number) inputType = InputType.TYPE_CLASS_NUMBER
+        if (password) {
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
         textSize = 14f
         setTextColor(textPrimary)
         setHintTextColor(textSecondary)
@@ -2737,7 +2979,7 @@ class MainActivity : Activity() {
             }
             resultsBox = box
             sheet.addView(box)
-            val btn = pillButton("Scan", primary = true) {
+            fun attemptScan() {
                 val manager = getSystemService(
                     BluetoothManager::class.java
                 )
@@ -2745,10 +2987,35 @@ class MainActivity : Activity() {
                 when {
                     adapter == null -> status.text =
                         "This phone has no Bluetooth adapter."
-                    !BleClient.hasPermissions(this@MainActivity) ->
-                        status.text = "Bluetooth permission is not " +
-                            "granted. Grant it under More, Permissions, " +
-                            "Bluetooth, then scan again."
+                    !BleClient.hasPermissions(this@MainActivity) -> {
+                        // Ask in place instead of routing the user to
+                        // the Permissions section (UX audit finding 3);
+                        // the result callback re-runs the scan.
+                        status.text =
+                            "Asking for the Bluetooth permission\u2026"
+                        blePermRetry = { attemptScan() }
+                        if (android.os.Build.VERSION.SDK_INT >= 31) {
+                            requestPermissions(
+                                arrayOf(
+                                    android.Manifest.permission
+                                        .BLUETOOTH_SCAN,
+                                    android.Manifest.permission
+                                        .BLUETOOTH_CONNECT
+                                ),
+                                REQ_BLE
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            requestPermissions(
+                                arrayOf(
+                                    android.Manifest.permission.BLUETOOTH,
+                                    android.Manifest.permission
+                                        .ACCESS_FINE_LOCATION
+                                ),
+                                REQ_BLE
+                            )
+                        }
+                    }
                     !adapter.isEnabled -> status.text =
                         "Bluetooth is off on this phone."
                     else -> {
@@ -2780,6 +3047,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
+            val btn = pillButton("Scan", primary = true) { attemptScan() }
             scanBtn = btn
             sheet.addView(buttonRow(btn))
         }
@@ -2921,73 +3189,76 @@ class MainActivity : Activity() {
         activeSheet = dialog
     }
 
+    /**
+     * Camera pairing (UX audit findings 1 and 2): discovery runs by
+     * itself when the sheet opens, and Save probes the camera before
+     * persisting anything, so a saved pairing is always a verified
+     * one and always carries the label the probe read. There is no
+     * separate Test step.
+     */
     private fun showCameraPairingSheet() {
-        var lastTestLabel: String? = null
         lateinit var addressField: EditText
         lateinit var passwordField: EditText
         lateinit var resultView: TextView
-        val dialog = bottomSheet("Pair a camera") { sheet ->
-            sheet.addView(TextView(this).apply {
-                text = "Scan the network for ONVIF cameras, or type the camera's address. The password is the camera's local-access password (the one its app asks for to enable ONVIF/NVR access); it is stored encrypted on this phone."
-                textSize = 13f
-                setTextColor(textSecondary)
-                setPadding(0, dp(6), 0, 0)
-            })
-            val resultsBox = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-            }
-            sheet.addView(buttonRow(
-                pillButton("Scan network") {
-                    resultView.text = "Scanning..."
-                    thread {
-                        val found = WsDiscovery.scan(this@MainActivity)
-                        runOnUiThread {
-                            resultsBox.removeAllViews()
-                            if (found.isEmpty()) {
-                                resultView.text =
-                                    "No ONVIF cameras answered. " +
-                                    "Type the address instead."
-                            } else if (found.size == 1) {
-                                addressField.setText(found[0].host)
-                                resultView.text =
-                                    "Found ${found[0].host}. " +
+        lateinit var resultsBox: LinearLayout
+        fun runDiscovery() {
+            resultView.text = "Scanning the network\u2026"
+            thread {
+                val found = WsDiscovery.scan(this@MainActivity)
+                runOnUiThread {
+                    resultsBox.removeAllViews()
+                    when {
+                        found.isEmpty() -> resultView.text =
+                            "No ONVIF cameras answered. " +
+                                "Type the address instead."
+                        found.size == 1 -> {
+                            addressField.setText(found[0].host)
+                            resultView.text =
+                                "Found ${found[0].host}. " +
                                     "Address filled in automatically."
-                            } else {
-                                resultView.text =
-                                    "Tap a found camera to use it:"
-                                for (item in found) {
-                                    resultsBox.addView(TextView(this@MainActivity).apply {
-                                        text = "• ${item.host}"
-                                        textSize = 15f
-                                        typeface = Typeface.MONOSPACE
-                                        setTextColor(accent)
-                                        setPadding(0, dp(12), 0, dp(12))
-                                        isClickable = true
-                                        setOnClickListener {
-                                            addressField.setText(item.host)
-                                            resultView.text =
-                                                "Address filled in: " +
-                                                item.host
-                                        }
-                                    })
-                                }
+                        }
+                        else -> {
+                            resultView.text = "Tap a found camera to use it:"
+                            for (item in found) {
+                                resultsBox.addView(TextView(
+                                    this@MainActivity
+                                ).apply {
+                                    text = "\u2022 ${item.host}"
+                                    textSize = 14f
+                                    setTextColor(textPrimary)
+                                    setPadding(0, dp(6), 0, dp(6))
+                                    isClickable = true
+                                    setOnClickListener {
+                                        addressField.setText(item.host)
+                                    }
+                                })
                             }
                         }
                     }
                 }
-            ))
+            }
+        }
+        val dialog = bottomSheet("Pair a camera") { sheet ->
+            sheet.addView(TextView(this).apply {
+                text = "The app scans the network for ONVIF cameras " +
+                    "automatically. The password is the camera's " +
+                    "local-access password (the one its app asks for " +
+                    "to enable ONVIF/NVR access); it is stored " +
+                    "encrypted on this phone. Saving tests the camera " +
+                    "first: nothing is stored unless it answers."
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(6), 0, 0)
+            })
+            resultsBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
             sheet.addView(resultsBox)
-            addressField = sheetField("Camera address (IP)").apply {
-                typeface = Typeface.MONOSPACE
-                Connections.cameraHost(this@MainActivity)?.let {
-                    setText(it)
-                }
-            }
+            addressField = sheetField("Camera address (e.g. 192.168.1.50)")
+            val savedHost = Connections.cameraHost(this@MainActivity)
+            if (savedHost.isNotBlank()) addressField.setText(savedHost)
             sheet.addView(addressField)
-            passwordField = sheetField("Camera password").apply {
-                inputType = android.text.InputType.TYPE_CLASS_TEXT or
-                    android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-            }
+            passwordField = sheetField("Local-access password", password = true)
             sheet.addView(passwordField)
             resultView = TextView(this).apply {
                 textSize = 13f
@@ -2996,72 +3267,147 @@ class MainActivity : Activity() {
             }
             sheet.addView(resultView)
             sheet.addView(buttonRow(
-                pillButton("Test") {
-                    val host = addressField.text.toString().trim()
-                    val password = passwordField.text.toString()
-                    resultView.text = "Testing..."
-                    thread {
-                        val result = CameraClient.testPairing(
-                            this@MainActivity, host, password
-                        )
-                        runOnUiThread {
-                            if (result.optBoolean("ok")) {
-                                lastTestLabel = listOfNotNull(
-                                    result.optString("manufacturer", "")
-                                        .ifBlank { null },
-                                    result.optString("model", "")
-                                        .ifBlank { null }
-                                ).joinToString(" ")
-                                resultView.text =
-                                    "Camera answered: $lastTestLabel. " +
-                                    "Save to pair it."
-                            } else {
-                                resultView.text = "Failed: " +
-                                    result.optString("error", "")
-                            }
-                        }
-                    }
-                },
+                pillButton("Scan again") { runDiscovery() },
                 pillButton("Save", primary = true) {
                     val host = addressField.text.toString().trim()
-                    val password = passwordField.text.toString()
+                    val typed = passwordField.text.toString()
                     if (host.isBlank()) {
                         resultView.text = "Type the camera's address first."
                     } else {
-                        Connections.setCameraHost(this@MainActivity, host)
-                        if (password.isNotEmpty()) {
-                            Connections.setCameraPassword(
-                                this@MainActivity, password
-                            )
+                        resultView.text = "Testing the camera\u2026"
+                        // A blank password field keeps the saved one,
+                        // so changing only the address stays possible.
+                        val effective = typed.ifEmpty {
+                            Connections.cameraPassword(this@MainActivity)
                         }
-                        val prefs = getSharedPreferences(
-                            "bifrost_camera", MODE_PRIVATE
-                        )
-                        val editor = prefs.edit()
-                        for (key in prefs.all.keys) {
-                            if (key.startsWith("svc_")) {
-                                editor.remove(key)
+                        thread {
+                            val result = CameraClient.testPairing(
+                                this@MainActivity, host, effective
+                            )
+                            runOnUiThread {
+                                if (result.optBoolean("ok")) {
+                                    val label = listOfNotNull(
+                                        result.optString("manufacturer", "")
+                                            .ifBlank { null },
+                                        result.optString("model", "")
+                                            .ifBlank { null }
+                                    ).joinToString(" ")
+                                    Connections.setCameraHost(
+                                        this@MainActivity, host
+                                    )
+                                    if (typed.isNotEmpty()) {
+                                        Connections.setCameraPassword(
+                                            this@MainActivity, typed
+                                        )
+                                    }
+                                    val prefs = getSharedPreferences(
+                                        "bifrost_camera", MODE_PRIVATE
+                                    )
+                                    val editor = prefs.edit()
+                                    for (key in prefs.all.keys) {
+                                        if (key.startsWith("svc_")) {
+                                            editor.remove(key)
+                                        }
+                                    }
+                                    if (label.isNotBlank()) {
+                                        editor.putString("label", label)
+                                    }
+                                    editor.apply()
+                                    EventOutbox.emit(
+                                        this@MainActivity, "camera.paired",
+                                        device = "camera",
+                                        data = org.json.JSONObject()
+                                            .put("host", host)
+                                            .put("label", label)
+                                    )
+                                    log("Camera paired: $host.")
+                                    activeSheet?.dismiss()
+                                    refreshStatus()
+                                } else {
+                                    resultView.text = "Failed: " +
+                                        result.optString("error", "") +
+                                        " Nothing was saved."
+                                }
                             }
                         }
-                        if (lastTestLabel != null) {
-                            editor.putString("label", lastTestLabel)
-                        }
-                        editor.apply()
-                        EventOutbox.emit(
-                            this@MainActivity, "camera.paired",
-                            device = "camera",
-                            data = org.json.JSONObject()
-                                .put("host", host)
-                                .put("label", lastTestLabel ?: "")
-                        )
-                        log("Camera paired: $host.")
-                        activeSheet?.dismiss()
-                        refreshStatus()
                     }
                 }
             ))
         }
         activeSheet = dialog
+        runDiscovery()
+    }
+
+    /** The camera target the user picked last (UX audit finding 6). */
+    private fun lastCameraTarget(): String =
+        getSharedPreferences("bifrost_camera", MODE_PRIVATE)
+            .getString("last_target", "tv") ?: "tv"
+
+    private fun runCameraTarget(target: String) {
+        getSharedPreferences("bifrost_camera", MODE_PRIVATE)
+            .edit().putString("last_target", target).apply()
+        when (target) {
+            "phone" -> startActivity(
+                android.content.Intent(
+                    this@MainActivity, CameraViewActivity::class.java
+                )
+            )
+            "pc" -> thread {
+                val live = CameraClient.execute(
+                    this@MainActivity,
+                    org.json.JSONObject().put("action", "live_start")
+                )
+                val rtsp = CameraClient.currentRtspUrl(this@MainActivity)
+                runOnUiThread {
+                    val pcDialog = bottomSheet("Watch on a PC") { pc ->
+                        pc.addView(TextView(this@MainActivity).apply {
+                            text = "On a computer on this network:"
+                            textSize = 13f
+                            setTextColor(textSecondary)
+                            setPadding(0, dp(6), 0, 0)
+                        })
+                        if (live.optBoolean("ok")) {
+                            pc.addView(TextView(this@MainActivity).apply {
+                                text = "Live (HLS): " +
+                                    live.optString("url", "")
+                                textSize = 13f
+                                typeface = Typeface.MONOSPACE
+                                setTextColor(textPrimary)
+                                setTextIsSelectable(true)
+                                setPadding(0, dp(8), 0, 0)
+                            })
+                        }
+                        if (rtsp != null) {
+                            pc.addView(TextView(this@MainActivity).apply {
+                                text = "Stream (RTSP, for VLC): $rtsp"
+                                textSize = 13f
+                                typeface = Typeface.MONOSPACE
+                                setTextColor(textPrimary)
+                                setTextIsSelectable(true)
+                                setPadding(0, dp(8), 0, 0)
+                            })
+                        }
+                    }
+                    activeSheet = pcDialog
+                }
+            }
+            else -> thread {
+                val result = CameraClient.execute(
+                    this@MainActivity,
+                    org.json.JSONObject().put("action", "show_tv")
+                )
+                runOnUiThread {
+                    log(
+                        if (result.optBoolean("ok")) {
+                            "Camera is live on the TV."
+                        } else {
+                            "Show on TV failed: " +
+                                result.optString("error", "")
+                        }
+                    )
+                }
+            }
+        }
     }
 
     private fun showCameraTargetsSheet() {
@@ -3071,78 +3417,21 @@ class MainActivity : Activity() {
                 "Live, on the paired TV"
             ) {
                 activeSheet?.dismiss()
-                thread {
-                    val result = CameraClient.execute(
-                        this@MainActivity,
-                        org.json.JSONObject().put("action", "show_tv")
-                    )
-                    runOnUiThread {
-                        log(
-                            if (result.optBoolean("ok")) {
-                                "Camera is live on the TV."
-                            } else {
-                                "Show on TV failed: " +
-                                    result.optString("error", "")
-                            }
-                        )
-                    }
-                }
+                runCameraTarget("tv")
             })
             sheet.addView(actionRow(
                 R.drawable.ic_nav_devices, "This phone",
                 "The in-app viewer"
             ) {
                 activeSheet?.dismiss()
-                startActivity(
-                    android.content.Intent(
-                        this@MainActivity, CameraViewActivity::class.java
-                    )
-                )
+                runCameraTarget("phone")
             })
             sheet.addView(actionRow(
                 R.drawable.ic_camera, "A PC",
                 "A stream address for this network"
             ) {
                 activeSheet?.dismiss()
-                thread {
-                    val live = CameraClient.execute(
-                        this@MainActivity,
-                        org.json.JSONObject().put("action", "live_start")
-                    )
-                    val rtsp = CameraClient.currentRtspUrl(this@MainActivity)
-                    runOnUiThread {
-                        val pcDialog = bottomSheet("Watch on a PC") { pc ->
-                            pc.addView(TextView(this@MainActivity).apply {
-                                text = "On a computer on this network:"
-                                textSize = 13f
-                                setTextColor(textSecondary)
-                                setPadding(0, dp(6), 0, 0)
-                            })
-                            if (live.optBoolean("ok")) {
-                                pc.addView(TextView(this@MainActivity).apply {
-                                    text = "Live (HLS): " +
-                                        live.optString("url", "")
-                                    textSize = 13f
-                                    typeface = Typeface.MONOSPACE
-                                    setTextColor(textPrimary)
-                                    setTextIsSelectable(true)
-                                    setPadding(0, dp(8), 0, 0)
-                                })
-                            }
-                            if (rtsp != null) {
-                                pc.addView(TextView(this@MainActivity).apply {
-                                    text = "Stream (RTSP, for VLC): $rtsp"
-                                    textSize = 13f
-                                    typeface = Typeface.MONOSPACE
-                                    setTextColor(textPrimary)
-                                    setTextIsSelectable(true)
-                                    setPadding(0, dp(8), 0, 0)
-                                })
-                            }
-                        }
-                        activeSheet = pcDialog
-                    }
-                }
+                runCameraTarget("pc")
             })
         }
         activeSheet = dialog

@@ -346,23 +346,41 @@ object Connections {
     @Volatile
     private var lastTvScanAt = 0L
 
-    @Synchronized
+    private val tvHealRunning =
+        java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * The direct connect stays under the monitor; the self-heal scan
+     * does NOT. With the TV off, the scan can run long (every probe
+     * times out instead of being refused), and holding the
+     * Connections monitor for its whole duration wedged every other
+     * connection path behind it, which froze the app (Luis,
+     * 2026-12-14). One heal at a time; concurrent callers skip it.
+     */
     fun ensureTv(context: Context): String? {
         val endpoint = tvEndpoint(context)
         if (tv.isConnected) return endpoint
         val parts = endpoint.split(":")
         if (parts.size != 2) return null
         val port = parts[1].toIntOrNull() ?: return null
-        val direct = try {
-            tv.connect(parts[0], port)
-        } catch (e: Exception) {
-            false
+        synchronized(this) {
+            if (tv.isConnected) return endpoint
+            val direct = try {
+                tv.connect(parts[0], port)
+            } catch (e: Exception) {
+                false
+            }
+            if (direct) {
+                learnTvModel(context)
+                return endpoint
+            }
         }
-        if (direct) {
-            learnTvModel(context)
-            return endpoint
+        if (!tvHealRunning.compareAndSet(false, true)) return null
+        try {
+            return healTvEndpoint(context, parts[0], port)
+        } finally {
+            tvHealRunning.set(false)
         }
-        return healTvEndpoint(context, parts[0], port)
     }
 
     /** Remember what the TV calls itself, for the heal identity check. */
@@ -433,13 +451,15 @@ object Connections {
         val near = java.util.Collections.synchronizedList(mutableListOf<Int>())
         val far = java.util.Collections.synchronizedList(mutableListOf<Int>())
         val pool = java.util.concurrent.Executors.newFixedThreadPool(96)
+        val startedAt = System.currentTimeMillis()
         try {
             val bands = listOf(
                 (37000..49000) to near,
                 (32768..36999) to far,
                 (49001..60999) to far
             )
-            for ((band, sink) in bands) {
+            for ((index, pair) in bands.withIndex()) {
+                val (band, sink) = pair
                 val jobs = band.filter { it != excludePort }.map { port ->
                     java.util.concurrent.Callable {
                         try {
@@ -453,7 +473,26 @@ object Connections {
                         null
                     }
                 }
-                pool.invokeAll(jobs)
+                // A live host refuses closed ports instantly and the
+                // sweep is seconds; a powered-off host lets every
+                // probe time out. Cap each band's wall clock, and if
+                // the near band burned its whole budget in silence,
+                // the host is off, not port-rotated: stop there
+                // instead of sweeping the far bands for minutes.
+                val budgetMs = if (index == 0) 12_000L else 6_000L
+                try {
+                    pool.invokeAll(
+                        jobs, budgetMs,
+                        java.util.concurrent.TimeUnit.MILLISECONDS
+                    )
+                } catch (e: Exception) {
+                    // return whatever was found
+                }
+                if (index == 0 && near.isEmpty() &&
+                    System.currentTimeMillis() - startedAt >= 10_000
+                ) {
+                    break
+                }
             }
         } catch (e: Exception) {
             // return whatever was found
