@@ -204,6 +204,10 @@ object Connections {
     fun tvEndpoint(context: Context): String =
         prefs(context).getString("tv_endpoint", DEFAULT_TV_ENDPOINT) ?: DEFAULT_TV_ENDPOINT
 
+    /** The TV model learned and verified during endpoint self-healing. */
+    fun tvModel(context: Context): String? =
+        prefs(context).getString("tv_model", null)
+
     fun setTvEndpoint(context: Context, endpoint: String) {
         prefs(context).edit().putString("tv_endpoint", endpoint).apply()
     }

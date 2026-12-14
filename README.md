@@ -62,6 +62,7 @@ comparison). The token is generated on first run and shown in the app
 | POST   | `/batch`   | `{steps: [...], stop_on_error, timeout, target}` → `{ok, results: [...], stopped_at, target_used}`; runs key repeats, shell commands, waits, wake and screenshots on the device in one call |
 | POST   | `/cast`    | `{action, ...}` → the TV receiver's own answer; Cast V2 to the paired TV's built-in receiver (fixed LAN destination, port 8009): `volume_get`, `status`, `volume_set` with `level` 0..1 read back from the receiver, `launch` with `app_id`, media transport of the running Cast session (`media_status`, `play`, `pause`, `stop`, `seek` with `position_s`, `load` with `content_id`), and `youtube` with `video_id` |
 | POST   | `/camera`  | `{action, ...}` → the camera's own answer; ONVIF to the one configured camera (set once with the `configure` action: LAN `host` and `password`, the password kept in Keystore-backed storage): `info`, `profiles`, `snapshot` (JPEG as `data_base64`; ONVIF snapshot first, RTSP frame grab as fallback), `stream_url`, `ptz_move` with `direction`, `ptz_stop`, `presets`, `goto_preset`, `show_tv` and `stop_tv` (frames from the RTSP stream shown on the TV's Cast receiver, refreshed every few seconds) |
+| POST   | `/describe`| The bridge's live registry: its own version and transports, plus one entry per managed device (host phone, paired Android device or TV, paired ONVIF camera) with connection state and the exact action names each command accepts. No secrets are included |
 | POST   | `/wake`    | Wakes the TV via its LAN endpoint and confirms it reports Awake |
 | POST   | `/discover`| Lists ADB mDNS services heard on the local network |
 | POST   | `/panic`   | Confirms, then the bridge destroys itself (see Security model) |
@@ -217,6 +218,9 @@ Every request carries the header: X-Bridge-Token: <BRIDGE_TOKEN>
                    through the MDX lounge flow; its errors name the
                    stage that failed (mdx, token, bind, queue).
 - POST /wake    -> body {} ; wakes the TV over the home LAN.
+- POST /describe -> body {} ; the bridge's live registry (version,
+                   transports, and one entry per managed device with its
+                   connection state and accepted action names; no secrets).
 - POST /panic   -> body {} ; DESTRUCTIVE emergency wipe of the bridge
                    (kills the relay, wipes the ADB identity, rotates the
                    token). Only on the user's explicit order.
@@ -228,6 +232,7 @@ Base URL: <RELAY_URL>   Headers: X-Relay-Token: <BRIDGE_TOKEN>
     {"kind":"adb","target":"TV","args":["shell","..."],"binary":false}
     {"kind":"batch","target":"TV","timeout_ms":120000,"steps":[...]}
     {"kind":"cast","action":"volume_set","level":0.65}
+    {"kind":"describe"}
     {"kind":"wake"}   {"kind":"ping"}   {"kind":"panic"}
   Returns {"id":"<command id>"}.
 - GET /api/command?id=<id> polls the result: {"status":"pending"} until it

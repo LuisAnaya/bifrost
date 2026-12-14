@@ -264,6 +264,7 @@ object RelayClient {
         return when (command.optString("kind")) {
             "cast" -> CastClient.execute(context, command)
             "camera" -> CameraClient.execute(context, command)
+            "describe" -> Describe.build(context)
             "batch" -> {
                 val resp = BatchRunner.run(context, command)
                 // Oversized binary step results (screenshots) get the
