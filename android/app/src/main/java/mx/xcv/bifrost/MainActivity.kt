@@ -603,12 +603,11 @@ class MainActivity : Activity() {
         // list's first entry, not a separate silent button. The
         // standalone Test is gone too: saving a pairing probes
         // first now, and the header state is the standing answer.
+        // Change camera is gone as well (Luis, 2026-12-14):
+        // replacing the camera goes through Pair a device.
         cameraPaired.addView(buttonRow(
             pillButton("Show on device", primary = true) {
                 showCameraTargetsSheet()
-            },
-            pillButton("Change camera") {
-                showCameraPairingSheet()
             }
         ))
         // Motion alerts as a toggle, not a button (Luis,
@@ -1792,6 +1791,11 @@ class MainActivity : Activity() {
         }
     }
 
+    private var showAllStables = false
+    private var lastStableBuild: Updater.Build? = null
+    private var lastStables: List<Updater.Build> = emptyList()
+    private var lastTests: List<Updater.Build> = emptyList()
+
     private fun fetchUpdates() {
         if (updatesBusy) return
         updatesBusy = true
@@ -1812,6 +1816,9 @@ class MainActivity : Activity() {
     ) {
         val body = updatesBody ?: return
         body.removeAllViews()
+        lastStableBuild = stable
+        lastStables = stables
+        lastTests = tests
         if (error != null) {
             updatesStatus?.text = "Could not check for updates."
             log("Update check failed: $error")
@@ -1825,10 +1832,10 @@ class MainActivity : Activity() {
             updatesStatus?.text = "${tests.size} test build(s) available"
             for (build in tests) body.addView(updateBuildRow(build))
         } else {
-            // Every stable release is listed (Luis, 2026-12-14), not
-            // just the newest: the card doubles as the version
-            // history. Older rows say plainly that Android refuses a
-            // downgrade install; the installed one is marked.
+            // Only the latest stable shows by default (Luis,
+            // 2026-12-14); a button expands the full history. Older
+            // rows say plainly that Android refuses a downgrade
+            // install; the installed one is marked.
             if (stable == null) {
                 updatesStatus?.text = "No stable release found."
                 return
@@ -1843,7 +1850,23 @@ class MainActivity : Activity() {
                     "You are on the latest stable " +
                         "(${Updater.installedVersionName(this)})."
             }
-            for (build in stables) body.addView(updateBuildRow(build))
+            val shown = if (showAllStables) stables else stables.take(1)
+            for (build in shown) body.addView(updateBuildRow(build))
+            if (stables.size > 1) {
+                val toggle = pillButton(
+                    if (showAllStables) {
+                        "Show only the latest"
+                    } else {
+                        "See all ${stables.size} stable releases"
+                    }
+                ) {
+                    showAllStables = !showAllStables
+                    renderUpdates(
+                        lastStableBuild, lastStables, lastTests, null
+                    )
+                }
+                body.addView(buttonRow(toggle))
+            }
         }
     }
 

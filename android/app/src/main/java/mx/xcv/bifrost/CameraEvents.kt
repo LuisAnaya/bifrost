@@ -17,11 +17,29 @@ import java.util.Locale
  * The subscription is renewed each cycle and unsubscribed on stop.
  * Everything runs over the same digest-authenticated SOAP channel
  * as CameraClient; no new dependency.
+ *
+ * The on/off state is the owner's intent and is persisted: the
+ * monitor restores itself when the bridge service starts, and a
+ * camera that faults every poll (firmware without pull-point
+ * support) never turns the intent off by itself; the loop retries
+ * with backoff and the status line says the camera is not
+ * delivering events.
  */
 object CameraEvents {
 
     private const val MAX_EVENTS = 20
-    private const val MAX_FAILURES = 8
+    private const val PREFS = "bifrost_camera"
+    private const val KEY_DESIRED = "motion_alerts_on"
+
+    /** The persisted intent: should the monitor be on? */
+    fun desiredOn(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DESIRED, false)
+
+    private fun setDesired(context: Context, on: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DESIRED, on).apply()
+    }
 
     @Volatile
     private var running = false
@@ -49,10 +67,11 @@ object CameraEvents {
     fun statusSummary(): String {
         if (!running) return "Motion alerts: off"
         val last = synchronized(events) { events.lastOrNull() }
-        return if (last != null) {
-            "Motion alerts: on · last " + last.optString("at")
-        } else {
-            "Motion alerts: on"
+        return when {
+            last != null -> "Motion alerts: on · last " + last.optString("at")
+            lastError != null ->
+                "Motion alerts: on · this camera is not delivering events"
+            else -> "Motion alerts: on"
         }
     }
 
@@ -63,6 +82,7 @@ object CameraEvents {
             return JSONObject().put("ok", false)
                 .put("error", "no camera configured")
         }
+        setDesired(context, true)
         running = true
         lastError = null
         val gen = ++generation
@@ -75,9 +95,17 @@ object CameraEvents {
     }
 
     fun stop(context: Context): JSONObject {
+        setDesired(context, false)
         running = false
         generation++
         return status()
+    }
+
+    /** Called when the bridge service starts: restore the intent. */
+    fun restoreIfDesired(context: Context) {
+        if (!desiredOn(context)) return
+        if (Connections.cameraHost(context).isNullOrBlank()) return
+        start(context)
     }
 
     // -- subscription loop ---------------------------------------------
@@ -107,17 +135,17 @@ object CameraEvents {
                 record(xml, context)
                 renew(context, sub)
                 failures = 0
+                lastError = null
             } catch (e: Exception) {
                 failures++
                 lastError = e.message ?: "event poll failed"
                 // A faulted pull usually means the subscription is
-                // gone (camera reboot, expiry): rebuild it next cycle.
+                // gone (camera reboot, expiry) or the firmware does
+                // not implement pull messages at all: rebuild next
+                // cycle and back off, but never give up on the
+                // owner's intent; only stop() ends the loop.
                 subscription = null
-                if (failures >= MAX_FAILURES) {
-                    running = false
-                    break
-                }
-                sleepQuiet(5_000)
+                sleepQuiet(minOf(5_000L * failures, 60_000L))
             }
         }
         val sub = subscription

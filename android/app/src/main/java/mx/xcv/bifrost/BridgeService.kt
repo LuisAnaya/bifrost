@@ -64,6 +64,11 @@ class BridgeService : Service() {
             // activity surfaces this through the server status.
         }
         RelayClient.start(applicationContext)
+        // The camera motion monitor restores itself from its
+        // persisted intent (Luis, 2026-12-14): updates and restarts
+        // must not silently turn it off. This is not a device link;
+        // the manual-connection rule for devices stands.
+        CameraEvents.restoreIfDesired(applicationContext)
         // Device links stay manual (Luis, 2026-12-14): nothing
         // reconnects on its own, not on start, not on resume. The
         // server restores itself; devices connect when asked.
