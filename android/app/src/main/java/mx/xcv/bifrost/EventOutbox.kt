@@ -11,10 +11,7 @@ import org.json.JSONObject
  * each event with the E2E key at send time. An event is never sent in
  * plaintext: with no key, or with the relay off or unreachable, events
  * stay queued (cap [MAX_QUEUE], oldest dropped) and leave with their
- * original timestamps once delivery works again. In Direct Boot
- * restricted mode nothing leaves the device; the queued service-started
- * event is delivered after unlock and tells the agent the bridge was
- * locked, and when.
+ * original timestamps once delivery works again.
  */
 object EventOutbox {
 

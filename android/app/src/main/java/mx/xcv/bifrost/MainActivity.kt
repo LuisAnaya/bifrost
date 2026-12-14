@@ -94,7 +94,6 @@ class MainActivity : Activity() {
     private var keyListener: android.text.method.KeyListener? = null
     private var keyEditBtn: ImageView? = null
     private var keyEyeBtn: ImageView? = null
-    private lateinit var directBootState: TextView
     private lateinit var agentState: TextView
     private lateinit var agentNote: TextView
     private lateinit var agentMasterSwitch: Switch
@@ -1938,39 +1937,6 @@ class MainActivity : Activity() {
             }
         ))
         security.addView(divider())
-        directBootState = TextView(this).apply {
-            textSize = 12f
-            setTextColor(textSecondary)
-        }
-        security.addView(actionRow(
-            icon = R.drawable.ic_power,
-            title = "Direct boot",
-            subtitleView = directBootState,
-            onClick = {
-                if (DirectBoot.isEnabled(this@MainActivity)) {
-                    confirm(
-                        "Turn Direct boot off?",
-                        "After a reboot, the bridge will stay down until the first unlock, as before. The bridge token moves back to credential-protected storage.",
-                        "Turn off"
-                    ) {
-                        Connections.setDirectBoot(this@MainActivity, false)
-                        log("Direct boot off.")
-                        refreshStatus()
-                    }
-                } else {
-                    confirm(
-                        "Turn Direct boot on?",
-                        "After a reboot, the relay heartbeat (ping and panic only) starts before the first unlock, so a lost phone can still check in and be killed remotely. No server, no device control until you unlock. The bridge token moves to device-protected storage, which is encrypted with a device key rather than your credentials.",
-                        "Turn on"
-                    ) {
-                        Connections.setDirectBoot(this@MainActivity, true)
-                        log("Direct boot on. Token migrated to device-protected storage.")
-                        refreshStatus()
-                    }
-                }
-            }
-        ))
-        security.addView(divider())
         security.addView(actionRow(
             icon = R.drawable.ic_shield,
             title = "Panic command",
@@ -3544,13 +3510,6 @@ class MainActivity : Activity() {
             } else {
                 relayAddress.text = url
                 relayAddress.setTextColor(textPrimary)
-            }
-        }
-        if (::directBootState.isInitialized) {
-            directBootState.text = if (DirectBoot.isEnabled(this)) {
-                "On: relay heartbeat (ping and panic) runs before the first unlock"
-            } else {
-                "Off: nothing runs after a reboot until the first unlock"
             }
         }
         refreshAgent()

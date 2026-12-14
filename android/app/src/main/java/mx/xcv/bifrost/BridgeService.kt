@@ -11,20 +11,12 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import kotlin.concurrent.thread
-import android.os.UserManager
-import org.json.JSONObject
 
 /**
  * Foreground service hosting the bridge HTTP server. Started from the
  * activity's toggle and at boot by BootReceiver. Holds a partial wake lock
  * while running (the Termux server needed termux-wake-lock for the same
  * reason: requests must be answerable while the phone idles).
- *
- * Direct Boot: when the option is enabled, BootReceiver starts this
- * service in restricted mode at LOCKED_BOOT_COMPLETED (before the first
- * unlock). Restricted mode runs only the relay client in ping/panic mode:
- * no HTTP server, no ADB identity, no device control. The first full
- * start after the user unlocks upgrades the running service in place.
  */
 class BridgeService : Service() {
 
@@ -43,23 +35,11 @@ class BridgeService : Service() {
         }
     }
 
-    @Volatile
-    private var restrictedMode = false
-
     override fun onBind(intent: Intent?): IBinder? = null
-
-    private fun isUnlocked(): Boolean =
-        getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
 
     override fun onCreate() {
         super.onCreate()
-        restrictedMode = startRestrictedRequested || (DirectBoot.isEnabled(this) && !isUnlocked())
-        startRestrictedRequested = false
-
-        startForeground(1, Notifier.statusNotification(this, restrictedMode))
-        if (restrictedMode) {
-            Notifier.security(this, "Locked mode active")
-        }
+        startForeground(1, Notifier.statusNotification(this))
 
         val pm = getSystemService(PowerManager::class.java)
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bifrost:server").apply {
@@ -67,19 +47,9 @@ class BridgeService : Service() {
             acquire()
         }
 
-        if (restrictedMode) {
-            RelayClient.restricted = true
-            RelayClient.start(applicationContext)
-        } else {
-            startFull()
-        }
-        // Layer 2: the agent learns the bridge started. In restricted
-        // mode this only queues on-device (no key access); it is
-        // delivered after unlock with its original timestamp.
-        EventOutbox.emit(
-            applicationContext, "bridge.service_started", "bridge",
-            JSONObject().put("restricted", restrictedMode)
-        )
+        startFull()
+        // Layer 2: the agent learns the bridge started.
+        EventOutbox.emit(applicationContext, "bridge.service_started", "bridge")
     }
 
     private fun startFull() {
@@ -93,7 +63,6 @@ class BridgeService : Service() {
             // Port busy (e.g. the old Termux server still running): the
             // activity surfaces this through the server status.
         }
-        RelayClient.restricted = false
         RelayClient.start(applicationContext)
         // Device links stay manual (Luis, 2026-12-14): nothing
         // reconnects on its own, not on start, not on resume. The
@@ -108,11 +77,6 @@ class BridgeService : Service() {
         if (intent?.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY
-        }
-        if (restrictedMode && isUnlocked()) {
-            // First start after the unlock: upgrade in place.
-            restrictedMode = false
-            startFull()
         }
         return START_STICKY
     }
@@ -145,9 +109,6 @@ class BridgeService : Service() {
         var server: BridgeServer? = null
             private set
 
-        @Volatile
-        private var startRestrictedRequested = false
-
         fun isRunning(): Boolean = server?.isRunning == true
 
         /**
@@ -166,11 +127,6 @@ class BridgeService : Service() {
 
         fun start(context: Context) {
             setWasOn(context, true)
-            context.startForegroundService(Intent(context, BridgeService::class.java))
-        }
-
-        fun startRestricted(context: Context) {
-            startRestrictedRequested = true
             context.startForegroundService(Intent(context, BridgeService::class.java))
         }
 

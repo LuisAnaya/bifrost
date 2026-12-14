@@ -355,14 +355,7 @@ can rotate after a reboot; /ping tells you what is actually connected.
   become useless without its key), the E2E key cleared, the token rotated
   and the service stopped. Panic is sent unencrypted by design: it carries
   no payload, a forged one can only cost availability, and it must work
-  in Direct Boot locked mode where the phone cannot decrypt.
-- **Direct Boot option (1.4.0, off by default):** when enabled, a
-  restricted mode starts after a reboot, before the first unlock: only
-  the relay client runs, accepting only ping and panic. No local server,
-  no ADB identity, no device control until the first unlock upgrades the
-  service in place. For that mode the bridge token lives in
-  device-protected storage (Keystore-encrypted there); the E2E key and
-  the ADB identity stay in credential-protected storage.
+  on a locked phone where the bridge cannot decrypt.
 - The residual risk is the standard one for wireless debugging: while it is
   enabled, any previously paired key can connect. The reference setup keeps
   the phone's wireless debugging on at home only.

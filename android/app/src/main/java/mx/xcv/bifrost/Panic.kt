@@ -46,7 +46,6 @@ object Panic {
             try {
                 Connections.setRelayKey(app, "")
                 Connections.regenerateToken(app)
-                Connections.setDirectBoot(app, false)
             } catch (e: Exception) {
                 // ignore: the service stop below still applies
             }

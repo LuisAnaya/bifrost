@@ -43,15 +43,6 @@ object RelayClient {
     fun healthy(): Boolean =
         running.get() && System.currentTimeMillis() - lastPollOkAt < 20_000L
 
-    /**
-     * Direct Boot restricted mode: while the device is locked after a
-     * reboot, only payload-free plaintext commands (ping, panic) run and
-     * results are posted unencrypted, because the E2E key lives in
-     * credential-protected storage. Set by BridgeService.
-     */
-    @Volatile
-    var restricted: Boolean = false
-
     fun isEnabled(context: Context): Boolean = Connections.relayEnabled(context)
 
     fun relayUrl(context: Context): String = Connections.relayUrl(context)
@@ -91,49 +82,22 @@ object RelayClient {
                     // picked up within one poll interval (~3 s) instead of
                     // ~15 s. The fetch is small; commands keep priority.
                     idleCycles++
-                    if (!restricted) {
-                        try {
-                            Inbox.sync(context)
-                        } catch (e: Exception) {
-                            // Inbox sync is best-effort; commands keep flowing.
-                        }
-                        try {
-                            EventOutbox.flush(context)
-                        } catch (e: Exception) {
-                            // Events are best-effort; commands keep flowing.
-                        }
+                    try {
+                        Inbox.sync(context)
+                    } catch (e: Exception) {
+                        // Inbox sync is best-effort; commands keep flowing.
+                    }
+                    try {
+                        EventOutbox.flush(context)
+                    } catch (e: Exception) {
+                        // Events are best-effort; commands keep flowing.
                     }
                     sleep(3000)
                     continue
                 }
                 val id = command.getString("id")
                 val enc = command.optJSONObject("enc")
-                if (restricted) {
-                    // Direct Boot restricted mode (pre-unlock): the E2E key
-                    // and ADB identity live in credential-protected storage
-                    // and are unavailable. Only payload-free plaintext
-                    // commands (ping, panic) are accepted; a forged one can
-                    // cost availability, never data or control.
-                    if (enc != null) {
-                        postResult(
-                            context, id,
-                            JSONObject().put("ok", false)
-                                .put("error", "device locked (direct boot): only plaintext ping/panic accepted")
-                        )
-                        status = "polling (locked)"
-                        continue
-                    }
-                    val kind = command.optString("kind")
-                    if (kind != "ping" && kind != "panic") {
-                        postResult(
-                            context, id,
-                            JSONObject().put("ok", false)
-                                .put("error", "device locked (direct boot): command refused")
-                        )
-                        status = "polling (locked)"
-                        continue
-                    }
-                } else if (enc == null && RelayCrypto.hasKey(context) &&
+                if (enc == null && RelayCrypto.hasKey(context) &&
                     command.optString("kind") != "panic"
                 ) {
                     // With an E2E key configured, plaintext relay commands
@@ -149,7 +113,7 @@ object RelayClient {
                     status = "polling"
                     continue
                 }
-                if (enc != null && !restricted) {
+                if (enc != null) {
                     val plain = RelayCrypto.decrypt(context, enc)
                     if (plain == null) {
                         postResult(
@@ -210,7 +174,7 @@ object RelayClient {
     }
 
     private fun postResult(context: Context, id: String, result: JSONObject) {
-        val envelope = if (restricted) null else RelayCrypto.encrypt(context, result.toString())
+        val envelope = RelayCrypto.encrypt(context, result.toString())
         val payload = if (envelope != null) {
             JSONObject().put("enc", envelope)
         } else {
@@ -335,19 +299,12 @@ object RelayClient {
                 if (ok) JSONObject().put("ok", true).put("woke_via", info)
                 else JSONObject().put("ok", false).put("error", info)
             }
-            "ping" -> if (restricted) {
-                JSONObject()
-                    .put("ok", true)
-                    .put("locked", true)
-                    .put("direct_boot", true)
-            } else {
-                JSONObject()
-                    .put("ok", true)
-                    .put("tv_connected", Connections.tv.isConnected)
-                    .put("tv_endpoint", Connections.tvEndpoint(context))
-                    .put("phone_connected", Connections.phone.isConnected)
-                    .put("phone_endpoint", Connections.phoneEndpoint ?: JSONObject.NULL)
-            }
+            "ping" -> JSONObject()
+                .put("ok", true)
+                .put("tv_connected", Connections.tv.isConnected)
+                .put("tv_endpoint", Connections.tvEndpoint(context))
+                .put("phone_connected", Connections.phone.isConnected)
+                .put("phone_endpoint", Connections.phoneEndpoint ?: JSONObject.NULL)
             else -> {
                 val argsJson = command.optJSONArray("args") ?: JSONArray()
                 val args = (0 until argsJson.length()).map { argsJson.optString(it) }
