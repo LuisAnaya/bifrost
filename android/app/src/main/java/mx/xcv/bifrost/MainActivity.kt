@@ -22,6 +22,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.text.InputType
 import android.text.SpannableString
+import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
@@ -485,7 +486,7 @@ class MainActivity : Activity() {
                     thread {
                         Connections.disconnectPhone(this@MainActivity)
                         phoneModel = null
-                        logOk("Phone disconnected.")
+                        logOk("Phone disconnected.", "phone")
                         runOnUiThread { refreshStatus() }
                     }
                 }
@@ -498,7 +499,17 @@ class MainActivity : Activity() {
             dotView = phoneDot, name = "This phone", detail = phoneDetail,
             editValue = phoneEditValue,
             powerView = phonePower,
-            onHeaderTap = { testPhone() },
+            onHeaderTap = { v ->
+                showDeviceLog(
+                    v, "This phone", "phone",
+                    linkStateLine(
+                        Connections.phone.isConnected,
+                        Connections.phoneHadError(),
+                        Connections.phoneEndpoint ?: "127.0.0.1 (auto)",
+                        phoneModel
+                    )
+                )
+            },
             onEdit = { showPhonePortDialog() },
             editLabel = "Connect port"
         ))
@@ -512,7 +523,7 @@ class MainActivity : Activity() {
                     thread {
                         Connections.disconnectTv(this@MainActivity)
                         tvModel = null
-                        logOk("TV disconnected.")
+                        logOk("TV disconnected.", "tv")
                         runOnUiThread { refreshStatus() }
                     }
                 }
@@ -525,7 +536,17 @@ class MainActivity : Activity() {
             dotView = tvDot, name = "TV", detail = tvDetail,
             editValue = tvEditValue,
             powerView = tvPower,
-            onHeaderTap = { testTv() },
+            onHeaderTap = { v ->
+                showDeviceLog(
+                    v, "TV", "tv",
+                    linkStateLine(
+                        Connections.tv.isConnected,
+                        Connections.tvHadError(),
+                        Connections.tvEndpoint(this@MainActivity),
+                        tvModel
+                    )
+                )
+            },
             onEdit = { showTvEndpointDialog() },
             editLabel = "Endpoint"
         ))
@@ -539,7 +560,7 @@ class MainActivity : Activity() {
                     thread {
                         Connections.forgetTv(this@MainActivity)
                         tvModel = null
-                        logOk("TV forgotten on the app side.")
+                        logOk("TV forgotten on the app side.", "tv")
                         runOnUiThread { refreshStatus() }
                     }
                 }
@@ -591,6 +612,22 @@ class MainActivity : Activity() {
         cameraDetail = deviceDetail()
         cameraTexts.addView(cameraDetail)
         cameraHeader.addView(cameraTexts)
+        cameraHeader.isClickable = true
+        cameraHeader.setOnClickListener { v ->
+            v.performHapticFeedback(
+                android.view.HapticFeedbackConstants.VIRTUAL_KEY
+            )
+            val label = getSharedPreferences(
+                "bifrost_camera", MODE_PRIVATE
+            ).getString("label", null)
+            val word = if (HlsLive.isRunning()) "Live now" else "Paired"
+            showDeviceLog(
+                v, "Camera", "camera",
+                listOfNotNull(
+                    word, Connections.cameraHost(this@MainActivity), label
+                ).joinToString(" \u00b7 ")
+            )
+        }
         cameraPaired.addView(cameraHeader)
         // One Show button, and it opens the target list, as
         // before (Luis, 2026-12-14): the remembered target is the
@@ -639,17 +676,19 @@ class MainActivity : Activity() {
                     )
                     runOnUiThread {
                         if (result.optBoolean("ok")) {
-                            log(
+                            logOk(
                                 if (on) {
                                     "Camera motion alerts on."
                                 } else {
                                     "Camera motion alerts off."
-                                }
+                                },
+                                "camera"
                             )
                         } else {
-                            log(
+                            logError(
                                 "Motion alerts failed: " +
-                                    result.optString("error", "")
+                                    result.optString("error", ""),
+                                "camera"
                             )
                         }
                         refreshStatus()
@@ -672,7 +711,7 @@ class MainActivity : Activity() {
                     Connections.setCameraPassword(this@MainActivity, "")
                     getSharedPreferences("bifrost_camera", MODE_PRIVATE)
                         .edit().clear().apply()
-                    logOk("Camera forgotten.")
+                    logOk("Camera forgotten.", "camera")
                     refreshStatus()
                 }
             }
@@ -2433,7 +2472,7 @@ class MainActivity : Activity() {
         detail: TextView,
         editValue: TextView,
         powerView: ImageView,
-        onHeaderTap: () -> Unit,
+        onHeaderTap: (View) -> Unit,
         onEdit: () -> Unit,
         editLabel: String
     ): LinearLayout {
@@ -2482,7 +2521,7 @@ class MainActivity : Activity() {
         header.isClickable = true
         header.setOnClickListener {
             it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-            onHeaderTap()
+            onHeaderTap(it)
         }
         header.addView(powerView)
         block.addView(header)
@@ -2841,12 +2880,25 @@ class MainActivity : Activity() {
             detailView.text = address
             texts.addView(detailView)
             header.addView(texts)
+            header.isClickable = true
+            header.setOnClickListener { v ->
+                v.performHapticFeedback(
+                    android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                )
+                val word = when {
+                    isConnected -> "Connected"
+                    BleClient.connectFailed(address) ->
+                        "Last attempt failed"
+                    else -> "Paired, not connected"
+                }
+                showDeviceLog(v, name, "ble:$address", "$word \u00b7 $address")
+            }
             val blePower = iconButton(
                 R.drawable.ic_power,
                 if (isConnected) "Disconnect this device" else "Connect this device"
             ) {
                 thread {
-                    BleClient.command(
+                    val r = BleClient.command(
                         this@MainActivity,
                         org.json.JSONObject()
                             .put(
@@ -2855,7 +2907,20 @@ class MainActivity : Activity() {
                             )
                             .put("address", address)
                     )
-                    runOnUiThread { refreshStatus() }
+                    runOnUiThread {
+                        if (isConnected) {
+                            logOk("Disconnected.", "ble:$address")
+                        } else if (r.optBoolean("ok")) {
+                            logOk("Connected.", "ble:$address")
+                        } else {
+                            logError(
+                                "Connect failed: " +
+                                    r.optString("error", ""),
+                                "ble:$address"
+                            )
+                        }
+                        refreshStatus()
+                    }
                 }
             }
             blePower.setColorFilter(if (isConnected) green else textSecondary)
@@ -2881,7 +2946,7 @@ class MainActivity : Activity() {
                                 this@MainActivity, address
                             )
                             runOnUiThread {
-                                logOk("Bluetooth device forgotten.")
+                                logOk("Bluetooth device forgotten.", "ble:$address")
                                 refreshStatus()
                             }
                         }
@@ -2941,7 +3006,7 @@ class MainActivity : Activity() {
                                     .put("address", addr)
                             )
                             activeSheet?.dismiss()
-                            logOk("Bluetooth device paired: ${pair.first}.")
+                            logOk("Bluetooth device paired: ${pair.first}.", "ble:$addr")
                             refreshStatus()
                         })
                     }
@@ -3147,7 +3212,7 @@ class MainActivity : Activity() {
             sheet.addView(field)
             val save = pillButton("Save", primary = true) {
                 phoneManualPort = field.text.toString().toIntOrNull()
-                logOk("Phone connect port set to ${phoneManualPort?.toString() ?: "auto"}.")
+                logOk("Phone connect port set to ${phoneManualPort?.toString() ?: "auto"}.", "phone")
                 activeSheet?.dismiss()
             }
             sheet.addView(buttonRow(save))
@@ -3171,7 +3236,7 @@ class MainActivity : Activity() {
             sheet.addView(field)
             val save = pillButton("Save endpoint", primary = true) {
                 Connections.setTvEndpoint(this@MainActivity, field.text.toString().trim())
-                logOk("TV endpoint saved.")
+                logOk("TV endpoint saved.", "tv")
                 activeSheet?.dismiss()
                 refreshStatus()
             }
@@ -3311,7 +3376,7 @@ class MainActivity : Activity() {
                                             .put("host", host)
                                             .put("label", label)
                                     )
-                                    logOk("Camera paired: $host.")
+                                    logOk("Camera paired: $host.", "camera")
                                     activeSheet?.dismiss()
                                     refreshStatus()
                                 } else {
@@ -3388,14 +3453,15 @@ class MainActivity : Activity() {
                     org.json.JSONObject().put("action", "show_tv")
                 )
                 runOnUiThread {
-                    log(
-                        if (result.optBoolean("ok")) {
-                            "Camera is live on the TV."
-                        } else {
+                    if (result.optBoolean("ok")) {
+                        logOk("Camera is live on the TV.", "camera")
+                    } else {
+                        logError(
                             "Show on TV failed: " +
-                                result.optString("error", "")
-                        }
-                    )
+                                result.optString("error", ""),
+                            "camera"
+                        )
+                    }
                 }
             }
         }
@@ -3556,18 +3622,18 @@ class MainActivity : Activity() {
     private fun pair(isPhone: Boolean, port: Int, code: String, onDone: (Boolean) -> Unit) {
         val host = if (isPhone) "127.0.0.1" else Connections.tvEndpoint(this).substringBefore(":")
         val conn = if (isPhone) Connections.phone else Connections.tv
-        log("Pairing ${if (isPhone) "phone" else "TV"} at $host:$port ...")
+        log("Pairing ${if (isPhone) "phone" else "TV"} at $host:$port ...", if (isPhone) "phone" else "tv")
         thread {
             try {
                 val ok = conn.pair(host, port, code)
-                if (ok) logOk("Pair result: $ok") else logError("Pair result: $ok")
+                if (ok) logOk("Pair result: $ok", if (isPhone) "phone" else "tv") else logError("Pair result: $ok", if (isPhone) "phone" else "tv")
                 runOnUiThread { onDone(ok) }
                 if (ok) {
                     Notifier.security(this, "Pairing completed")
                     if (isPhone) testPhone() else testTv()
                 }
             } catch (e: Exception) {
-                logError("Pair failed: ${e.javaClass.simpleName}: ${e.message}")
+                logError("Pair failed: ${e.javaClass.simpleName}: ${e.message}", if (isPhone) "phone" else "tv")
                 runOnUiThread { onDone(false) }
             }
         }
@@ -3575,17 +3641,17 @@ class MainActivity : Activity() {
 
     private fun testPhone() {
         val manualPort = phoneManualPort
-        log("Connecting to this phone ...")
+        log("Connecting to this phone ...", "phone")
         thread {
             try {
                 val endpoint: String?
                 if (manualPort != null) {
                     val ok = Connections.connectPhone(this, manualPort)
-                    if (ok) logOk("Manual connect result: $ok") else logError("Manual connect result: $ok")
+                    if (ok) logOk("Manual connect result: $ok", "phone") else logError("Manual connect result: $ok", "phone")
                     endpoint = if (ok) "127.0.0.1:$manualPort" else null
                 } else {
                     endpoint = Connections.ensurePhone(this)
-                    log("Auto connect endpoint: $endpoint")
+                    log("Auto connect endpoint: $endpoint", "phone")
                 }
                 if (endpoint != null) {
                     val r = Connections.exec(
@@ -3595,21 +3661,21 @@ class MainActivity : Activity() {
                     )
                     val lines = String(r.stdout, Charsets.UTF_8).trim().lines()
                     phoneModel = lines.getOrNull(1)?.let { "$it · Android ${lines.getOrNull(2) ?: ""}" }
-                    if (r.rc == 0) logOk("Phone shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}") else logError("Phone shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}")
+                    if (r.rc == 0) logOk("Phone shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}", "phone") else logError("Phone shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}", "phone")
                 }
                 runOnUiThread { refreshStatus() }
             } catch (e: Exception) {
-                logError("Phone test failed: ${e.javaClass.simpleName}: ${e.message}")
+                logError("Phone test failed: ${e.javaClass.simpleName}: ${e.message}", "phone")
             }
         }
     }
 
     private fun testTv() {
-        log("Connecting to TV ...")
+        log("Connecting to TV ...", "tv")
         thread {
             try {
                 val endpoint = Connections.ensureTv(this)
-                if (endpoint != null) logOk("TV endpoint: $endpoint") else logError("TV endpoint: $endpoint")
+                if (endpoint != null) logOk("TV endpoint: $endpoint", "tv") else logError("TV endpoint: $endpoint", "tv")
                 if (endpoint != null) {
                     val r = Connections.exec(
                         Connections.tv,
@@ -3618,24 +3684,113 @@ class MainActivity : Activity() {
                     )
                     val lines = String(r.stdout, Charsets.UTF_8).trim().lines()
                     tvModel = lines.getOrNull(1)?.let { "$it · Android ${lines.getOrNull(2) ?: ""}" }
-                    if (r.rc == 0) logOk("TV shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}") else logError("TV shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}")
+                    if (r.rc == 0) logOk("TV shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}", "tv") else logError("TV shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}", "tv")
                 }
                 runOnUiThread { refreshStatus() }
             } catch (e: Exception) {
-                logError("TV test failed: ${e.javaClass.simpleName}: ${e.message}")
+                logError("TV test failed: ${e.javaClass.simpleName}: ${e.message}", "tv")
             }
         }
+    }
+
+    private fun linkStateLine(
+        up: Boolean, error: Boolean, endpoint: String?, model: String?
+    ): String {
+        val word = when {
+            up -> "Connected"
+            error -> "Last attempt failed"
+            else -> "Paired, not connected"
+        }
+        return listOfNotNull(word, endpoint, model)
+            .joinToString(" \u00b7 ")
+    }
+
+    /** Tap a device header: a tooltip with that device's own recent
+     * log lines, in the same terminal tones (Luis, 2026-12-14). */
+    private fun showDeviceLog(
+        anchor: View, title: String, device: String, stateLine: String
+    ) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pillDrawable(cardFill, cardStroke)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        box.addView(TextView(this).apply {
+            text = title
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+        })
+        box.addView(TextView(this).apply {
+            text = stateLine
+            textSize = 12f
+            setTextColor(textSecondary)
+            setPadding(0, dp(2), 0, dp(8))
+        })
+        val body = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(textSecondary)
+        }
+        val lines = DeviceLog.lines(device).takeLast(10)
+        if (lines.isEmpty()) {
+            body.text = "No activity yet."
+        } else {
+            val sb = SpannableStringBuilder()
+            for ((msg, tone) in lines) {
+                val start = sb.length
+                sb.append(msg).append("\n")
+                val color = when (tone) {
+                    1 -> green
+                    2 -> red
+                    3 -> amber
+                    else -> null
+                }
+                if (color != null) {
+                    sb.setSpan(
+                        ForegroundColorSpan(color), start, sb.length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+            }
+            if (sb.isNotEmpty()) sb.delete(sb.length - 1, sb.length)
+            body.text = sb
+        }
+        box.addView(body)
+        val popup = android.widget.PopupWindow(
+            box,
+            anchor.width.coerceAtLeast(dp(240)),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            true
+        )
+        popup.elevation = dp(8).toFloat()
+        popup.setBackgroundDrawable(
+            android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+        )
+        popup.showAsDropDown(anchor, 0, dp(6))
     }
 
     // The log reads like a terminal (Luis, 2026-12-14): neutral
     // lines stay gray, successes land green, failures red, and
     // warnings amber. Callers pick the tone; the text is unchanged.
-    private fun log(message: String) = logTone(message, null)
-    private fun logOk(message: String) = logTone(message, green)
-    private fun logError(message: String) = logTone(message, red)
-    private fun logWarn(message: String) = logTone(message, amber)
+    private fun log(message: String, device: String? = null) =
+        logTone(message, null, device)
+    private fun logOk(message: String, device: String? = null) =
+        logTone(message, green, device)
+    private fun logError(message: String, device: String? = null) =
+        logTone(message, red, device)
+    private fun logWarn(message: String, device: String? = null) =
+        logTone(message, amber, device)
 
-    private fun logTone(message: String, color: Int?) {
+    private fun logTone(message: String, color: Int?, device: String?) {
+        if (device != null) {
+            DeviceLog.add(device, message, when (color) {
+                green -> 1
+                red -> 2
+                amber -> 3
+                else -> 0
+            })
+        }
         runOnUiThread {
             // Follow new lines only when the user is already at the
             // bottom; never yank the log away while they are reading
