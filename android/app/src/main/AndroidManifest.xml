@@ -25,7 +25,8 @@
     <application
         android:icon="@mipmap/ic_launcher"
         android:label="Bifröst"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".MainActivity"
@@ -35,6 +36,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".CameraViewActivity"
+            android:exported="false"
+            android:label="Camera"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
 
         <activity
             android:name=".ShareCastActivity"

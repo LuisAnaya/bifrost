@@ -127,6 +127,25 @@ object Connections {
     private fun secretGet(context: Context, name: String): String? =
         secretGet(prefs(context), KEYSTORE_ALIAS, name)
 
+    // --- camera settings --------------------------------------------------
+    //
+    // The paired ONVIF camera (CAMERA-SPEC.md): its host is a plain
+    // preference like the TV endpoint; its password rides the same
+    // Keystore-backed secret storage as the token.
+
+    fun cameraHost(context: Context): String =
+        prefs(context).getString("camera_host", "") ?: ""
+
+    fun setCameraHost(context: Context, host: String) {
+        prefs(context).edit().putString("camera_host", host).apply()
+    }
+
+    fun cameraPassword(context: Context): String =
+        secretGet(context, "camera_password") ?: ""
+
+    fun setCameraPassword(context: Context, password: String) =
+        secretPut(context, "camera_password", password)
+
     private fun deSecretPut(context: Context, name: String, value: String) =
         secretPut(DirectBoot.dePrefs(context), KEYSTORE_ALIAS_DE, name, value)
 

@@ -169,6 +169,7 @@ class BridgeServer(private val context: Context) {
             method == "POST" && path == "/adb" -> adb(body)
             method == "POST" && path == "/batch" -> BatchRunner.run(context, body)
             method == "POST" && path == "/cast" -> CastClient.execute(context, body)
+            method == "POST" && path == "/camera" -> CameraClient.execute(context, body)
             method == "POST" && path == "/panic" -> {
                 // Confirmation is returned first; Panic runs on its own
                 // thread and tears everything down.
