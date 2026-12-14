@@ -74,7 +74,7 @@ class MainActivity : Activity() {
     private lateinit var cameraState: TextView
     private lateinit var cameraDetail: TextView
     private lateinit var cameraMotionDetail: TextView
-    private lateinit var cameraUnpaired: LinearLayout
+    private lateinit var cameraDivider: View
     private lateinit var cameraPaired: LinearLayout
     private lateinit var relayState: TextView
     private lateinit var relayUrlField: EditText
@@ -483,61 +483,12 @@ class MainActivity : Activity() {
             }
         ))
 
-        devicesCard.addView(divider())
-        cameraUnpaired = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        val unpairedHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
-        }
-        unpairedHeader.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_camera)
-            setColorFilter(textSecondary)
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                marginEnd = dp(10)
-                topMargin = dp(1)
-            }
-        })
-        val unpairedDot = dot()
-        setDot(unpairedDot, textSecondary)
-        unpairedHeader.addView(unpairedDot)
-        val unpairedTexts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            )
-        }
-        val unpairedNameRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        unpairedNameRow.addView(TextView(this).apply {
-            text = "Camera"
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(textPrimary)
-        })
-        val unpairedState = deviceState()
-        unpairedState.text = "NOT PAIRED"
-        unpairedState.setTextColor(textSecondary)
-        unpairedState.setPadding(dp(8), dp(2), 0, 0)
-        unpairedNameRow.addView(unpairedState)
-        unpairedTexts.addView(unpairedNameRow)
-        unpairedTexts.addView(TextView(this).apply {
-            text = "Pair an ONVIF Wi-Fi camera on this network to control it, watch it live and show it on the TV, the phone or a PC."
-            textSize = 13f
-            setTextColor(textSecondary)
-        })
-        unpairedHeader.addView(unpairedTexts)
-        cameraUnpaired.addView(unpairedHeader)
-        cameraUnpaired.addView(buttonRow(
-            pillButton("Pair a camera", primary = true) {
-                showCameraPairingSheet()
-            }
-        ))
-        devicesCard.addView(cameraUnpaired)
+        cameraDivider = divider()
+        cameraDivider.visibility = View.GONE
+        devicesCard.addView(cameraDivider)
         cameraPaired = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
         }
         val cameraHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2865,8 +2816,10 @@ class MainActivity : Activity() {
         if (::cameraDot.isInitialized) {
             val camHost = Connections.cameraHost(this)
             val paired = !camHost.isNullOrBlank()
-            cameraUnpaired.visibility =
-                if (paired) View.GONE else View.VISIBLE
+            if (::cameraDivider.isInitialized) {
+                cameraDivider.visibility =
+                    if (paired) View.VISIBLE else View.GONE
+            }
             cameraPaired.visibility =
                 if (paired) View.VISIBLE else View.GONE
             if (paired) {
