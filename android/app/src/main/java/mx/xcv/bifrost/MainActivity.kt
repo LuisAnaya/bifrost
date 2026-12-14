@@ -574,6 +574,9 @@ class MainActivity : Activity() {
             }
         ))
         cameraPaired.addView(buttonRow(
+            pillButton("Change camera") {
+                showCameraPairingSheet()
+            },
             pillButton("Motion alerts") {
                 thread {
                     val action = if (CameraEvents.isRunning()) {
@@ -2553,7 +2556,6 @@ class MainActivity : Activity() {
             val resultsBox = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
             }
-            sheet.addView(resultsBox)
             sheet.addView(buttonRow(
                 pillButton("Scan network") {
                     resultView.text = "Scanning..."
@@ -2565,19 +2567,27 @@ class MainActivity : Activity() {
                                 resultView.text =
                                     "No ONVIF cameras answered. " +
                                     "Type the address instead."
+                            } else if (found.size == 1) {
+                                addressField.setText(found[0].host)
+                                resultView.text =
+                                    "Found ${found[0].host}. " +
+                                    "Address filled in automatically."
                             } else {
                                 resultView.text =
                                     "Tap a found camera to use it:"
                                 for (item in found) {
                                     resultsBox.addView(TextView(this@MainActivity).apply {
                                         text = "• ${item.host}"
-                                        textSize = 14f
+                                        textSize = 15f
                                         typeface = Typeface.MONOSPACE
                                         setTextColor(accent)
-                                        setPadding(0, dp(8), 0, dp(2))
+                                        setPadding(0, dp(12), 0, dp(12))
                                         isClickable = true
                                         setOnClickListener {
                                             addressField.setText(item.host)
+                                            resultView.text =
+                                                "Address filled in: " +
+                                                item.host
                                         }
                                     })
                                 }
@@ -2586,6 +2596,7 @@ class MainActivity : Activity() {
                     }
                 }
             ))
+            sheet.addView(resultsBox)
             addressField = sheetField("Camera address (IP)").apply {
                 typeface = Typeface.MONOSPACE
                 Connections.cameraHost(this@MainActivity)?.let {

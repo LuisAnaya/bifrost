@@ -997,7 +997,7 @@ object CameraClient {
     ): JSONObject {
         val direction = body.optString("direction", "")
         val speed = body.optDouble("speed", 0.5).coerceIn(0.1, 1.0)
-        val seconds = body.optInt("seconds", 2).coerceIn(1, 10)
+        val seconds = body.optDouble("seconds", 2.0).coerceIn(0.2, 10.0)
         var x = 0.0
         var y = 0.0
         var z = 0.0
@@ -1025,9 +1025,15 @@ object CameraClient {
                 "<tptz:Timeout>PT${seconds}S</tptz:Timeout>" +
                 "</tptz:ContinuousMove>"
         )
+        // Some firmware ignores the ContinuousMove timeout and runs to
+        // the mechanical end stop, so always send an explicit Stop
+        // after the requested duration.
+        Thread.sleep((seconds * 1000).toLong())
+        ptzStop(context, host)
         return JSONObject().put("ok", true)
             .put("direction", direction)
             .put("seconds", seconds)
+            .put("stopped", true)
     }
 
     private fun ptzStop(context: Context, host: String): JSONObject {
