@@ -125,10 +125,8 @@ object HlsLive {
             val parts = line.split(" ")
             if (parts.size < 2) return
             val path = parts[1].substringBefore('?')
-            logRequest(dir, "REQ $line")
             val out = socket.getOutputStream()
             fun respond(code: Int, type: String, body: ByteArray) {
-                logRequest(dir, "-> $code ${body.size}B for $path")
                 val head = "HTTP/1.1 $code\r\nContent-Type: $type\r\n" +
                     "Content-Length: ${body.size}\r\n" +
                     "Access-Control-Allow-Origin: *\r\n" +
@@ -164,19 +162,6 @@ object HlsLive {
                 return
             }
             respond(404, "text/plain", ByteArray(0))
-        }
-    }
-
-    private fun logRequest(dir: File, line: String) {
-        try {
-            // A sibling of the segment dir: start() wipes the
-            // dir itself, and the log must survive restarts.
-            val target = File(dir.parentFile, "hls-requests.log")
-            target.appendText(
-                "${System.currentTimeMillis()} $line\n"
-            )
-        } catch (e: Exception) {
-            // Logging must never break serving.
         }
     }
 
