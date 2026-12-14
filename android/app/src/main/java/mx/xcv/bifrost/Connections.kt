@@ -468,21 +468,36 @@ object Connections {
             setLinkOn(context, "tv", true)
             return endpoint
         }
-        if (!tvHealRunning.compareAndSet(false, true)) return null
-        try {
-            val healed = healTvEndpoint(context, parts[0], port)
-            if (healed != null) {
-                tvError = false
-                setTvUp(true)
-                setLinkOn(context, "tv", true)
-            } else {
-                tvError = true
-                setTvUp(false)
+        tvError = true
+        setTvUp(false)
+        kickTvHeal(context, parts[0], port)
+        return null
+    }
+
+    /**
+     * Background self-heal: after a failed direct connect, scan
+     * for the TV's rotated port off the caller's thread and off
+     * the UI's budget. On success the link is left open and the
+     * cached state flips up, so the next tap (or command) goes
+     * straight through. One heal at a time.
+     */
+    private fun kickTvHeal(context: Context, host: String, failedPort: Int) {
+        if (!tvHealRunning.compareAndSet(false, true)) return
+        val app = context.applicationContext
+        Thread {
+            try {
+                val healed = healTvEndpoint(app, host, failedPort)
+                if (healed != null) {
+                    tvError = false
+                    setTvUp(true)
+                    setLinkOn(app, "tv", true)
+                }
+            } catch (e: Exception) {
+                // Heal is best-effort; the next attempt retries.
+            } finally {
+                tvHealRunning.set(false)
             }
-            return healed
-        } finally {
-            tvHealRunning.set(false)
-        }
+        }.start()
     }
 
     /** Remember what the TV calls itself, for the heal identity check. */
@@ -548,7 +563,7 @@ object Connections {
     private fun scanOpenPorts(host: String, excludePort: Int): List<Int> {
         val near = java.util.Collections.synchronizedList(mutableListOf<Int>())
         val far = java.util.Collections.synchronizedList(mutableListOf<Int>())
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(96)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(32)
         val startedAt = System.currentTimeMillis()
         try {
             val bands = listOf(
