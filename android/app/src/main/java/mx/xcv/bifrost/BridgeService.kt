@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import kotlin.concurrent.thread
 import android.os.UserManager
 import org.json.JSONObject
 
@@ -94,6 +95,9 @@ class BridgeService : Service() {
         }
         RelayClient.restricted = false
         RelayClient.start(applicationContext)
+        // Device links stay manual (Luis, 2026-12-14): nothing
+        // reconnects on its own, not on start, not on resume. The
+        // server restores itself; devices connect when asked.
         VoiceBubble.hostReady(this)
         Notifier.batteryHealthCheck(applicationContext)
         watchdogHandler.removeCallbacks(watchdog)
@@ -146,7 +150,22 @@ class BridgeService : Service() {
 
         fun isRunning(): Boolean = server?.isRunning == true
 
+        /**
+         * The durable server toggle: whether the user left the server
+         * on. An app update kills the process; BootReceiver reads
+         * this to restore the service afterwards (UX audit finding 8).
+         */
+        fun wasOn(context: Context): Boolean =
+            context.getSharedPreferences("bifrost_service", Context.MODE_PRIVATE)
+                .getBoolean("server_on", false)
+
+        private fun setWasOn(context: Context, on: Boolean) {
+            context.getSharedPreferences("bifrost_service", Context.MODE_PRIVATE)
+                .edit().putBoolean("server_on", on).apply()
+        }
+
         fun start(context: Context) {
+            setWasOn(context, true)
             context.startForegroundService(Intent(context, BridgeService::class.java))
         }
 
@@ -156,6 +175,7 @@ class BridgeService : Service() {
         }
 
         fun stop(context: Context) {
+            setWasOn(context, false)
             context.stopService(Intent(context, BridgeService::class.java))
         }
     }

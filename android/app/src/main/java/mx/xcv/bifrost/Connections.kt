@@ -282,7 +282,83 @@ object Connections {
         prefs(context).edit().putString("tv_endpoint", endpoint).apply()
     }
 
+
+    // --- durable link state -------------------------------------------------
+    // Like the server toggle: whether each device link was left on.
+    // The service restores the links that were on when it starts
+    // (boot, update, manual start), so nothing needs a tap to come
+    // back (Luis, 2026-12-14).
+
+    fun linkOn(context: Context, which: String): Boolean =
+        context.getSharedPreferences("bifrost_links", Context.MODE_PRIVATE)
+            .getBoolean(which + "_on", false)
+
+    private fun setLinkOn(context: Context, which: String, on: Boolean) {
+        context.getSharedPreferences("bifrost_links", Context.MODE_PRIVATE)
+            .edit().putBoolean(which + "_on", on).apply()
+    }
+
+    /** Reconnect the links that were left on. Call from a worker. */
+    fun restoreLinks(context: Context) {
+        if (linkOn(context, "phone")) {
+            try {
+                ensurePhone(context)
+            } catch (e: Exception) {
+                // best effort; the next probe retries
+            }
+        }
+        if (linkOn(context, "tv")) {
+            try {
+                ensureTv(context)
+            } catch (e: Exception) {
+                // best effort; the next probe retries
+            }
+        }
+    }
+
     // --- connection management ----------------------------------------------
+
+    private val connectPool = java.util.concurrent.Executors
+        .newCachedThreadPool { r ->
+            Thread(r, "bifrost-connect").apply { isDaemon = true }
+        }
+
+    /**
+     * The library's connect can block for minutes on a powered-off
+     * host: nothing refuses the TCP attempt and the ADB handshake
+     * never answers. That, not the port scan, was the long pole in
+     * the TV-off freeze (Luis, 2026-12-14): the attempt ran under
+     * the Connections monitor and every other path queued behind
+     * it. So every connect runs on a worker with a hard deadline,
+     * and on timeout disconnect() force-closes the socket, which
+     * is what unblocks the stuck attempt.
+     */
+    private fun connectWithDeadline(
+        conn: DeviceConnection,
+        host: String,
+        port: Int,
+        seconds: Long = 6
+    ): Boolean {
+        val future = connectPool.submit(
+            java.util.concurrent.Callable {
+                try {
+                    conn.connect(host, port)
+                } catch (e: Exception) {
+                    false
+                }
+            }
+        )
+        return try {
+            future.get(seconds, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            try {
+                conn.disconnect()
+            } catch (e2: Exception) {
+                // already closed
+            }
+            false
+        }
+    }
 
     @Synchronized
     fun ensurePhone(context: Context): String? {
@@ -300,9 +376,10 @@ object Connections {
     fun connectPhone(context: Context, port: Int): Boolean {
         if (phone.isConnected && phoneEndpoint == "127.0.0.1:$port") return true
         return try {
-            if (phone.connect("127.0.0.1", port)) {
+            if (connectWithDeadline(phone, "127.0.0.1", port)) {
                 phoneEndpoint = "127.0.0.1:$port"
                 prefs(context).edit().putInt("phone_port", port).apply()
+                setLinkOn(context, "phone", true)
                 true
             } else false
         } catch (e: Exception) {
@@ -346,23 +423,43 @@ object Connections {
     @Volatile
     private var lastTvScanAt = 0L
 
-    @Synchronized
+    private val tvHealRunning =
+        java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * The direct connect stays under the monitor; the self-heal scan
+     * does NOT. With the TV off, the scan can run long (every probe
+     * times out instead of being refused), and holding the
+     * Connections monitor for its whole duration wedged every other
+     * connection path behind it, which froze the app (Luis,
+     * 2026-12-14). One heal at a time; concurrent callers skip it.
+     */
     fun ensureTv(context: Context): String? {
         val endpoint = tvEndpoint(context)
-        if (tv.isConnected) return endpoint
+        if (tv.isConnected) {
+            setLinkOn(context, "tv", true)
+            return endpoint
+        }
         val parts = endpoint.split(":")
         if (parts.size != 2) return null
         val port = parts[1].toIntOrNull() ?: return null
-        val direct = try {
-            tv.connect(parts[0], port)
-        } catch (e: Exception) {
-            false
-        }
-        if (direct) {
-            learnTvModel(context)
+        if (tv.isConnected) {
+            setLinkOn(context, "tv", true)
             return endpoint
         }
-        return healTvEndpoint(context, parts[0], port)
+        if (connectWithDeadline(tv, parts[0], port)) {
+            learnTvModel(context)
+            setLinkOn(context, "tv", true)
+            return endpoint
+        }
+        if (!tvHealRunning.compareAndSet(false, true)) return null
+        try {
+            val healed = healTvEndpoint(context, parts[0], port)
+            if (healed != null) setLinkOn(context, "tv", true)
+            return healed
+        } finally {
+            tvHealRunning.set(false)
+        }
     }
 
     /** Remember what the TV calls itself, for the heal identity check. */
@@ -394,11 +491,7 @@ object Connections {
         lastTvScanAt = now
         val expectedModel = prefs(context).getString("tv_model", null)
         for (candidate in scanOpenPorts(host, failedPort).take(6)) {
-            val connected = try {
-                tv.connect(host, candidate)
-            } catch (e: Exception) {
-                false
-            }
+            val connected = connectWithDeadline(tv, host, candidate)
             if (!connected) continue
             val model = try {
                 val r = exec(tv, listOf("shell", "getprop ro.product.model"), binary = false, timeoutSec = 10)
@@ -433,13 +526,15 @@ object Connections {
         val near = java.util.Collections.synchronizedList(mutableListOf<Int>())
         val far = java.util.Collections.synchronizedList(mutableListOf<Int>())
         val pool = java.util.concurrent.Executors.newFixedThreadPool(96)
+        val startedAt = System.currentTimeMillis()
         try {
             val bands = listOf(
                 (37000..49000) to near,
                 (32768..36999) to far,
                 (49001..60999) to far
             )
-            for ((band, sink) in bands) {
+            for ((index, pair) in bands.withIndex()) {
+                val (band, sink) = pair
                 val jobs = band.filter { it != excludePort }.map { port ->
                     java.util.concurrent.Callable {
                         try {
@@ -453,7 +548,26 @@ object Connections {
                         null
                     }
                 }
-                pool.invokeAll(jobs)
+                // A live host refuses closed ports instantly and the
+                // sweep is seconds; a powered-off host lets every
+                // probe time out. Cap each band's wall clock, and if
+                // the near band burned its whole budget in silence,
+                // the host is off, not port-rotated: stop there
+                // instead of sweeping the far bands for minutes.
+                val budgetMs = if (index == 0) 12_000L else 6_000L
+                try {
+                    pool.invokeAll(
+                        jobs, budgetMs,
+                        java.util.concurrent.TimeUnit.MILLISECONDS
+                    )
+                } catch (e: Exception) {
+                    // return whatever was found
+                }
+                if (index == 0 && near.isEmpty() &&
+                    System.currentTimeMillis() - startedAt >= 10_000
+                ) {
+                    break
+                }
             }
         } catch (e: Exception) {
             // return whatever was found
@@ -470,9 +584,9 @@ object Connections {
         val port = parts[1].toIntOrNull() ?: return null
         val conn = adhoc.getOrPut(endpoint) { DeviceConnection("bifrost") }
         if (conn.isConnected) return endpoint
-        return try {
-            if (conn.connect(parts[0], port)) endpoint else null
-        } catch (e: Exception) {
+        return if (connectWithDeadline(conn, parts[0], port)) {
+            endpoint
+        } else {
             null
         }
     }
@@ -523,7 +637,9 @@ object Connections {
         }
     }
 
-    fun disconnectPhone() {        try {
+    fun disconnectPhone(context: Context) {
+        setLinkOn(context, "phone", false)
+        try {
             phone.disconnect()
         } catch (e: Exception) {
             // already closed
@@ -531,7 +647,8 @@ object Connections {
         phoneEndpoint = null
     }
 
-    fun disconnectTv() {
+    fun disconnectTv(context: Context) {
+        setLinkOn(context, "tv", false)
         try {
             tv.disconnect()
         } catch (e: Exception) {
@@ -546,7 +663,7 @@ object Connections {
      * gives a controller no way to remove its own enrollment remotely.
      */
     fun forgetTv(context: Context) {
-        disconnectTv()
+        disconnectTv(context)
         prefs(context).edit().remove("tv_endpoint").remove("tv_model").apply()
     }
 

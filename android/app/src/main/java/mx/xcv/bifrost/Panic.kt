@@ -33,8 +33,8 @@ object Panic {
                 // best effort: continue with the wipe regardless
             }
             try {
-                Connections.disconnectPhone()
-                Connections.disconnectTv()
+                Connections.disconnectPhone(app)
+                Connections.disconnectTv(app)
             } catch (e: Exception) {
                 // connections may not be initialized pre-unlock; ignore
             }
