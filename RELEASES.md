@@ -3,7 +3,42 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.27.0 — 2026-12-14 (current)
+## 1.28.10 — 2026-12-14 (current)
+
+Second UX pass (PR #16), iterated live, plus the TV-off
+freeze fix. Devices: link state is carried by the status dot
+alone (green connected, amber paired, red when the last
+attempt failed, gray when there is no link), the log is
+colored like a terminal (successes green, failures red,
+warnings amber), and tapping a device header opens a glass
+tooltip with that device's own recent log lines and its
+state in words; the blur is drawn by the app and clipped to
+the card. Camera: the Change camera button is gone
+(replacing a camera goes through pairing), and motion
+alerts are a persisted intent that restores on service
+start and retries with backoff instead of giving up after
+repeated faults; the status line says when a camera is not
+delivering events. Updates: the Stable channel lists only
+the latest stable release, with a See all toggle.
+
+Stability: connecting to a powered-off TV could freeze the
+app into an ANR, because the ADB library guards
+isConnected() and connect() with the same internal monitor
+and every status poll queued behind an in-flight connect.
+Link state is now cached by the code paths that own the
+connections, no reader touches the library lock, a connect
+attempt fails fast (one direct attempt, ~6 s), and the
+rotated-port self-heal scan runs on its own background
+thread. Also fixed: a service crash when the bridge
+started before the first unlock, where the event queue
+read credential-encrypted storage; it now reads as empty
+while locked.
+
+**Download:** [bifrost-1.28.10.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.28.10/bifrost-1.28.10.apk) (GitHub Releases)
+**SHA-256:** `414df74a641e8a3ba34732735f1c8e6703cd615df35c2621afd1094a242e7d56`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.27.0 — 2026-12-14
 
 The Direct Boot feature (added in 1.4.0) is removed end to
 end (PR #15). Its live test failed: with the option enabled
