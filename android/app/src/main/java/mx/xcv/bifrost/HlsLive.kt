@@ -31,6 +31,7 @@ object HlsLive {
     private const val TS_PACKET = 188
 
     @Volatile private var running = false
+    @Volatile private var liveAnnounced = false
     @Volatile private var pump: Thread? = null
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var token: String = ""
@@ -46,7 +47,8 @@ object HlsLive {
     }
 
     fun start(
-        context: Context, rtspUrl: String, withAudio: Boolean = true
+        context: Context, rtspUrl: String, withAudio: Boolean = true,
+        origin: String? = null
     ): JSONObject {
         if (running) {
             return JSONObject().put("ok", true).put("already", true)
@@ -67,6 +69,7 @@ object HlsLive {
                 lastError = e.message
             } finally {
                 running = false
+                announceStopped(appContext)
             }
         }
         // Wait until three segments exist so the player has
@@ -84,10 +87,25 @@ object HlsLive {
                 .put("error", "the live stream did not start: " +
                     (lastError ?: "no LAN address"))
         }
+        liveAnnounced = true
+        EventOutbox.emit(
+            appContext, "camera.live_started", "camera",
+            JSONObject().put("target", origin ?: "unknown")
+        )
         return JSONObject().put("ok", true).put("url", url)
     }
 
+    /** Emit live_stopped exactly once per announced live session. */
+    private fun announceStopped(context: Context) {
+        synchronized(this) {
+            if (!liveAnnounced) return
+            liveAnnounced = false
+        }
+        EventOutbox.emit(context, "camera.live_stopped", "camera")
+    }
+
     fun stop(context: Context) {
+        announceStopped(context)
         running = false
         pump?.interrupt()
         pump = null

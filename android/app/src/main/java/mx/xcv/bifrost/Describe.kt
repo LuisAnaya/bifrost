@@ -101,10 +101,15 @@ object Describe {
             devices.put(cam)
         }
 
+        val events = JSONObject()
+            .put("pending_on_device", EventOutbox.pendingCount(context))
+            .put("types", actions(*EventOutbox.TYPES.toTypedArray()))
+
         return JSONObject()
             .put("ok", true)
             .put("bridge", bridge)
             .put("devices", devices)
+            .put("events", events)
             .put(
                 "commands",
                 actions("adb", "batch", "cast", "camera", "wake", "discover", "describe", "panic")

@@ -122,12 +122,12 @@ object Notifier {
     @Synchronized
     fun watch(context: Context) {
         check(context, tvLink, ID_TV, Connections.tv.isConnected,
-            "TV disconnected", "TV reconnected")
+            "TV disconnected", "TV reconnected", "tv")
         check(context, phoneLink, ID_PHONE, Connections.phone.isConnected,
-            "Phone connection lost", "Phone reconnected")
+            "Phone connection lost", "Phone reconnected", "phone")
         if (Connections.relayEnabled(context)) {
             check(context, relayLink, ID_RELAY, RelayClient.healthy(),
-                "Relay offline", "Relay back online")
+                "Relay offline", "Relay back online", "relay")
         } else {
             relayLink.downSince = 0L
             relayLink.notified = false
@@ -136,13 +136,16 @@ object Notifier {
 
     private fun check(
         context: Context, link: Link, id: Int, up: Boolean,
-        downText: String, upText: String
+        downText: String, upText: String, device: String
     ) {
         val now = System.currentTimeMillis()
         if (up) {
             if (link.notified) {
                 post(context, CH_CONNECTIONS, id, upText)
                 link.notified = false
+                // The agent hears the same story the owner does: the
+                // recovery is an event only if the loss was announced.
+                EventOutbox.emit(context, "device.connected", device)
             }
             link.downSince = 0L
         } else {
@@ -150,6 +153,7 @@ object Notifier {
             if (!link.notified && now - link.downSince >= DOWN_THRESHOLD_MS) {
                 post(context, CH_CONNECTIONS, id, downText)
                 link.notified = true
+                EventOutbox.emit(context, "device.disconnected", device)
             }
         }
     }

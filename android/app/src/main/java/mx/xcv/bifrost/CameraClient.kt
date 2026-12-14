@@ -87,7 +87,8 @@ object CameraClient {
                     }
                 }
                 "live_start" -> HlsLive.start(
-                    context, liveRtspUrl(context, host)
+                    context, liveRtspUrl(context, host),
+                    origin = body.optString("target", "").ifBlank { null }
                 )
                 "talk_test" -> talkTest(context, host, body)
                 "ptz_move" -> ptzMove(context, host, body)
@@ -449,7 +450,7 @@ object CameraClient {
     ): JSONObject {
         val started = HlsLive.start(
             context, liveRtspUrl(context, host),
-            withAudio = true
+            withAudio = true, origin = "tv"
         )
         if (!started.optBoolean("ok")) return started
         val url = started.optString("url", "")
