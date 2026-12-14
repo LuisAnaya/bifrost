@@ -85,7 +85,12 @@ object CameraClient {
                     }
                 }
                 "live_start" -> HlsLive.start(
-                    context, liveRtspUrl(context, host)
+                    context,
+                    if (body.optString("profile") == "main") {
+                        rtspUrl(context, host)
+                    } else {
+                        liveRtspUrl(context, host)
+                    }
                 )
                 "talk_test" -> talkTest(context, host, body)
                 "ptz_move" -> ptzMove(context, host, body)
