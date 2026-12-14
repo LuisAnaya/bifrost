@@ -45,7 +45,9 @@ object HlsLive {
         return "http://$ip:$port/$token/live.m3u8"
     }
 
-    fun start(context: Context, rtspUrl: String): JSONObject {
+    fun start(
+        context: Context, rtspUrl: String, withAudio: Boolean = true
+    ): JSONObject {
         if (running) {
             return JSONObject().put("ok", true).put("already", true)
                 .put("url", playlistUrl(context) ?: JSONObject.NULL)
@@ -60,7 +62,7 @@ object HlsLive {
         val appContext = context.applicationContext
         pump = thread(isDaemon = true, name = "bifrost-hls") {
             try {
-                pumpStream(rtspUrl, dir)
+                pumpStream(rtspUrl, dir, withAudio)
             } catch (e: Exception) {
                 lastError = e.message
             } finally {
@@ -231,7 +233,9 @@ object HlsLive {
 
     // --- RTSP pump ------------------------------------------------------
 
-    private fun pumpStream(rtspUrl: String, dir: File) {
+    private fun pumpStream(
+        rtspUrl: String, dir: File, withAudio: Boolean
+    ) {
         val uri = URI(rtspUrl)
         val host = uri.host ?: throw IllegalStateException("bad RTSP address")
         val port = if (uri.port > 0) uri.port else 554
@@ -274,9 +278,11 @@ object HlsLive {
             }
             // The microphone track joins the same session when the
             // stream offers one; its absence is not fatal.
-            val audioControl = parseAudioTrack(
-                sdpBytes.toString(Charsets.UTF_8)
-            )
+            val audioControl = if (withAudio) {
+                parseAudioTrack(sdpBytes.toString(Charsets.UTF_8))
+            } else {
+                null
+            }
             var audioOk = false
             if (audioControl != null) {
                 val audioUrl = resolveControl(rtspUrl, path, audioControl)

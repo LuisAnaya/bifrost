@@ -70,6 +70,7 @@ object CameraClient {
                 "snapshot" -> snapshot(context, host)
                 "stream_url" -> streamUrl(context, host)
                 "show_tv" -> showTv(context, host)
+                "show_tv_video" -> showTv(context, host, videoOnly = true)
                 "show_tv_stills" -> CameraViewer.start(
                     context, rtspUrl(context, host)
                 )
@@ -208,8 +209,12 @@ object CameraClient {
      * on the TV's Cast receiver. The same URL serves the phone
      * and PC targets (live_url).
      */
-    private fun showTv(context: Context, host: String): JSONObject {
-        val started = HlsLive.start(context, rtspUrl(context, host))
+    private fun showTv(
+        context: Context, host: String, videoOnly: Boolean = false
+    ): JSONObject {
+        val started = HlsLive.start(
+            context, rtspUrl(context, host), withAudio = !videoOnly
+        )
         if (!started.optBoolean("ok")) return started
         val url = started.optString("url", "")
         val loaded = CastClient.execute(
