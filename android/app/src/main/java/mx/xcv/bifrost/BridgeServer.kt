@@ -156,9 +156,9 @@ class BridgeServer(private val context: Context) {
         val resp = when {
             method == "GET" && path == "/ping" -> JSONObject()
                 .put("ok", true)
-                .put("tv_connected", Connections.tv.isConnected)
+                .put("tv_connected", Connections.tvIsUp())
                 .put("tv_endpoint", Connections.tvEndpoint(context))
-                .put("phone_connected", Connections.phone.isConnected)
+                .put("phone_connected", Connections.phoneIsUp())
                 .put("phone_endpoint", Connections.phoneEndpoint ?: JSONObject.NULL)
             method == "POST" && path == "/wake" -> {
                 val (ok, info) = Connections.wakeTv(context)
@@ -216,7 +216,7 @@ class BridgeServer(private val context: Context) {
         var resolved = Connections.resolve(context, target)
             ?: return JSONObject().put("ok", false).put("error", notFoundMessage(target))
         var result = Connections.exec(resolved.first, args, binary, timeout)
-        if (result.rc == -1 && !resolved.first.isConnected) {
+        if (result.rc == -1 && !Connections.isUp(resolved.first)) {
             // Stale connection: re-resolve once and retry, like the old server
             // re-ran adb connect on every request.
             resolved = Connections.resolve(context, target)

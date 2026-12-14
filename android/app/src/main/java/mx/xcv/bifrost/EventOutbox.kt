@@ -93,9 +93,17 @@ object EventOutbox {
     }
 
     private fun readQueue(context: Context): JSONArray {
-        val raw = context
-            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_QUEUE, null)
+        // Before the first unlock, credential-encrypted storage
+        // throws IllegalStateException; the service-create crash
+        // loop of 2026-12-14 came from exactly this call. Events
+        // are best-effort: while locked, the queue reads empty.
+        val raw = try {
+            context
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_QUEUE, null)
+        } catch (e: IllegalStateException) {
+            return JSONArray()
+        }
         return try {
             if (raw == null) JSONArray() else JSONArray(raw)
         } catch (e: Exception) {
@@ -104,7 +112,11 @@ object EventOutbox {
     }
 
     private fun writeQueue(context: Context, queue: JSONArray) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_QUEUE, queue.toString()).apply()
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_QUEUE, queue.toString()).apply()
+        } catch (e: IllegalStateException) {
+            // Locked: drop the write rather than crash the caller.
+        }
     }
 }
