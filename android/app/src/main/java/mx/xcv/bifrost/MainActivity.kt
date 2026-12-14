@@ -3712,7 +3712,6 @@ class MainActivity : Activity() {
     ) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = pillDrawable(cardFill, cardStroke)
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
         box.addView(TextView(this).apply {
@@ -3764,9 +3763,11 @@ class MainActivity : Activity() {
             true
         )
         popup.elevation = dp(8).toFloat()
-        popup.setBackgroundDrawable(
-            android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
-        )
+        popup.setBackgroundDrawable(GradientDrawable().apply {
+            setColor(cardFill)
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), cardStroke)
+        })
         popup.showAsDropDown(anchor, 0, dp(6))
     }
 
