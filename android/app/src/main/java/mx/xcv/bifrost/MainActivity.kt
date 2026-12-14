@@ -483,21 +483,59 @@ class MainActivity : Activity() {
             }
         ))
 
-        val cameraCard = card(root, "CAMERA")
+        devicesCard.addView(divider())
         cameraUnpaired = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        cameraUnpaired.addView(TextView(this).apply {
+        val unpairedHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        unpairedHeader.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_camera)
+            setColorFilter(textSecondary)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                marginEnd = dp(10)
+                topMargin = dp(1)
+            }
+        })
+        val unpairedDot = dot()
+        setDot(unpairedDot, textSecondary)
+        unpairedHeader.addView(unpairedDot)
+        val unpairedTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        val unpairedNameRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        unpairedNameRow.addView(TextView(this).apply {
+            text = "Camera"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+        })
+        val unpairedState = deviceState()
+        unpairedState.text = "NOT PAIRED"
+        unpairedState.setTextColor(textSecondary)
+        unpairedState.setPadding(dp(8), dp(2), 0, 0)
+        unpairedNameRow.addView(unpairedState)
+        unpairedTexts.addView(unpairedNameRow)
+        unpairedTexts.addView(TextView(this).apply {
             text = "Pair an ONVIF Wi-Fi camera on this network to control it, watch it live and show it on the TV, the phone or a PC."
             textSize = 13f
             setTextColor(textSecondary)
         })
+        unpairedHeader.addView(unpairedTexts)
+        cameraUnpaired.addView(unpairedHeader)
         cameraUnpaired.addView(buttonRow(
             pillButton("Pair a camera", primary = true) {
                 showCameraPairingSheet()
             }
         ))
-        cameraCard.addView(cameraUnpaired)
+        devicesCard.addView(cameraUnpaired)
         cameraPaired = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -628,16 +666,16 @@ class MainActivity : Activity() {
                 }
             }
         ))
-        cameraCard.addView(cameraPaired)
+        devicesCard.addView(cameraPaired)
 
         val pairCard = card(root, "PAIRING")
         pairCard.addView(TextView(this).apply {
-            text = "Pairing is the one step that needs a human: the six-digit code exists only on the target's Wireless debugging screen."
+            text = "Pairing is the one step that needs a human. An Android device or TV pairs with the six-digit code from its Wireless debugging screen; a camera pairs with its address and its local-access password."
             textSize = 13f
             setTextColor(textSecondary)
         })
         pairCard.addView(buttonRow(
-            pillButton("Pair a device", primary = true) { showPairSheet() }
+            pillButton("Pair a device", primary = true) { showPairTypeSheet() }
         ))
     }
 
@@ -2410,6 +2448,26 @@ class MainActivity : Activity() {
     private fun dismissSheetOf(view: View) {
         activeSheet?.dismiss()
         activeSheet = null
+    }
+
+    /** Pairing entry point: pick the kind of device, then its form. */
+    private fun showPairTypeSheet() {
+        bottomSheet("Pair a device") { sheet ->
+            sheet.addView(actionRow(
+                R.drawable.ic_tv, "Android device or TV",
+                "Wireless debugging pairing code"
+            ) {
+                activeSheet?.dismiss()
+                showPairSheet()
+            })
+            sheet.addView(actionRow(
+                R.drawable.ic_camera, "Camera",
+                "ONVIF camera: scan, address and password"
+            ) {
+                activeSheet?.dismiss()
+                showCameraPairingSheet()
+            })
+        }
     }
 
     private fun showPairSheet() {
