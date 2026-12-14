@@ -318,6 +318,48 @@ object Connections {
 
     // --- connection management ----------------------------------------------
 
+    private val connectPool = java.util.concurrent.Executors
+        .newCachedThreadPool { r ->
+            Thread(r, "bifrost-connect").apply { isDaemon = true }
+        }
+
+    /**
+     * The library's connect can block for minutes on a powered-off
+     * host: nothing refuses the TCP attempt and the ADB handshake
+     * never answers. That, not the port scan, was the long pole in
+     * the TV-off freeze (Luis, 2026-12-14): the attempt ran under
+     * the Connections monitor and every other path queued behind
+     * it. So every connect runs on a worker with a hard deadline,
+     * and on timeout disconnect() force-closes the socket, which
+     * is what unblocks the stuck attempt.
+     */
+    private fun connectWithDeadline(
+        conn: DeviceConnection,
+        host: String,
+        port: Int,
+        seconds: Long = 6
+    ): Boolean {
+        val future = connectPool.submit(
+            java.util.concurrent.Callable {
+                try {
+                    conn.connect(host, port)
+                } catch (e: Exception) {
+                    false
+                }
+            }
+        )
+        return try {
+            future.get(seconds, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            try {
+                conn.disconnect()
+            } catch (e2: Exception) {
+                // already closed
+            }
+            false
+        }
+    }
+
     @Synchronized
     fun ensurePhone(context: Context): String? {
         if (phone.isConnected) return phoneEndpoint ?: "127.0.0.1"
@@ -334,7 +376,7 @@ object Connections {
     fun connectPhone(context: Context, port: Int): Boolean {
         if (phone.isConnected && phoneEndpoint == "127.0.0.1:$port") return true
         return try {
-            if (phone.connect("127.0.0.1", port)) {
+            if (connectWithDeadline(phone, "127.0.0.1", port)) {
                 phoneEndpoint = "127.0.0.1:$port"
                 prefs(context).edit().putInt("phone_port", port).apply()
                 setLinkOn(context, "phone", true)
@@ -401,18 +443,14 @@ object Connections {
         val parts = endpoint.split(":")
         if (parts.size != 2) return null
         val port = parts[1].toIntOrNull() ?: return null
-        synchronized(this) {
-            if (tv.isConnected) return endpoint
-            val direct = try {
-                tv.connect(parts[0], port)
-            } catch (e: Exception) {
-                false
-            }
-            if (direct) {
-                learnTvModel(context)
-                setLinkOn(context, "tv", true)
-                return endpoint
-            }
+        if (tv.isConnected) {
+            setLinkOn(context, "tv", true)
+            return endpoint
+        }
+        if (connectWithDeadline(tv, parts[0], port)) {
+            learnTvModel(context)
+            setLinkOn(context, "tv", true)
+            return endpoint
         }
         if (!tvHealRunning.compareAndSet(false, true)) return null
         try {
@@ -453,11 +491,7 @@ object Connections {
         lastTvScanAt = now
         val expectedModel = prefs(context).getString("tv_model", null)
         for (candidate in scanOpenPorts(host, failedPort).take(6)) {
-            val connected = try {
-                tv.connect(host, candidate)
-            } catch (e: Exception) {
-                false
-            }
+            val connected = connectWithDeadline(tv, host, candidate)
             if (!connected) continue
             val model = try {
                 val r = exec(tv, listOf("shell", "getprop ro.product.model"), binary = false, timeoutSec = 10)
@@ -550,9 +584,9 @@ object Connections {
         val port = parts[1].toIntOrNull() ?: return null
         val conn = adhoc.getOrPut(endpoint) { DeviceConnection("bifrost") }
         if (conn.isConnected) return endpoint
-        return try {
-            if (conn.connect(parts[0], port)) endpoint else null
-        } catch (e: Exception) {
+        return if (connectWithDeadline(conn, parts[0], port)) {
+            endpoint
+        } else {
             null
         }
     }
