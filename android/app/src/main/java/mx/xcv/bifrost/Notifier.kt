@@ -171,9 +171,9 @@ object Notifier {
 
     @Synchronized
     fun watch(context: Context) {
-        check(context, tvLink, ID_TV, Connections.tv.isConnected,
+        check(context, tvLink, ID_TV, Connections.tvIsUp(),
             "TV disconnected", "TV reconnected", "tv")
-        check(context, phoneLink, ID_PHONE, Connections.phone.isConnected,
+        check(context, phoneLink, ID_PHONE, Connections.phoneIsUp(),
             "Phone connection lost", "Phone reconnected", "phone")
         if (Connections.relayEnabled(context)) {
             check(context, relayLink, ID_RELAY, RelayClient.healthy(),

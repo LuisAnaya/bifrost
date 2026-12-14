@@ -301,9 +301,9 @@ object RelayClient {
             }
             "ping" -> JSONObject()
                 .put("ok", true)
-                .put("tv_connected", Connections.tv.isConnected)
+                .put("tv_connected", Connections.tvIsUp())
                 .put("tv_endpoint", Connections.tvEndpoint(context))
-                .put("phone_connected", Connections.phone.isConnected)
+                .put("phone_connected", Connections.phoneIsUp())
                 .put("phone_endpoint", Connections.phoneEndpoint ?: JSONObject.NULL)
             else -> {
                 val argsJson = command.optJSONArray("args") ?: JSONArray()
@@ -316,7 +316,7 @@ object RelayClient {
                     ?: return JSONObject().put("ok", false)
                         .put("error", "device not connected for target $target")
                 var result = Connections.exec(resolved.first, args, binary, timeoutSec)
-                if (result.rc == -1 && !resolved.first.isConnected) {
+                if (result.rc == -1 && !Connections.isUp(resolved.first)) {
                     resolved = Connections.resolve(context, target)
                         ?: return JSONObject().put("ok", false)
                             .put("error", "device not connected for target $target")

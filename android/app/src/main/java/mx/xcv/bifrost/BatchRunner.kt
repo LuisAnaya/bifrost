@@ -243,7 +243,7 @@ object BatchRunner {
     ): Pair<Connections.ExecResult, DeviceConnection> {
         var result = Connections.exec(conn, args, binary, timeoutSec)
         var used = conn
-        if (result.rc == -1 && !conn.isConnected) {
+        if (result.rc == -1 && !Connections.isUp(conn)) {
             val re = Connections.resolve(context, target)
             if (re != null) {
                 used = re.first

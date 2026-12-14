@@ -481,7 +481,7 @@ class MainActivity : Activity() {
         phoneDetail = deviceDetail()
         phoneEditValue = TextView(this)
         phonePower = iconButton(R.drawable.ic_power, "Connect or disconnect this phone") {
-            if (Connections.phone.isConnected) {
+            if (Connections.phoneIsUp()) {
                 confirm("Disconnect phone?", "Drops the live ADB connection to this phone. The bridge server keeps running and can reconnect.", "Disconnect") {
                     thread {
                         Connections.disconnectPhone(this@MainActivity)
@@ -503,7 +503,7 @@ class MainActivity : Activity() {
                 showDeviceLog(
                     v, "This phone", "phone",
                     linkStateLine(
-                        Connections.phone.isConnected,
+                        Connections.phoneIsUp(),
                         Connections.phoneHadError(),
                         Connections.phoneEndpoint ?: "127.0.0.1 (auto)",
                         phoneModel
@@ -518,7 +518,7 @@ class MainActivity : Activity() {
         tvDetail = deviceDetail()
         tvEditValue = TextView(this)
         tvPower = iconButton(R.drawable.ic_power, "Connect or disconnect the TV") {
-            if (Connections.tv.isConnected) {
+            if (Connections.tvIsUp()) {
                 confirm("Disconnect TV?", "Drops the live ADB connection to the TV. The bridge server keeps running and can reconnect.", "Disconnect") {
                     thread {
                         Connections.disconnectTv(this@MainActivity)
@@ -540,7 +540,7 @@ class MainActivity : Activity() {
                 showDeviceLog(
                     v, "TV", "tv",
                     linkStateLine(
-                        Connections.tv.isConnected,
+                        Connections.tvIsUp(),
                         Connections.tvHadError(),
                         Connections.tvEndpoint(this@MainActivity),
                         tvModel
@@ -3515,7 +3515,7 @@ class MainActivity : Activity() {
 
         // Color carries the state (Luis, 2026-12-14): green =
         // connected, amber = paired, red = the last attempt failed.
-        val phoneUp = Connections.phone.isConnected
+        val phoneUp = Connections.phoneIsUp()
         setDot(phoneDot, when {
             phoneUp -> green
             Connections.phoneHadError() -> red
@@ -3532,7 +3532,7 @@ class MainActivity : Activity() {
             phoneEditValue.text = phoneManualPort?.toString() ?: "Auto"
         }
 
-        val tvUp = Connections.tv.isConnected
+        val tvUp = Connections.tvIsUp()
         if (::tvPower.isInitialized) {
             tvPower.setColorFilter(if (tvUp) green else textSecondary)
         }

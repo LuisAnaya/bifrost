@@ -97,8 +97,8 @@ object Automation {
     private fun deviceReady(context: Context, device: String?): Boolean =
         when (device) {
             null -> true
-            "tv" -> Connections.tv.isConnected
-            "phone" -> Connections.phone.isConnected
+            "tv" -> Connections.tvIsUp()
+            "phone" -> Connections.phoneIsUp()
             "camera" -> Connections.cameraHost(context).isNotBlank()
             else -> true
         }

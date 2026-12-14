@@ -328,6 +328,7 @@ object Connections {
     fun ensurePhone(context: Context): String? {
         if (phone.isConnected) {
             phoneError = false
+            setPhoneUp(true)
             return phoneEndpoint ?: "127.0.0.1"
         }
         // Cached port first (fast, proven); mDNS discovery as fallback.
@@ -342,15 +343,20 @@ object Connections {
             return phoneEndpoint
         }
         phoneError = true
+        setPhoneUp(false)
         return null
     }
 
     /** Connect the phone connection to a known port; caches it on success. */
     @Synchronized
     fun connectPhone(context: Context, port: Int): Boolean {
-        if (phone.isConnected && phoneEndpoint == "127.0.0.1:$port") return true
+        if (phone.isConnected && phoneEndpoint == "127.0.0.1:$port") {
+            setPhoneUp(true)
+            return true
+        }
         return try {
             if (connectWithDeadline(phone, "127.0.0.1", port)) {
+                setPhoneUp(true)
                 phoneEndpoint = "127.0.0.1:$port"
                 prefs(context).edit().putInt("phone_port", port).apply()
                 setLinkOn(context, "phone", true)
@@ -402,6 +408,33 @@ object Connections {
     fun tvHadError(): Boolean = tvError
     fun phoneHadError(): Boolean = phoneError
 
+    // Cached link state for readers that must never block. The
+    // ADB library guards isConnected() and connect() with the
+    // same monitor, so an isConnected() call made while a
+    // connect is in flight waits out the whole attempt; on the
+    // main thread (status refresh, the 15 s watchdog, a tap)
+    // that was the TV-off ANR (Luis, 2026-12-14: exit-info
+    // reason 6, input dispatching timed out, four times).
+    // Only the background paths that own the connections
+    // write these; everyone else reads the cache.
+    @Volatile private var tvUpCache = false
+    @Volatile private var phoneUpCache = false
+    fun tvIsUp(): Boolean = tvUpCache
+    fun phoneIsUp(): Boolean = phoneUpCache
+    fun isUp(conn: DeviceConnection): Boolean = when (conn) {
+        tv -> tvUpCache
+        phone -> phoneUpCache
+        else -> conn.isConnected
+    }
+    private fun setTvUp(up: Boolean) { tvUpCache = up }
+    private fun setPhoneUp(up: Boolean) { phoneUpCache = up }
+    private fun noteLinkDown(conn: DeviceConnection) {
+        when (conn) {
+            tv -> setTvUp(false)
+            phone -> setPhoneUp(false)
+        }
+    }
+
     @Volatile
     private var lastTvScanAt = 0L
 
@@ -420,14 +453,17 @@ object Connections {
         val endpoint = tvEndpoint(context)
         if (tv.isConnected) {
             tvError = false
+            setTvUp(true)
             setLinkOn(context, "tv", true)
             return endpoint
         }
         val parts = endpoint.split(":")
-        if (parts.size != 2) return null
-        val port = parts[1].toIntOrNull() ?: return null
+        if (parts.size != 2) { setTvUp(false); return null }
+        val port = parts[1].toIntOrNull()
+            ?: run { setTvUp(false); return null }
         if (connectWithDeadline(tv, parts[0], port)) {
             tvError = false
+            setTvUp(true)
             learnTvModel(context)
             setLinkOn(context, "tv", true)
             return endpoint
@@ -437,9 +473,11 @@ object Connections {
             val healed = healTvEndpoint(context, parts[0], port)
             if (healed != null) {
                 tvError = false
+                setTvUp(true)
                 setLinkOn(context, "tv", true)
             } else {
                 tvError = true
+                setTvUp(false)
             }
             return healed
         } finally {
@@ -612,6 +650,7 @@ object Connections {
     }
 
     fun disconnectPhone(context: Context) {
+        setPhoneUp(false)
         setLinkOn(context, "phone", false)
         try {
             phone.disconnect()
@@ -622,6 +661,7 @@ object Connections {
     }
 
     fun disconnectTv(context: Context) {
+        setTvUp(false)
         setLinkOn(context, "tv", false)
         try {
             tv.disconnect()
@@ -642,6 +682,8 @@ object Connections {
     }
 
     fun disconnectAll() {
+        setTvUp(false)
+        setPhoneUp(false)
         listOf(phone, tv).forEach {
             try {
                 it.disconnect()
@@ -684,6 +726,7 @@ object Connections {
         val stream = try {
             conn.openStream(destination)
         } catch (e: Exception) {
+            noteLinkDown(conn)
             return ExecResult(-1, ByteArray(0), "${e.javaClass.simpleName}: ${e.message}")
         }
         val watchdog = thread {

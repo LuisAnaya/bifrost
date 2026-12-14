@@ -56,7 +56,7 @@ object Describe {
             .put("role", "host")
             .put("model", (Build.MANUFACTURER + " " + Build.MODEL).trim())
             .put("android", Build.VERSION.RELEASE)
-            .put("connected", Connections.phone.isConnected)
+            .put("connected", Connections.phoneIsUp())
             .put("endpoint", Connections.phoneEndpoint ?: JSONObject.NULL)
             .put("actions", actionDefs("phone"))
         batteryLevel(context)?.let { phone.put("battery", it) }
@@ -67,7 +67,7 @@ object Describe {
             .put("id", "tv")
             .put("type", "android_device")
             .put("model", Connections.tvModel(context) ?: JSONObject.NULL)
-            .put("connected", Connections.tv.isConnected)
+            .put("connected", Connections.tvIsUp())
             .put("endpoint", Connections.tvEndpoint(context))
             .put("actions", actionDefs("tv"))
         devices.put(tv)
