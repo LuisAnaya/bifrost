@@ -3,7 +3,39 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.14.0 — 2026-12-13 (current)
+## 1.20.1 — 2026-12-13 (current)
+
+ONVIF camera support, developed and tested end to end across
+1.15.0 to 1.20.1. Bifröst now pairs with one ONVIF camera on
+the local network. Once paired, the camera appears in the
+same Linked devices list as the phone and the TV; while no
+camera is paired it stays out of the list. Pairing is a
+single flow: Pair a device asks what kind of device it is,
+then shows that kind's form. The camera form offers a WS-Discovery scan (when
+exactly one camera answers, its address fills in by itself)
+and a live connection test. Show on device puts the live
+camera view on the paired TV, in the in-app viewer on this
+phone, or at a stream address a PC on the same network can
+open. Live video runs through a built-in RTSP to HLS remuxer
+that serves the camera's smallest profile with the microphone
+track transcoded from G.711 to AAC, so ordinary TV hardware
+can decode it. Agent-side, the new camera command covers
+camera info, media profiles, snapshots (ONVIF first, RTSP
+keyframe grab as a fallback), stream addresses, PTZ move and
+stop, image settings (brightness, saturation, contrast,
+sharpness), device time and reboot, and a motion-event
+monitor that posts a phone notification where the camera
+firmware implements ONVIF pull-point delivery. PTZ moves end
+with an explicit stop, because some firmwares ignore the move
+timeout and run to the mechanical end stop. The camera
+password is stored only in the app's encrypted secret storage.
+
+**Download:** [bifrost-1.20.1.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.20.1/bifrost-1.20.1.apk) (GitHub Releases)
+**SHA-256:** `1411e930f5b3d2f409d2341a4c3b336d10be0e6f6e7a2f6300745fdbc011103d`
+**Size:** 12,623,384 bytes
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.14.0 — 2026-12-13
 
 Share-sheet casting: Bifröst now appears in Android's share
 sheet as "Cast to TV". Share a YouTube link and it plays on the
