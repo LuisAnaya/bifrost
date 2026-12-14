@@ -45,6 +45,12 @@ object BleClient {
     /** The address of the live connection, if any. */
     fun currentConnection(): String? = connectedAddress
 
+    // The last address whose connect attempt failed, for the red
+    // status dot; cleared by the next successful connect.
+    @Volatile private var lastFailedAddress: String? = null
+    fun connectFailed(address: String): Boolean =
+        lastFailedAddress?.equals(address, ignoreCase = true) == true
+
     /**
      * Watchdog tick: a connection the agent stops using is let go
      * after 90 idle seconds, so the peripheral's own app is never
@@ -384,11 +390,15 @@ object BleClient {
                     context.applicationContext, false, callback
                 )
                 if (gatt == null || !awaitOp(20)) {
+                    lastFailedAddress = address
                     disconnectInternal()
                     return Actions.fail(
                         "exec_failed",
                         "could not connect or discover $address"
                     )
+                }
+                if (lastFailedAddress?.equals(address, true) == true) {
+                    lastFailedAddress = null
                 }
                 JSONObject().put("ok", true).put("address", address)
             }

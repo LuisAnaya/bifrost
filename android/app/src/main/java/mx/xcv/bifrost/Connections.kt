@@ -326,12 +326,22 @@ object Connections {
 
     @Synchronized
     fun ensurePhone(context: Context): String? {
-        if (phone.isConnected) return phoneEndpoint ?: "127.0.0.1"
+        if (phone.isConnected) {
+            phoneError = false
+            return phoneEndpoint ?: "127.0.0.1"
+        }
         // Cached port first (fast, proven); mDNS discovery as fallback.
         val cached = prefs(context).getInt("phone_port", -1).takeIf { it > 0 }
-        if (cached != null && connectPhone(context, cached)) return phoneEndpoint
+        if (cached != null && connectPhone(context, cached)) {
+            phoneError = false
+            return phoneEndpoint
+        }
         val discovered = discoverPhonePort(context)
-        if (discovered != null && connectPhone(context, discovered)) return phoneEndpoint
+        if (discovered != null && connectPhone(context, discovered)) {
+            phoneError = false
+            return phoneEndpoint
+        }
+        phoneError = true
         return null
     }
 
@@ -384,6 +394,14 @@ object Connections {
         }
     }
 
+    // Last connect outcome per link, for the status dot: color
+    // carries the state now (Luis, 2026-12-14), and a failed
+    // attempt paints the device red until the next success.
+    @Volatile private var tvError = false
+    @Volatile private var phoneError = false
+    fun tvHadError(): Boolean = tvError
+    fun phoneHadError(): Boolean = phoneError
+
     @Volatile
     private var lastTvScanAt = 0L
 
@@ -401,17 +419,15 @@ object Connections {
     fun ensureTv(context: Context): String? {
         val endpoint = tvEndpoint(context)
         if (tv.isConnected) {
+            tvError = false
             setLinkOn(context, "tv", true)
             return endpoint
         }
         val parts = endpoint.split(":")
         if (parts.size != 2) return null
         val port = parts[1].toIntOrNull() ?: return null
-        if (tv.isConnected) {
-            setLinkOn(context, "tv", true)
-            return endpoint
-        }
         if (connectWithDeadline(tv, parts[0], port)) {
+            tvError = false
             learnTvModel(context)
             setLinkOn(context, "tv", true)
             return endpoint
@@ -419,7 +435,12 @@ object Connections {
         if (!tvHealRunning.compareAndSet(false, true)) return null
         try {
             val healed = healTvEndpoint(context, parts[0], port)
-            if (healed != null) setLinkOn(context, "tv", true)
+            if (healed != null) {
+                tvError = false
+                setLinkOn(context, "tv", true)
+            } else {
+                tvError = true
+            }
             return healed
         } finally {
             tvHealRunning.set(false)
