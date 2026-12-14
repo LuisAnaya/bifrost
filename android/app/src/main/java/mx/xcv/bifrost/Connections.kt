@@ -282,6 +282,40 @@ object Connections {
         prefs(context).edit().putString("tv_endpoint", endpoint).apply()
     }
 
+
+    // --- durable link state -------------------------------------------------
+    // Like the server toggle: whether each device link was left on.
+    // The service restores the links that were on when it starts
+    // (boot, update, manual start), so nothing needs a tap to come
+    // back (Luis, 2026-12-14).
+
+    fun linkOn(context: Context, which: String): Boolean =
+        context.getSharedPreferences("bifrost_links", Context.MODE_PRIVATE)
+            .getBoolean(which + "_on", false)
+
+    private fun setLinkOn(context: Context, which: String, on: Boolean) {
+        context.getSharedPreferences("bifrost_links", Context.MODE_PRIVATE)
+            .edit().putBoolean(which + "_on", on).apply()
+    }
+
+    /** Reconnect the links that were left on. Call from a worker. */
+    fun restoreLinks(context: Context) {
+        if (linkOn(context, "phone")) {
+            try {
+                ensurePhone(context)
+            } catch (e: Exception) {
+                // best effort; the next probe retries
+            }
+        }
+        if (linkOn(context, "tv")) {
+            try {
+                ensureTv(context)
+            } catch (e: Exception) {
+                // best effort; the next probe retries
+            }
+        }
+    }
+
     // --- connection management ----------------------------------------------
 
     @Synchronized
@@ -303,6 +337,7 @@ object Connections {
             if (phone.connect("127.0.0.1", port)) {
                 phoneEndpoint = "127.0.0.1:$port"
                 prefs(context).edit().putInt("phone_port", port).apply()
+                setLinkOn(context, "phone", true)
                 true
             } else false
         } catch (e: Exception) {
@@ -359,7 +394,10 @@ object Connections {
      */
     fun ensureTv(context: Context): String? {
         val endpoint = tvEndpoint(context)
-        if (tv.isConnected) return endpoint
+        if (tv.isConnected) {
+            setLinkOn(context, "tv", true)
+            return endpoint
+        }
         val parts = endpoint.split(":")
         if (parts.size != 2) return null
         val port = parts[1].toIntOrNull() ?: return null
@@ -372,12 +410,15 @@ object Connections {
             }
             if (direct) {
                 learnTvModel(context)
+                setLinkOn(context, "tv", true)
                 return endpoint
             }
         }
         if (!tvHealRunning.compareAndSet(false, true)) return null
         try {
-            return healTvEndpoint(context, parts[0], port)
+            val healed = healTvEndpoint(context, parts[0], port)
+            if (healed != null) setLinkOn(context, "tv", true)
+            return healed
         } finally {
             tvHealRunning.set(false)
         }
@@ -562,7 +603,9 @@ object Connections {
         }
     }
 
-    fun disconnectPhone() {        try {
+    fun disconnectPhone(context: Context) {
+        setLinkOn(context, "phone", false)
+        try {
             phone.disconnect()
         } catch (e: Exception) {
             // already closed
@@ -570,7 +613,8 @@ object Connections {
         phoneEndpoint = null
     }
 
-    fun disconnectTv() {
+    fun disconnectTv(context: Context) {
+        setLinkOn(context, "tv", false)
         try {
             tv.disconnect()
         } catch (e: Exception) {
@@ -585,7 +629,7 @@ object Connections {
      * gives a controller no way to remove its own enrollment remotely.
      */
     fun forgetTv(context: Context) {
-        disconnectTv()
+        disconnectTv(context)
         prefs(context).edit().remove("tv_endpoint").remove("tv_model").apply()
     }
 

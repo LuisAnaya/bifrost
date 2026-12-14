@@ -64,9 +64,11 @@ class MainActivity : Activity() {
     private lateinit var serverDot: View
     private lateinit var heroState: TextView
     private lateinit var heroDetail: TextView
-    private lateinit var serverToggle: Button
+    private var serverPower: ImageView? = null
     private lateinit var tokenView: TextView
-    private lateinit var tokenToggle: Button
+    private var tokenEye: ImageView? = null
+    private lateinit var phonePower: ImageView
+    private lateinit var tvPower: ImageView
     private lateinit var phoneDot: View
     private lateinit var phoneState: TextView
     private lateinit var phoneDetail: TextView
@@ -83,12 +85,13 @@ class MainActivity : Activity() {
     private lateinit var cameraPaired: LinearLayout
     private lateinit var bleDevicesBox: LinearLayout
     private lateinit var relayState: TextView
-    private lateinit var relayUrlField: EditText
-    private lateinit var relayHint: TextView
-    private lateinit var enableRelayButton: Button
-    private lateinit var saveRelayButton: Button
+    private lateinit var relayAddress: TextView
     private lateinit var relayKeyField: EditText
-    private lateinit var saveKeyButton: Button
+    private var keyEditing = false
+    private var keyShown = false
+    private var keyListener: android.text.method.KeyListener? = null
+    private var keyEditBtn: ImageView? = null
+    private var keyEyeBtn: ImageView? = null
     private lateinit var directBootState: TextView
     private lateinit var agentState: TextView
     private lateinit var agentNote: TextView
@@ -422,8 +425,7 @@ class MainActivity : Activity() {
         heroTexts.addView(heroState)
         heroTexts.addView(heroDetail)
         heroRow.addView(heroTexts)
-        hero.addView(heroRow)
-        serverToggle = pillButton("Start server", primary = true) {
+        serverPower = iconButton(R.drawable.ic_power, "Start or stop the server", sizeDp = 52) {
             if (BridgeService.isRunning()) {
                 confirm("Stop the bridge server?", "The agent loses control of this phone and the TV until the server is started again.", "Stop") {
                     BridgeService.stop(this@MainActivity)
@@ -431,34 +433,47 @@ class MainActivity : Activity() {
                     delayedRefresh()
                 }
             } else {
-                BridgeService.start(this)
+                BridgeService.start(this@MainActivity)
                 log("Server start requested.")
                 delayedRefresh()
             }
         }
-        hero.addView(buttonRow(serverToggle))
+        heroRow.addView(serverPower)
+        hero.addView(heroRow)
 
-        // Token: masked by default, actions as icon chips.
+        // Token: masked by default; eye and copy ride the field row
+        // as icons (Luis, 2026-12-14).
         val tokenCard = card(root, "BRIDGE TOKEN")
+        val tokenRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         tokenView = TextView(this).apply {
             textSize = 13f
             typeface = Typeface.MONOSPACE
             setTextColor(textSecondary)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
         }
-        tokenCard.addView(tokenView)
-        tokenToggle = pillButton("Show") {
+        tokenRow.addView(tokenView)
+        tokenEye = iconButton(R.drawable.ic_eye, "Show or hide the token") {
             tokenShown = !tokenShown
-            tokenToggle.text = if (tokenShown) "Hide" else "Show"
+            tokenEye?.setImageResource(
+                if (tokenShown) R.drawable.ic_eye_off else R.drawable.ic_eye
+            )
             refreshStatus()
         }
-        tokenCard.addView(buttonRow(
-            tokenToggle,
-            pillButton("Copy") {
-                val cm = getSystemService(ClipboardManager::class.java)
-                cm.setPrimaryClip(ClipData.newPlainText("bifrost token", Connections.token(this)))
-                log("Token copied to clipboard.")
-            }
-        ))
+        tokenRow.addView(tokenEye)
+        val tokenCopy = iconButton(R.drawable.ic_copy, "Copy the token") {
+            val cm = getSystemService(ClipboardManager::class.java)
+            cm.setPrimaryClip(ClipData.newPlainText("bifrost token", Connections.token(this@MainActivity)))
+            log("Token copied to clipboard.")
+        }
+        tokenCopy.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            .apply { marginStart = dp(8) }
+        tokenRow.addView(tokenCopy)
+        tokenCard.addView(tokenRow)
         tokenCard.addView(TextView(this).apply {
             text = "Anyone with this token can drive the bridge on a reachable network. Rotation lives under More → Security."
             textSize = 12f
@@ -495,21 +510,26 @@ class MainActivity : Activity() {
         phoneState = deviceState()
         phoneDetail = deviceDetail()
         phoneEditValue = TextView(this)
-        devicesCard.addView(deviceBlock(
-            icon = R.drawable.ic_nav_devices,
-            dotView = phoneDot, name = "This phone", state = phoneState, detail = phoneDetail,
-            editValue = phoneEditValue,
-            onHeaderTap = { testPhone() },
-            onDisconnect = {
+        phonePower = iconButton(R.drawable.ic_power, "Connect or disconnect this phone") {
+            if (Connections.phone.isConnected) {
                 confirm("Disconnect phone?", "Drops the live ADB connection to this phone. The bridge server keeps running and can reconnect.", "Disconnect") {
                     thread {
-                        Connections.disconnectPhone()
+                        Connections.disconnectPhone(this@MainActivity)
                         phoneModel = null
                         log("Phone disconnected.")
                         runOnUiThread { refreshStatus() }
                     }
                 }
-            },
+            } else {
+                testPhone()
+            }
+        }
+        devicesCard.addView(deviceBlock(
+            icon = R.drawable.ic_nav_devices,
+            dotView = phoneDot, name = "This phone", state = phoneState, detail = phoneDetail,
+            editValue = phoneEditValue,
+            powerView = phonePower,
+            onHeaderTap = { testPhone() },
             onEdit = { showPhonePortDialog() },
             editLabel = "Connect port"
         ))
@@ -518,21 +538,26 @@ class MainActivity : Activity() {
         tvState = deviceState()
         tvDetail = deviceDetail()
         tvEditValue = TextView(this)
-        devicesCard.addView(deviceBlock(
-            icon = R.drawable.ic_tv,
-            dotView = tvDot, name = "TV", state = tvState, detail = tvDetail,
-            editValue = tvEditValue,
-            onHeaderTap = { testTv() },
-            onDisconnect = {
+        tvPower = iconButton(R.drawable.ic_power, "Connect or disconnect the TV") {
+            if (Connections.tv.isConnected) {
                 confirm("Disconnect TV?", "Drops the live ADB connection to the TV. The bridge server keeps running and can reconnect.", "Disconnect") {
                     thread {
-                        Connections.disconnectTv()
+                        Connections.disconnectTv(this@MainActivity)
                         tvModel = null
                         log("TV disconnected.")
                         runOnUiThread { refreshStatus() }
                     }
                 }
-            },
+            } else {
+                testTv()
+            }
+        }
+        devicesCard.addView(deviceBlock(
+            icon = R.drawable.ic_tv,
+            dotView = tvDot, name = "TV", state = tvState, detail = tvDetail,
+            editValue = tvEditValue,
+            powerView = tvPower,
+            onHeaderTap = { testTv() },
             onEdit = { showTvEndpointDialog() },
             editLabel = "Endpoint"
         ))
@@ -716,43 +741,20 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
         }
         relayCard.addView(relayState)
-        relayUrlField = EditText(this).apply {
-            setText(Connections.relayUrl(this@MainActivity))
-            hint = "Relay URL (https://...)"
-            textSize = 14f
+        // The address is display-only here (Luis, 2026-12-14): the
+        // setup sheet is the one editor, so the tab and the form can
+        // never disagree. No address yet reads as an empty state.
+        relayAddress = TextView(this).apply {
+            textSize = 13f
             typeface = Typeface.MONOSPACE
-            setTextColor(textPrimary)
-            setHintTextColor(textSecondary)
-            background = fieldDrawable()
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
-            addTextChangedListener(simpleWatcher { updateRelayControls() })
+            setPadding(dp(2), dp(8), 0, 0)
         }
-        relayCard.addView(relayUrlField)
-        relayHint = TextView(this).apply {
-            textSize = 12f
-            setTextColor(amber)
-            setPadding(dp(2), dp(6), 0, 0)
-        }
-        relayCard.addView(relayHint)
+        relayCard.addView(relayAddress)
         relayCard.addView(buttonRow(
             pillButton("Set up relay", primary = true) {
                 showRelaySetupSheet()
             }
         ))
-        enableRelayButton = pillButton("Enable relay") {
-            RelayClient.setEnabled(this@MainActivity, true)
-            log("Relay enabled.")
-            delayedRefresh()
-        }
-        saveRelayButton = pillButton("Save relay URL") {
-            RelayClient.setUrl(this@MainActivity, relayUrlField.text.toString())
-            log("Relay URL saved.")
-            refreshStatus()
-        }
-        relayCard.addView(buttonRow(saveRelayButton, enableRelayButton))
         relayCard.addView(buttonRow(
             pillButton("Disable relay") {
                 confirm("Disable the cloud relay?", "The agent will only reach this bridge through the local network or VPN until it is enabled again.", "Disable") {
@@ -802,22 +804,67 @@ class MainActivity : Activity() {
             background = fieldDrawable()
             setPadding(dp(12), dp(12), dp(12), dp(12))
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
-            addTextChangedListener(simpleWatcher { updateRelayControls() })
-        }
-        keyCard.addView(relayKeyField)
-        saveKeyButton = pillButton("Save key") {
-            val value = relayKeyField.text.toString().trim()
-            Connections.setRelayKey(this@MainActivity, value)
-            log(
-                if (RelayCrypto.hasKey(this@MainActivity)) "Encryption key saved (E2E on)."
-                else if (value.isEmpty()) "Encryption key cleared (E2E off)."
-                else "Key saved but invalid: it must decode to 32 bytes."
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             )
-            refreshStatus()
         }
-        keyCard.addView(buttonRow(saveKeyButton))
+        keyListener = relayKeyField.keyListener
+        setKeyEditing(false)
+        val keyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        keyRow.addView(relayKeyField)
+        keyEditBtn = iconButton(R.drawable.ic_edit, "Edit the key") {
+            if (keyEditing) {
+                val value = relayKeyField.text.toString().trim()
+                Connections.setRelayKey(this@MainActivity, value)
+                log(
+                    if (RelayCrypto.hasKey(this@MainActivity)) "Encryption key saved (E2E on)."
+                    else if (value.isEmpty()) "Encryption key cleared (E2E off)."
+                    else "Key saved but invalid: it must decode to 32 bytes."
+                )
+                setKeyEditing(false)
+                refreshStatus()
+            } else {
+                setKeyEditing(true)
+                relayKeyField.requestFocus()
+            }
+        }
+        keyEditBtn?.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            .apply { marginStart = dp(8) }
+        keyRow.addView(keyEditBtn)
+        keyEyeBtn = iconButton(R.drawable.ic_eye, "Show or hide the key") {
+            keyShown = !keyShown
+            keyEyeBtn?.setImageResource(
+                if (keyShown) R.drawable.ic_eye_off else R.drawable.ic_eye
+            )
+            relayKeyField.inputType = InputType.TYPE_CLASS_TEXT or
+                if (keyShown) {
+                    InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                } else {
+                    InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+        }
+        keyEyeBtn?.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            .apply { marginStart = dp(8) }
+        keyRow.addView(keyEyeBtn)
+        val keyCopy = iconButton(R.drawable.ic_copy, "Copy the key") {
+            val cm = getSystemService(ClipboardManager::class.java)
+            cm.setPrimaryClip(
+                ClipData.newPlainText(
+                    "bifrost key", relayKeyField.text.toString().trim()
+                )
+            )
+            log("Encryption key copied to clipboard.")
+        }
+        keyCopy.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            .apply { marginStart = dp(8) }
+        keyRow.addView(keyCopy)
+        keyCard.addView(keyRow)
     }
 
 
@@ -964,8 +1011,9 @@ class MainActivity : Activity() {
                             RelayClient.setEnabled(
                                 this@MainActivity, true
                             )
-                            relayUrlField.setText(url)
-                            relayKeyField.setText(key)
+                            if (!keyEditing) {
+                                relayKeyField.setText(key)
+                            }
                             log("Relay set up and enabled.")
                             activeSheet?.dismiss()
                             refreshStatus()
@@ -2386,6 +2434,36 @@ class MainActivity : Activity() {
         setStroke(dp(1), cardStroke)
     }
 
+    /**
+     * A square icon-only button (Luis, 2026-12-14): the app's actions
+     * move to iconography, power for connect/disconnect and server
+     * start/stop, eye and copy beside secret fields, a pencil for
+     * edit mode. The content description carries the words.
+     */
+    private fun iconButton(
+        icon: Int,
+        desc: String,
+        sizeDp: Int = 40,
+        onClick: () -> Unit
+    ): ImageView {
+        val btn = ImageView(this).apply {
+            setImageResource(icon)
+            contentDescription = desc
+            isClickable = true
+            setColorFilter(textPrimary)
+            background = GradientDrawable().apply {
+                setColor(cardFill)
+                setStroke(dp(1), cardStroke)
+                cornerRadius = dp(sizeDp / 2).toFloat()
+            }
+            val pad = dp((sizeDp - 20) / 2)
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+            setOnClickListener { onClick() }
+        }
+        return btn
+    }
+
     private fun pillButton(label: String, primary: Boolean = false, danger: Boolean = false, onClick: (View) -> Unit): Button {
         return Button(this).apply {
             text = label
@@ -2456,8 +2534,8 @@ class MainActivity : Activity() {
         state: TextView,
         detail: TextView,
         editValue: TextView,
+        powerView: ImageView,
         onHeaderTap: () -> Unit,
-        onDisconnect: () -> Unit,
         onEdit: () -> Unit,
         editLabel: String
     ): LinearLayout {
@@ -2499,6 +2577,7 @@ class MainActivity : Activity() {
         // demand.
         header.isClickable = true
         header.setOnClickListener { onHeaderTap() }
+        header.addView(powerView)
         block.addView(header)
         // The editable value is a tappable line of its own (pencil icon),
         // not a third button crowding the action row: the value is visible
@@ -2525,9 +2604,6 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginStart = dp(6) }
         })
         block.addView(editRow)
-        block.addView(buttonRow(
-            pillButton("Disconnect") { onDisconnect() }
-        ))
         return block
     }
 
@@ -2851,26 +2927,27 @@ class MainActivity : Activity() {
             detailView.text = address
             texts.addView(detailView)
             header.addView(texts)
+            val blePower = iconButton(
+                R.drawable.ic_power,
+                if (isConnected) "Disconnect this device" else "Connect this device"
+            ) {
+                thread {
+                    BleClient.command(
+                        this@MainActivity,
+                        org.json.JSONObject()
+                            .put(
+                                "action",
+                                if (isConnected) "disconnect" else "connect"
+                            )
+                            .put("address", address)
+                    )
+                    runOnUiThread { refreshStatus() }
+                }
+            }
+            blePower.setColorFilter(if (isConnected) green else textSecondary)
+            header.addView(blePower)
             block.addView(header)
             block.addView(buttonRow(
-                pillButton(if (isConnected) "Disconnect" else "Connect") {
-                    thread {
-                        BleClient.command(
-                            this@MainActivity,
-                            org.json.JSONObject()
-                                .put(
-                                    "action",
-                                    if (isConnected) {
-                                        "disconnect"
-                                    } else {
-                                        "connect"
-                                    }
-                                )
-                                .put("address", address)
-                        )
-                        runOnUiThread { refreshStatus() }
-                    }
-                },
                 pillButton("Forget", danger = true) {
                     confirm(
                         "Forget this device?",
@@ -3450,9 +3527,9 @@ class MainActivity : Activity() {
         } else {
             "Start the server so the agent can reach this phone and the TV."
         }
-        if (::serverToggle.isInitialized) {
-            serverToggle.text = if (running) "Stop server" else "Start server"
-        }
+        serverPower?.setColorFilter(if (running) green else textSecondary)
+        serverPower?.contentDescription =
+            if (running) "Stop the server" else "Start the server"
         val token = Connections.token(this)
         tokenView.text = if (tokenShown) token else "••••••••••••••••••••••••"
 
@@ -3464,11 +3541,17 @@ class MainActivity : Activity() {
             Connections.phoneEndpoint ?: "127.0.0.1 (auto)",
             phoneModel
         ).joinToString(" · ")
+        if (::phonePower.isInitialized) {
+            phonePower.setColorFilter(if (phoneUp) green else textSecondary)
+        }
         if (::phoneEditValue.isInitialized) {
             phoneEditValue.text = phoneManualPort?.toString() ?: "Auto"
         }
 
         val tvUp = Connections.tv.isConnected
+        if (::tvPower.isInitialized) {
+            tvPower.setColorFilter(if (tvUp) green else textSecondary)
+        }
         setDot(tvDot, if (tvUp) green else gray)
         tvState.text = if (tvUp) "CONNECTED" else "NOT CONNECTED"
         tvState.setTextColor(if (tvUp) green else textSecondary)
@@ -3509,6 +3592,18 @@ class MainActivity : Activity() {
         relayState.text = (if (relayOn) "ON · ${RelayClient.status}" else "OFF") +
             if (RelayCrypto.hasKey(this)) " · E2E" else ""
         relayState.setTextColor(if (relayOn) green else textSecondary)
+        if (::relayAddress.isInitialized) {
+            val url = Connections.relayUrl(this)
+            if (url.isBlank()) {
+                relayAddress.text =
+                    "No relay configured yet. Set it up so your agent " +
+                        "can reach this bridge from anywhere."
+                relayAddress.setTextColor(textSecondary)
+            } else {
+                relayAddress.text = url
+                relayAddress.setTextColor(textPrimary)
+            }
+        }
         if (::directBootState.isInitialized) {
             directBootState.text = if (DirectBoot.isEnabled(this)) {
                 "On: relay heartbeat (ping and panic) runs before the first unlock"
@@ -3516,57 +3611,22 @@ class MainActivity : Activity() {
                 "Off: nothing runs after a reboot until the first unlock"
             }
         }
-        updateRelayControls()
         refreshAgent()
     }
 
-    /**
-     * Enable relay is only active when a URL is actually saved and the
-     * field matches it. Unsaved edits and the already-on state disable
-     * the button and say why, instead of enabling against a stale value.
-     */
-    private fun updateRelayControls() {
-        if (!::enableRelayButton.isInitialized) return
-        val saved = Connections.relayUrl(this)
-        val field = relayUrlField.text.toString().trim()
-        val relayOn = Connections.relayEnabled(this)
-
-        val dirty = field != saved
-        saveRelayButton.isEnabled = dirty
-        saveRelayButton.alpha = if (dirty) 1f else 0.45f
-
-        if (::saveKeyButton.isInitialized) {
-            val keyDirty = relayKeyField.text.toString().trim() != Connections.relayKey(this)
-            saveKeyButton.isEnabled = keyDirty
-            saveKeyButton.alpha = if (keyDirty) 1f else 0.45f
-        }
-
-        when {
-            relayOn -> {
-                enableRelayButton.isEnabled = false
-                enableRelayButton.alpha = 0.45f
-                enableRelayButton.text = "Relay on"
-                relayHint.text = ""
-            }
-            saved.isBlank() -> {
-                enableRelayButton.isEnabled = false
-                enableRelayButton.alpha = 0.45f
-                enableRelayButton.text = "Enable relay"
-                relayHint.text = "Save a relay URL first, then enable."
-            }
-            field != saved -> {
-                enableRelayButton.isEnabled = false
-                enableRelayButton.alpha = 0.45f
-                enableRelayButton.text = "Enable relay"
-                relayHint.text = "Unsaved URL: tap Save relay URL first."
-            }
-            else -> {
-                enableRelayButton.isEnabled = true
-                enableRelayButton.alpha = 1f
-                enableRelayButton.text = "Enable relay"
-                relayHint.text = ""
-            }
-        }
+    /** Read-only until the pencil says otherwise (Luis, 2026-12-14). */
+    private fun setKeyEditing(on: Boolean) {
+        keyEditing = on
+        if (!::relayKeyField.isInitialized) return
+        relayKeyField.keyListener = if (on) keyListener else null
+        relayKeyField.isFocusable = on
+        relayKeyField.isFocusableInTouchMode = on
+        relayKeyField.isCursorVisible = on
+        keyEditBtn?.setImageResource(
+            if (on) R.drawable.ic_check else R.drawable.ic_edit
+        )
+        keyEditBtn?.contentDescription =
+            if (on) "Save the key" else "Edit the key"
     }
 
     private fun delayedRefresh() {

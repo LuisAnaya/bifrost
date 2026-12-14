@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import kotlin.concurrent.thread
 import android.os.UserManager
 import org.json.JSONObject
 
@@ -94,6 +95,11 @@ class BridgeService : Service() {
         }
         RelayClient.restricted = false
         RelayClient.start(applicationContext)
+        // Bring back the device links that were left on, the same
+        // way the server itself came back (boot, update, start).
+        thread(name = "bifrost-link-restore") {
+            Connections.restoreLinks(applicationContext)
+        }
         VoiceBubble.hostReady(this)
         Notifier.batteryHealthCheck(applicationContext)
         watchdogHandler.removeCallbacks(watchdog)
