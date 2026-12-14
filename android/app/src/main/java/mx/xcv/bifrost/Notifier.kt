@@ -33,6 +33,7 @@ object Notifier {
     private const val ID_SECURITY = 104
     private const val ID_HEALTH = 105
     private const val ID_UPDATE = 106
+    private const val ID_CAMERA = 107
 
     /** A link must stay down this long before its loss is announced. */
     private const val DOWN_THRESHOLD_MS = 60_000L
@@ -83,6 +84,10 @@ object Notifier {
     /** One short line per new stable release; tapping opens the app. */
     fun updateAvailable(context: Context, version: String) =
         post(context, CH_HEALTH, ID_UPDATE, "Update available: $version")
+
+    /** Camera motion alert; short by design, detail lives in the app. */
+    fun cameraMotion(context: Context) =
+        post(context, CH_SECURITY, ID_CAMERA, "Motion detected on camera")
 
     /** The persistent foreground-service notification: name and state only. */
     fun statusNotification(context: Context, restricted: Boolean): Notification {

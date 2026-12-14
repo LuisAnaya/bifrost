@@ -29,6 +29,10 @@ import java.util.TimeZone
  *     | {"action":"ptz_move","direction":"left","speed":0.5,"seconds":2}
  *     | {"action":"ptz_stop"} | {"action":"presets"}
  *     | {"action":"goto_preset","preset":"1"}
+ *     | {"action":"imaging_get"} | {"action":"imaging_set",...}
+ *     | {"action":"device_time"} | {"action":"device_reboot"}
+ *     | {"action":"events_topics"} | {"action":"events_start"}
+ *     | {"action":"events_stop"} | {"action":"events_status"}
  * Result: {"ok":true, ...} or {"ok":false,"error":"..."}.
  * Snapshots answer with content_type and data_base64 (JPEG).
  */
@@ -98,6 +102,14 @@ object CameraClient {
                 "ptz_stop" -> ptzStop(context, host)
                 "presets" -> presets(context, host)
                 "goto_preset" -> gotoPreset(context, host, body)
+                "imaging_get" -> imagingGet(context, host)
+                "imaging_set" -> imagingSet(context, host, body)
+                "device_time" -> deviceTime(context, host)
+                "device_reboot" -> deviceReboot(context, host)
+                "events_topics" -> eventsTopics(context, host)
+                "events_start" -> CameraEvents.start(context)
+                "events_stop" -> CameraEvents.stop(context)
+                "events_status" -> CameraEvents.status()
                 else -> error("unknown camera action: $action")
             }
         } catch (e: Exception) {
@@ -123,6 +135,176 @@ object CameraClient {
             }
         }
         return res
+    }
+
+    // --- imaging, device, events (1.19.0) ----------------------------
+
+    /** The first profile's video source token, for imaging calls. */
+    private fun videoSourceToken(context: Context, host: String): String {
+        val xml = soap(
+            context, serviceUrl(context, host, "media"), "trt",
+            "<trt:GetProfiles/>"
+        )
+        val block = Regex(
+            "<(?:\\w+:)?VideoSourceConfiguration[^>]*>(.*?)</(?:\\w+:)?VideoSourceConfiguration>",
+            RegexOption.DOT_MATCHES_ALL
+        ).find(xml)?.groupValues?.get(1)
+        return (block?.let { tag(it, "SourceToken") })
+            ?: throw IllegalStateException(
+                "the camera did not report a video source token"
+            )
+    }
+
+    private fun imagingSettingsXml(
+        context: Context, host: String
+    ): String {
+        val token = videoSourceToken(context, host)
+        return soap(
+            context, serviceUrl(context, host, "imaging"), "timg",
+            "<timg:GetImagingSettings>" +
+                "<timg:VideoSourceToken>$token</timg:VideoSourceToken>" +
+                "</timg:GetImagingSettings>"
+        )
+    }
+
+    private fun imagingGet(context: Context, host: String): JSONObject {
+        val xml = imagingSettingsXml(context, host)
+        val res = JSONObject().put("ok", true)
+        for (field in listOf(
+            "Brightness", "ColorSaturation", "Contrast", "Sharpness"
+        )) {
+            val value = tag(xml, field)?.toDoubleOrNull()
+            if (value != null) {
+                res.put(field.replaceFirstChar { it.lowercase() }, value)
+            }
+        }
+        // Allowed ranges, when the camera publishes them.
+        try {
+            val token = videoSourceToken(context, host)
+            val options = soap(
+                context, serviceUrl(context, host, "imaging"), "timg",
+                "<timg:GetOptions>" +
+                    "<timg:VideoSourceToken>$token</timg:VideoSourceToken>" +
+                    "</timg:GetOptions>"
+            )
+            val ranges = JSONObject()
+            for (field in listOf(
+                "Brightness", "ColorSaturation", "Contrast", "Sharpness"
+            )) {
+                val block = Regex(
+                    "<(?:\\w+:)?$field>(.*?)</(?:\\w+:)?$field>",
+                    RegexOption.DOT_MATCHES_ALL
+                ).find(options)?.groupValues?.get(1) ?: continue
+                val min = tag(block, "Min")?.toDoubleOrNull()
+                val max = tag(block, "Max")?.toDoubleOrNull()
+                if (min != null && max != null) {
+                    ranges.put(
+                        field.replaceFirstChar { it.lowercase() },
+                        JSONObject().put("min", min).put("max", max)
+                    )
+                }
+            }
+            if (ranges.length() > 0) res.put("ranges", ranges)
+        } catch (e: Exception) {
+            // Ranges are a courtesy; current values already answered.
+        }
+        return res
+    }
+
+    private fun imagingSet(
+        context: Context, host: String, body: JSONObject
+    ): JSONObject {
+        // SetImagingSettings replaces the whole settings document:
+        // read the current values and merge the requested ones.
+        val current = imagingGet(context, host)
+        fun merged(field: String, key: String): Double {
+            val requested = body.optDouble(key, Double.NaN)
+            if (!requested.isNaN()) return requested
+            return current.optDouble(key, Double.NaN)
+        }
+        val brightness = merged("Brightness", "brightness")
+        val saturation = merged("ColorSaturation", "saturation")
+        val contrast = merged("Contrast", "contrast")
+        val sharpness = merged("Sharpness", "sharpness")
+        if (
+            listOf(brightness, saturation, contrast, sharpness)
+                .any { it.isNaN() }
+        ) {
+            return error(
+                "imaging_set needs brightness, saturation, contrast " +
+                    "and sharpness to be readable or provided"
+            )
+        }
+        val token = videoSourceToken(context, host)
+        soap(
+            context, serviceUrl(context, host, "imaging"), "timg",
+            "<timg:SetImagingSettings>" +
+                "<timg:VideoSourceToken>$token</timg:VideoSourceToken>" +
+                "<timg:ImagingSettings>" +
+                "<tt:Brightness>$brightness</tt:Brightness>" +
+                "<tt:ColorSaturation>$saturation</tt:ColorSaturation>" +
+                "<tt:Contrast>$contrast</tt:Contrast>" +
+                "<tt:Sharpness>$sharpness</tt:Sharpness>" +
+                "</timg:ImagingSettings>" +
+                "<timg:ForcePersistence>true</timg:ForcePersistence>" +
+                "</timg:SetImagingSettings>"
+        )
+        return imagingGet(context, host)
+    }
+
+    private fun deviceTime(context: Context, host: String): JSONObject {
+        val xml = soap(
+            context, deviceUrl(host), "tds",
+            "<tds:GetSystemDateAndTime/>"
+        )
+        val utc = Regex(
+            "<(?:\\w+:)?UTCDateTime>(.*?)</(?:\\w+:)?UTCDateTime>",
+            RegexOption.DOT_MATCHES_ALL
+        ).find(xml)?.groupValues?.get(1)
+        val res = JSONObject().put("ok", true)
+        val tz = tag(xml, "TZ")
+        if (tz != null) res.put("timeZone", tz)
+        if (utc != null) {
+            fun part(name: String) = tag(utc, name)?.toIntOrNull()
+            val year = part("Year"); val month = part("Month")
+            val day = part("Day"); val hour = part("Hour")
+            val minute = part("Minute"); val second = part("Second")
+            if (
+                listOf(year, month, day, hour, minute, second)
+                    .all { it != null }
+            ) {
+                res.put(
+                    "utc",
+                    "%04d-%02d-%02d %02d:%02d:%02d".format(
+                        year, month, day, hour, minute, second
+                    )
+                )
+            }
+        }
+        return res
+    }
+
+    private fun deviceReboot(context: Context, host: String): JSONObject {
+        val xml = soap(
+            context, deviceUrl(host), "tds", "<tds:SystemReboot/>"
+        )
+        val message = tag(xml, "Message")
+        return JSONObject().put("ok", true)
+            .put("rebooting", true)
+            .put("message", message ?: "")
+    }
+
+    private fun eventsTopics(context: Context, host: String): JSONObject {
+        val xml = soap(
+            context, serviceUrl(context, host, "events"), "tev",
+            "<tev:GetEventProperties/>"
+        )
+        val topics = Regex(
+            "FullTopicExpression=\"([^\"]+)\""
+        ).findAll(xml).map { it.groupValues[1] }.toList()
+        val arr = JSONArray()
+        topics.distinct().forEach { arr.put(it) }
+        return JSONObject().put("ok", true).put("topics", arr)
     }
 
     private fun profiles(
@@ -913,7 +1095,7 @@ object CameraClient {
      * (cached in preferences); the family's conventional paths are
      * the fallback when discovery fails.
      */
-    private fun serviceUrl(
+    fun serviceUrl(
         context: Context, host: String, service: String
     ): String {
         val prefs = context.getSharedPreferences(
@@ -958,11 +1140,12 @@ object CameraClient {
         return fallback
     }
 
-    private fun soap(
-        context: Context, url: String, ns: String, inner: String
+    fun soap(
+        context: Context, url: String, ns: String, inner: String,
+        extraHeader: String = ""
     ): String {
         val password = Connections.cameraPassword(context)
-        val envelope = buildEnvelope(password, ns, inner)
+        val envelope = buildEnvelope(password, ns, inner, extraHeader)
         val conn = open(url)
         conn.requestMethod = "POST"
         conn.setRequestProperty(
@@ -994,7 +1177,8 @@ object CameraClient {
     }
 
     private fun buildEnvelope(
-        password: String, ns: String, inner: String
+        password: String, ns: String, inner: String,
+        extraHeader: String = ""
     ): String {
         val nsDecl = when (ns) {
             "tds" -> "xmlns:tds=\"http://www.onvif.org/ver10/device/wsdl\""
@@ -1002,6 +1186,14 @@ object CameraClient {
                 "xmlns:tt=\"http://www.onvif.org/ver10/schema\""
             "tptz" -> "xmlns:tptz=\"http://www.onvif.org/ver20/ptz/wsdl\" " +
                 "xmlns:tt=\"http://www.onvif.org/ver10/schema\""
+            "tev" -> "xmlns:tev=\"http://www.onvif.org/ver10/events/wsdl\" " +
+                "xmlns:tt=\"http://www.onvif.org/ver10/schema\" " +
+                "xmlns:wsa=\"http://www.w3.org/2005/08/addressing\" " +
+                "xmlns:wsnt=\"http://docs.oasis-open.org/wsn/b-2\""
+            "timg" -> "xmlns:timg=\"http://www.onvif.org/ver20/imaging/wsdl\" " +
+                "xmlns:tt=\"http://www.onvif.org/ver10/schema\""
+            "wsnt" -> "xmlns:wsnt=\"http://docs.oasis-open.org/wsn/b-2\" " +
+                "xmlns:wsa=\"http://www.w3.org/2005/08/addressing\""
             else -> ""
         }
         val security = if (password.isEmpty()) "" else {
@@ -1034,7 +1226,7 @@ object CameraClient {
             "xmlns:wsse=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd\" " +
             "xmlns:wsu=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd\" " +
             nsDecl + ">" +
-            "<soap:Header>$security</soap:Header>" +
+            "<soap:Header>$security$extraHeader</soap:Header>" +
             "<soap:Body>$inner</soap:Body>" +
             "</soap:Envelope>"
     }
@@ -1101,7 +1293,7 @@ object CameraClient {
         }
 
     /** First XML tag text with the given local name, any namespace. */
-    private fun tag(xml: String, name: String): String? = Regex(
+    fun tag(xml: String, name: String): String? = Regex(
         "<(?:\\w+:)?$name(?:\\s[^>]*)?>([^<]+)</(?:\\w+:)?$name>"
     ).find(xml)?.groupValues?.get(1)?.trim()
 

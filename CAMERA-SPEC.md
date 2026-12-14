@@ -82,6 +82,29 @@ secrets and never leaves the phone except to the camera itself.
   opens, speaker output stays a vendor-app feature and is
   documented as such.
 
-Out of scope: recording/NVR features, motion-event push
-(the events service exists; a later PR could poll it),
-two-way audio, accessing the camera from outside the LAN.
+Out of scope: recording/NVR features, two-way audio,
+accessing the camera from outside the LAN.
+
+## Additions 1.19.0 (same PR)
+
+- Events: a pull-point subscription on the ONVIF events
+  service, polled from a background thread while enabled.
+  Notifications are recorded (topic and time); a motion-true
+  notification raises a short phone notification. The camera
+  card gains a Motion alerts toggle with the current state.
+  The subscription is renewed each cycle, rebuilt when the
+  camera drops it, and unsubscribed on stop. Motion topics
+  only flow when the camera's own motion detection is enabled.
+- Imaging: read and write brightness, color saturation,
+  contrast and sharpness through the ONVIF imaging service
+  (GetImagingSettings, GetOptions for the allowed ranges,
+  SetImagingSettings with the merged document).
+- Device: read the camera's system date and time, and reboot
+  it, through the ONVIF device service.
+
+## Notes from Luis (2026-12-13, main chat; apply to PR #6)
+
+1. When the network scan discovers the camera, selecting it
+   must fill the pairing form's address (IP) field
+   automatically; the user should not have to retype an
+   address the app already found.

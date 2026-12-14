@@ -73,6 +73,7 @@ class MainActivity : Activity() {
     private lateinit var cameraDot: View
     private lateinit var cameraState: TextView
     private lateinit var cameraDetail: TextView
+    private lateinit var cameraMotionDetail: TextView
     private lateinit var cameraUnpaired: LinearLayout
     private lateinit var cameraPaired: LinearLayout
     private lateinit var relayState: TextView
@@ -573,6 +574,40 @@ class MainActivity : Activity() {
             }
         ))
         cameraPaired.addView(buttonRow(
+            pillButton("Motion alerts") {
+                thread {
+                    val action = if (CameraEvents.isRunning()) {
+                        "events_stop"
+                    } else {
+                        "events_start"
+                    }
+                    val result = CameraClient.execute(
+                        this@MainActivity,
+                        org.json.JSONObject().put("action", action)
+                    )
+                    runOnUiThread {
+                        if (result.optBoolean("ok")) {
+                            log(
+                                if (action == "events_start") {
+                                    "Camera motion alerts on."
+                                } else {
+                                    "Camera motion alerts off."
+                                }
+                            )
+                        } else {
+                            log(
+                                "Motion alerts failed: " +
+                                    result.optString("error", "")
+                            )
+                        }
+                        refreshStatus()
+                    }
+                }
+            }
+        ))
+        cameraMotionDetail = deviceDetail()
+        cameraPaired.addView(cameraMotionDetail)
+        cameraPaired.addView(buttonRow(
             pillButton("Forget camera", danger = true) {
                 confirm(
                     "Forget camera?",
@@ -580,6 +615,7 @@ class MainActivity : Activity() {
                     "Forget"
                 ) {
                     HlsLive.stop(this@MainActivity)
+                    CameraEvents.stop(this@MainActivity)
                     Connections.setCameraHost(this@MainActivity, "")
                     Connections.setCameraPassword(this@MainActivity, "")
                     getSharedPreferences("bifrost_camera", MODE_PRIVATE)
@@ -2773,6 +2809,9 @@ class MainActivity : Activity() {
                 cameraState.setTextColor(green)
                 cameraDetail.text = listOfNotNull(camHost, label)
                     .joinToString(" · ")
+                if (::cameraMotionDetail.isInitialized) {
+                    cameraMotionDetail.text = CameraEvents.statusSummary()
+                }
             }
         }
 
