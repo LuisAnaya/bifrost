@@ -85,7 +85,7 @@ object CameraClient {
                     }
                 }
                 "live_start" -> HlsLive.start(
-                    context, rtspUrl(context, host)
+                    context, liveRtspUrl(context, host)
                 )
                 "talk_test" -> talkTest(context, host, body)
                 "ptz_move" -> ptzMove(context, host, body)
@@ -135,11 +135,29 @@ object CameraClient {
             RegexOption.DOT_MATCHES_ALL
         ).findAll(xml).map { it.groupValues[1] }.toList()
         val arr = JSONArray()
+        val starts = Regex(
+            "<(?:\\w+:)?Profiles[^>]*\\stoken=\"[^\"]+\""
+        ).findAll(xml).map { it.range.first }.toList()
         tokens.forEachIndexed { i, token ->
-            arr.put(
-                JSONObject().put("token", token)
-                    .put("name", names.getOrNull(i) ?: "")
-            )
+            val obj = JSONObject().put("token", token)
+                .put("name", names.getOrNull(i) ?: "")
+            // The profile block embeds its video encoder
+            // configuration, resolution included.
+            val from = starts.getOrNull(i)
+            val to = starts.getOrNull(i + 1) ?: xml.length
+            if (from != null) {
+                val block = xml.substring(from, to)
+                val w = Regex(
+                    "<(?:\\w+:)?Width>(\\d+)<"
+                ).find(block)?.groupValues?.get(1)?.toIntOrNull()
+                val h = Regex(
+                    "<(?:\\w+:)?Height>(\\d+)<"
+                ).find(block)?.groupValues?.get(1)?.toIntOrNull()
+                if (w != null && h != null) {
+                    obj.put("width", w).put("height", h)
+                }
+            }
+            arr.put(obj)
         }
         return JSONObject().put("ok", true).put("profiles", arr)
     }
@@ -184,7 +202,43 @@ object CameraClient {
     }
 
     private fun rtspUrl(context: Context, host: String): String {
-        val token = firstProfileToken(context, host)
+        return streamUriFor(context, host, firstProfileToken(context, host))
+    }
+
+    /**
+     * The live view uses the smallest-resolution profile: the
+     * main stream of many cameras is larger than what a TV
+     * decoder accepts, while the sub-stream is made for live
+     * viewing. Snapshots keep the main profile.
+     */
+    private fun liveRtspUrl(context: Context, host: String): String {
+        val result = profiles(context, host)
+        val arr = result.optJSONArray("profiles")
+        if (arr == null || arr.length() == 0) {
+            throw IllegalStateException(
+                "the camera reported no media profiles"
+            )
+        }
+        var best: JSONObject? = null
+        var bestArea = Long.MAX_VALUE
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val w = obj.optInt("width", 0)
+            val h = obj.optInt("height", 0)
+            if (w > 0 && h > 0 && w.toLong() * h < bestArea) {
+                bestArea = w.toLong() * h
+                best = obj
+            }
+        }
+        val chosen = best ?: arr.getJSONObject(arr.length() - 1)
+        return streamUriFor(
+            context, host, chosen.optString("token", "")
+        )
+    }
+
+    private fun streamUriFor(
+        context: Context, host: String, token: String
+    ): String {
         val xml = soap(
             context, serviceUrl(context, host, "media"), "trt",
             "<trt:GetStreamUri>" +
@@ -229,7 +283,8 @@ object CameraClient {
         context: Context, host: String, videoOnly: Boolean = false
     ): JSONObject {
         val started = HlsLive.start(
-            context, rtspUrl(context, host), withAudio = !videoOnly
+            context, liveRtspUrl(context, host),
+            withAudio = !videoOnly
         )
         if (!started.optBoolean("ok")) return started
         val url = started.optString("url", "")
