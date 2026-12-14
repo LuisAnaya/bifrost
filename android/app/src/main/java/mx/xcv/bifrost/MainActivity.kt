@@ -617,7 +617,7 @@ class MainActivity : Activity() {
         val motionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(10), 0, dp(4))
+            setPadding(dp(2), dp(16), 0, dp(6))
         }
         val motionTexts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2310,10 +2310,10 @@ class MainActivity : Activity() {
                 cornerRadius = dp(18).toFloat()
                 setStroke(dp(1), cardStroke)
             }
-            setPadding(dp(16), dp(14), dp(16), dp(16))
+            setPadding(dp(18), dp(18), dp(18), dp(20))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(14) }
+            ).apply { topMargin = dp(16) }
         }
         if (title != null) {
             c.addView(TextView(this).apply {
@@ -2322,7 +2322,7 @@ class MainActivity : Activity() {
                 typeface = Typeface.DEFAULT_BOLD
                 letterSpacing = 0.18f
                 setTextColor(textSecondary)
-                setPadding(0, 0, 0, dp(10))
+                setPadding(0, 0, 0, dp(14))
             })
         }
         parent.addView(c)
@@ -2407,7 +2407,7 @@ class MainActivity : Activity() {
     private fun buttonRow(vararg buttons: Button): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(14), 0, 0)
         }
         buttons.forEachIndexed { i, b ->
             b.layoutParams = LinearLayout.LayoutParams(
@@ -2457,7 +2457,7 @@ class MainActivity : Activity() {
     ): LinearLayout {
         val block = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(6))
+            setPadding(0, dp(10), 0, dp(14))
         }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2494,6 +2494,7 @@ class MainActivity : Activity() {
         state.setSingleLine(true)
         nameRow.addView(state)
         texts.addView(nameRow)
+        detail.setPadding(0, dp(4), 0, 0)
         texts.addView(detail)
         header.addView(texts)
         // No Test button (UX audit finding 5): the status dot already
@@ -2513,7 +2514,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
-            setPadding(dp(30), dp(8), 0, dp(2))
+            setPadding(dp(30), dp(12), 0, dp(2))
             setOnClickListener { onEdit() }
         }
         editRow.addView(TextView(this).apply {
@@ -2546,7 +2547,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(0, dp(11), 0, dp(11))
             setOnClickListener {
                 performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 onClick()
@@ -2588,8 +2589,8 @@ class MainActivity : Activity() {
     private fun divider(): View = View(this).apply {
         setBackgroundColor(cardStroke)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
-            topMargin = dp(12)
-            bottomMargin = dp(12)
+            topMargin = dp(16)
+            bottomMargin = dp(16)
         }
     }
 
