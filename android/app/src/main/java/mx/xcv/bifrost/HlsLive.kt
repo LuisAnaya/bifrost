@@ -789,7 +789,19 @@ object HlsLive {
 
         fun acceptAudio(packet: ByteArray) {
             if (segmentStartTs < 0) return // video opens every segment
-            val start = rtpPayloadStart(packet) ?: return
+            var start = rtpPayloadStart(packet) ?: return
+            // Some camera servers prefix every G.711 frame with
+            // a 4-byte vendor header (magic 0x0010 + a length
+            // word). Decoded as A-law, those four bytes become
+            // loud spikes at the packet rate, a harsh buzz over
+            // the real audio, so the prefix is skipped when its
+            // signature is present.
+            if (packet.size - start >= 8 &&
+                packet[start] == 0.toByte() &&
+                packet[start + 1] == 0x10.toByte()
+            ) {
+                start += 4
+            }
             if (encoder == null) encoder = AacEncoder()
             // A-law decode at 8 kHz, each sample doubled to 16 kHz.
             for (i in start until packet.size) {
