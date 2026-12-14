@@ -2700,6 +2700,13 @@ class MainActivity : Activity() {
                             Connections.addBleDevice(
                                 this@MainActivity, addr, pair.first
                             )
+                            EventOutbox.emit(
+                                this@MainActivity, "ble.paired",
+                                device = "ble",
+                                data = org.json.JSONObject()
+                                    .put("name", pair.first)
+                                    .put("address", addr)
+                            )
                             activeSheet?.dismiss()
                             log("Bluetooth device paired: ${pair.first}.")
                             refreshStatus()

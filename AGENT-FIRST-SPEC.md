@@ -146,7 +146,10 @@ the chosen peripheral's name and address on the phone. A paired
 peripheral appears in Linked devices (with Forget) and in the
 registry as a `ble_device`; the `ble` command then takes a `device`
 parameter (the paired name, its list index, or its address) instead
-of a raw address. The bridge connects on demand and lets the
+of a raw address. Pairing also emits a `ble.paired` event (layer 2)
+carrying the peripheral's name and address, so the agent learns of
+the new device the moment it is linked and can research what it is
+and what it exposes. The bridge connects on demand and lets the
 connection go after 90 idle seconds, so the peripheral's own app is
 never blocked for long. Pairing stores no protocol knowledge: it is
 identity only, for any BLE peripheral. HDMI-CEC gets a pragmatic surface on the TV
