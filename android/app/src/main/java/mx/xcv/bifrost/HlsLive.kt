@@ -563,6 +563,17 @@ object HlsLive {
                 auTimestamp = -1
                 return
             }
+            // A live mux must start on a keyframe: access units
+            // before the first one carry no parameter sets and
+            // reference frames the player never received, and a
+            // first segment in that state makes strict players
+            // fail the whole load.
+            if (baseTs < 0 && !auIsKeyframe) {
+                auNals = mutableListOf()
+                auIsKeyframe = false
+                auTimestamp = -1
+                return
+            }
             if (baseTs < 0) baseTs = auTimestamp
             val relative = auTimestamp - baseTs
             val payload = ByteArrayOutputStream()
