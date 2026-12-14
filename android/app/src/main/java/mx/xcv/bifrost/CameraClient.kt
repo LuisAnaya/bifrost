@@ -439,21 +439,41 @@ object CameraClient {
             val audioControl = parseAudioControl(
                 sdpBytes.toString(Charsets.UTF_8)
             ) ?: return error("the stream has no audio track")
+            val videoControl = parseVideoControl(
+                sdpBytes.toString(Charsets.UTF_8)
+            ) ?: return error("the stream has no video track")
             val audioUrl = resolveRtspControl(url, audioControl)
-            val (setupStatus, setupHeaders, _) = request(
+            val videoUrl = resolveRtspControl(url, videoControl)
+            // Mirror the live pump: one session, video first,
+            // audio second, aggregate PLAY. An audio-only
+            // session is accepted by this server family but
+            // never produces media.
+            val (videoSetupStatus, videoSetupHeaders, _) = request(
+                "SETUP", videoUrl,
+                mapOf(
+                    "Transport" to "RTP/AVP/TCP;unicast;interleaved=0-1"
+                )
+            )
+            if (videoSetupStatus !in 200..299) {
+                return JSONObject().put("ok", false)
+                    .put("stage", "video_setup")
+                    .put("status", videoSetupStatus)
+            }
+            val session = (videoSetupHeaders["session"] ?: "")
+                .substringBefore(";").trim()
+            val (setupStatus, _, _) = request(
                 "SETUP", audioUrl,
                 mapOf(
-                    "Transport" to "RTP/AVP/TCP;unicast;interleaved=2-3"
+                    "Transport" to "RTP/AVP/TCP;unicast;interleaved=2-3",
+                    "Session" to session
                 )
             )
             if (setupStatus !in 200..299) {
                 return JSONObject().put("ok", false)
                     .put("stage", "setup").put("status", setupStatus)
             }
-            val session = (setupHeaders["session"] ?: "")
-                .substringBefore(";").trim()
             val (playStatus, _, _) = request(
-                "PLAY", audioUrl,
+                "PLAY", url,
                 mapOf("Session" to session, "Range" to "npt=0.000-")
             )
             if (playStatus !in 200..299) {
@@ -463,28 +483,38 @@ object CameraClient {
             val collected = java.io.ByteArrayOutputStream()
             val header = ByteArray(4)
             val deadline = System.currentTimeMillis() + 5_000
-            while (collected.size() < 8000 &&
-                System.currentTimeMillis() < deadline
-            ) {
-                if (!RtspWire.readFully(input, header, 4)) break
-                if (header[0] != '$'.code.toByte()) break
-                val channel = header[1].toInt() and 0xFF
-                val length = ((header[2].toInt() and 0xFF) shl 8) or
-                    (header[3].toInt() and 0xFF)
-                val payload = ByteArray(length)
-                if (!RtspWire.readFully(input, payload, length)) break
-                if (channel != 2 || payload.size < 12) continue
-                val csrc = payload[0].toInt() and 0x0F
-                var start = 12 + csrc * 4
-                if ((payload[0].toInt() and 0x10) != 0) {
-                    if (payload.size < start + 4) continue
-                    val words = ((payload[start + 2].toInt() and 0xFF)
-                        shl 8) or (payload[start + 3].toInt() and 0xFF)
-                    start += 4 + words * 4
+            try {
+                while (collected.size() < 8000 &&
+                    System.currentTimeMillis() < deadline
+                ) {
+                    if (!RtspWire.readFully(input, header, 4)) break
+                    if (header[0] != '$'.code.toByte()) break
+                    val channel = header[1].toInt() and 0xFF
+                    val length = ((header[2].toInt() and 0xFF) shl 8) or
+                        (header[3].toInt() and 0xFF)
+                    val payload = ByteArray(length)
+                    if (!RtspWire.readFully(input, payload, length)) {
+                        break
+                    }
+                    if (channel != 2 || payload.size < 12) continue
+                    val csrc = payload[0].toInt() and 0x0F
+                    var start = 12 + csrc * 4
+                    if ((payload[0].toInt() and 0x10) != 0) {
+                        if (payload.size < start + 4) continue
+                        val words =
+                            ((payload[start + 2].toInt() and 0xFF)
+                                shl 8) or
+                                (payload[start + 3].toInt() and 0xFF)
+                        start += 4 + words * 4
+                    }
+                    if (start < payload.size) {
+                        collected.write(
+                            payload, start, payload.size - start
+                        )
+                    }
                 }
-                if (start < payload.size) {
-                    collected.write(payload, start, payload.size - start)
-                }
+            } catch (e: java.net.SocketTimeoutException) {
+                // Keep whatever was captured.
             }
             try {
                 output.write(
