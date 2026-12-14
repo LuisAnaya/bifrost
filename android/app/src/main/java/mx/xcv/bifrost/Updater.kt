@@ -160,7 +160,23 @@ object Updater {
                 conn.setRequestProperty("User-Agent", "Bifrost-Updater")
                 conn.setRequestProperty("Accept", "application/vnd.github+json")
                 val text = conn.inputStream.bufferedReader().readText()
+                // The releases API does not answer in publication order
+                // (a newer build can arrive after older ones), so the
+                // list is sorted here, newest first: versionCode when
+                // both builds carry the marker, version name otherwise.
+                // The sort is stable, so exact ties keep the API order.
                 val builds = parseReleases(JSONArray(text))
+                    .sortedWith { a, b ->
+                        val ac = a.versionCode
+                        val bc = b.versionCode
+                        if (ac != null && bc != null && ac != bc) {
+                            bc.compareTo(ac)
+                        } else {
+                            compareVersions(
+                                b.versionName ?: "", a.versionName ?: ""
+                            )
+                        }
+                    }
                 val stable = builds.firstOrNull { !it.prerelease }
                 val tests = builds.filter { it.prerelease }
                 callback(stable, tests, null)

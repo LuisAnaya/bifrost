@@ -63,8 +63,12 @@ comparison). The token is generated on first run and shown in the app
 | POST   | `/cast`    | `{action, ...}` → the TV receiver's own answer; Cast V2 to the paired TV's built-in receiver (fixed LAN destination, port 8009): `volume_get`, `status`, `volume_set` with `level` 0..1 read back from the receiver, `launch` with `app_id`, media transport of the running Cast session (`media_status`, `play`, `pause`, `stop`, `seek` with `position_s`, `load` with `content_id`), and `youtube` with `video_id` |
 | POST   | `/camera`  | `{action, ...}` → the camera's own answer; ONVIF to the one configured camera (set once with the `configure` action: LAN `host` and `password`, the password kept in Keystore-backed storage): `info`, `profiles`, `snapshot` (JPEG as `data_base64`; ONVIF snapshot first, RTSP frame grab as fallback), `stream_url`, `ptz_move` with `direction`, `ptz_stop`, `presets`, `goto_preset`, `show_tv` and `stop_tv` (frames from the RTSP stream shown on the TV's Cast receiver, refreshed every few seconds) |
 | POST   | `/describe`| The bridge's live registry (api 2): its own version and transports, one entry per managed device (host phone, paired Android device or TV, paired ONVIF camera) with connection state and its typed actions (name plus parameter declarations: type, required, allowed values), plus the event surface (types and how many events are queued on-device). No secrets are included |
-| POST   | `/act`     | `{device, action, params}` → one typed action from the registry `describe` publishes (input primitives `key`, `tap`, `swipe`, `text`, `launch`, `app_stop`, `screenshot`, `ui_tree`, `ui_tap` on the Android devices; every Cast action as `cast.*`; every camera action as `camera.*`). Calls are validated before anything runs; failures answer `{ok: false, error: {code, message, param?}}` with stable codes (`unknown_device`, `unknown_action`, `missing_param`, `invalid_param`, `device_unavailable`, `not_found`, `ui_unavailable`, `exec_failed`, `internal`) |
+| POST   | `/act`     | `{device, action, params}` → one typed action from the registry `describe` publishes (input primitives `key`, `tap`, `swipe`, `text`, `launch`, `app_stop`, `screenshot`, `ui_tree`, `ui_tap` on the Android devices; every Cast action as `cast.*`; every camera action as `camera.*`). Calls are validated before anything runs; failures answer `{ok: false, error: {code, message, param?}}` with stable codes (`unknown_device`, `unknown_action`, `missing_param`, `invalid_param`, `device_unavailable`, `not_found`, `ui_unavailable`, `exec_failed`, `approval_denied`, `internal`) |
 | POST   | `/ui`      | `{device, mode?, max_nodes?}` → the target device's UI hierarchy: `interactive` (default) answers the flat list of actionable elements with bounds and tap centers; `tree` answers the compact nested tree |
+| POST   | `/files`   | `{action, ...}` → the data plane over the phone's transfer folder: `list`, `put_start` / `put_chunk` / `put_finish` (SHA-256 verified), `get_start` / `get_chunk`, `delete` (destructive: passes the approval gate) |
+| POST   | `/automation` | `{action, ...}` → on-device scheduling and watchers: `schedule_add` / `schedule_list` / `schedule_cancel`, `watch_add` / `watch_list` / `watch_cancel`, `queue_list` / `queue_clear`. Commands whose target device is asleep wait in a queue (30 min default expiry) instead of failing |
+| POST   | `/audit`   | `{action}` → the on-device audit log of executed commands: `list` (latest entries: time, transport, command, outcome) or `clear` |
+| POST   | `/ble`     | `{action, ...}` → generic BLE GATT surface: `scan`, `connect`, `disconnect`, `services`, `read`, `write`, `subscribe` (values arrive as `ble.value` events), `status` |
 | POST   | `/wake`    | Wakes the TV via its LAN endpoint and confirms it reports Awake |
 | POST   | `/discover`| Lists ADB mDNS services heard on the local network |
 | POST   | `/panic`   | Confirms, then the bridge destroys itself (see Security model) |
@@ -99,6 +103,10 @@ the bridge seems dead, "the VPN dropped" is the first thing to check
 
 1. Download the APK from [RELEASES.md](RELEASES.md) and install it
    (sideloading; allow installs from your browser/files app once).
+   Later updates arrive inside the app: More → Check for updates reads
+   this repo's releases (Stable channel) or the per-PR test builds
+   (Tests channel) and installs the chosen build after verifying its
+   SHA-256.
 2. Open Bifröst. Its ADB identity is generated automatically.
 3. **Pair the phone** (once):
    - On the same phone: Settings → Developer options → **Wireless debugging**
@@ -239,6 +247,26 @@ Every request carries the header: X-Bridge-Token: <BRIDGE_TOKEN>
                    mode "interactive" lists the actionable elements with
                    bounds and tap centers; "tree" returns the nested
                    hierarchy in compact form.
+- POST /files   -> body {"action":"list"} and the chunked transfer
+                   actions (put_start, put_chunk, put_finish with a
+                   SHA-256 the bridge verifies, get_start, get_chunk,
+                   delete) over the phone's transfer folder.
+- POST /automation -> body {"action":"schedule_add","at_ms":...,
+                   "command":{...}} and watch_add / list / cancel /
+                   queue actions. A stored command is any command
+                   object (act, cast, camera, adb, batch, ui, files,
+                   ble, wake). Watchers run when a bridge event fires;
+                   commands for a sleeping device queue until it returns.
+- POST /audit   -> body {"action":"list"} ; every executed command is
+                   logged on-device (time, transport, command, outcome).
+                   Actions marked destructive (app_stop, the camera's
+                   device_reboot, file deletion) first ask the phone's
+                   user through a notification with Approve / Deny and
+                   wait up to 90 seconds; denial answers approval_denied.
+- POST /ble     -> body {"action":"scan"} / {"action":"connect",
+                   "address":"..."} / services / read / write /
+                   subscribe ; a generic BLE GATT surface. Subscribed
+                   characteristic values arrive as ble.value events.
 - POST /panic   -> body {} ; DESTRUCTIVE emergency wipe of the bridge
                    (kills the relay, wipes the ADB identity, rotates the
                    token). Only on the user's explicit order.
@@ -252,6 +280,10 @@ Base URL: <RELAY_URL>   Headers: X-Relay-Token: <BRIDGE_TOKEN>
     {"kind":"cast","action":"volume_set","level":0.65}
     {"kind":"act","device":"tv","action":"cast.volume_set","params":{"level":0.65}}
     {"kind":"ui","device":"tv","mode":"interactive"}
+    {"kind":"files","action":"list"}
+    {"kind":"automation","action":"queue_list"}
+    {"kind":"audit","action":"list"}
+    {"kind":"ble","action":"scan"}
     {"kind":"describe"}
     {"kind":"wake"}   {"kind":"ping"}   {"kind":"panic"}
   Returns {"id":"<command id>"}.
@@ -295,7 +327,7 @@ can rotate after a reboot; /ping tells you what is actually connected.
 | Bridge unreachable from the agent | VPN disconnected on the phone (check Tailscale), or the server is stopped (open Bifröst, tap Start). A dead port and a live-but-wrong-token request behave differently: wrong token returns `403 {"ok":false,"error":"bad token"}`. |
 | `Pair failed: SSLException ... exportKeyingMaterial` | Platform Conscrypt on Android 17 removed the internal API the pairing protocol needs. Bifröst bundles Conscrypt for this; if you see the error, the build is missing it. |
 | Phone target not found | Wireless debugging is off, or its connect port rotated and auto-discovery was filtered (some vendors filter multicast). Type the current port from the Wireless debugging screen into the Phone connect port field once. |
-| TV not found at cached endpoint | TV is in deep standby with its network off (set its energy mode to the always-connected option), or its endpoint changed. The TV does not advertise mDNS; its port is stable, so re-check the address on the TV's Wireless debugging screen. |
+| TV not found at cached endpoint | TV is in deep standby with its network off (set its energy mode to the always-connected option), or its endpoint changed. The TV does not advertise mDNS and its connect port can change on reboot; the bridge re-discovers the port automatically by scanning the TV's last known address and verifying the device model, so give it a minute, and re-check the address on the TV's Wireless debugging screen if it stays unresolved. |
 | Server will not start | Port 8377 is already bound, e.g. the retired Termux server is still running. Stop it (`bridge-ctl stop` in Termux) and start Bifröst again. |
 | Connections drop when the phone idles | Exclude Bifröst from battery optimization. The service already holds a wake lock; aggressive vendor power saving can still kill it. |
 | Everything worked, then the phone screen/network glitched after a DeX session | Known environmental quirk of the reference setup: when a USB-C dock/DeX display disconnects, the phone can briefly lose its network (wireless debugging shows "IP address & Port: unavailable") and the VPN drops. Reconnect Wi-Fi and the VPN; the bridge recovers on its own. |

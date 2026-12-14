@@ -284,10 +284,28 @@ object RelayClient {
     }
 
     private fun execute(context: Context, command: JSONObject): JSONObject {
+        val resp = executeInner(context, command)
+        // Layer 7: every executed command lands in the audit log.
+        val kind = command.optString("kind")
+        Audit.record(
+            context, "relay",
+            if (kind.isBlank()) "adb" else Automation.labelOf(command),
+            resp.optBoolean("ok")
+        )
+        return resp
+    }
+
+    private fun executeInner(
+        context: Context, command: JSONObject
+    ): JSONObject {
         return when (command.optString("kind")) {
             "cast" -> CastClient.execute(context, command)
             "camera" -> CameraClient.execute(context, command)
             "describe" -> Describe.build(context)
+            "files" -> Transfers.command(context, command)
+            "automation" -> Automation.command(context, command)
+            "audit" -> Audit.command(context, command)
+            "ble" -> BleClient.command(context, command)
             "act" -> {
                 val resp = Actions.execute(context, command)
                 val result = resp.optJSONObject("result")

@@ -83,12 +83,73 @@ of guessing coordinates from a screenshot. Protected video surfaces still
 return no pixels, but their hierarchy is metadata and reads normally;
 apps that render without accessibility nodes answer ui_unavailable.
 
+## Layer 4: senses — 1.24.0
+
+The bridge reports the host phone's own state through the layer-2 event
+channel, so perception needs no polling from the agent. Battery events
+fire when charging starts or stops and once per discharge when the level
+crosses 20 percent; network events fire when the transport changes
+(wifi, cellular, ethernet, none, with the metered flag). Phone
+notifications become events too (`phone.notification` with the source
+app, title and text), behind two explicit gates: the system's
+notification-listener access for the app, and an in-app toggle that
+defaults to off. `describe` gains a `senses` block with the live state
+and both gates, so an agent can tell the difference between "nothing
+happened" and "this sense is not enabled".
+
+## Layer 5: a real data plane — 1.24.0
+
+Files move between the agent and the phone's transfer folder through a
+chunked, hash-verified protocol (`files` command): put_start, put_chunk
+and put_finish (SHA-256 verified before the file lands under its final
+name), get_start and get_chunk for downloads, list and delete. Chunks
+are small enough to travel over the relay, so the same protocol works
+on both transports; deleting a transferred file is a destructive action
+and passes the layer-7 approval gate.
+
+## Layer 6: on-device scheduling, watchers and the device queue — 1.24.0
+
+The `automation` command stores one-shot schedules ("at time T, run
+this command") and watchers ("when event X fires, run this command")
+on the device; the bridge's existing 15-second watchdog executes what
+is due. Commands name any existing command kind (act, cast, camera,
+adb, batch, ui, files, ble, wake). When the target device is asleep or
+disconnected, the command waits in a queue with an expiry (30 minutes
+by default) and runs when the device returns, instead of failing.
+Watcher executions never re-trigger watchers, and each watcher fires
+at most once per 30 seconds. `describe` reports how many schedules,
+watchers and queued commands exist.
+
+## Layer 7: audit log and destructive approvals — 1.24.0
+
+Every command the bridge executes, on either transport and including
+scheduled and watcher executions, is appended to an on-device audit log
+(timestamp, transport, command, outcome), readable and clearable
+through the `audit` command. Actions declared destructive in the
+registry (app_stop, the camera's device_reboot, file deletion) pass an
+approval gate when the gate is enabled (the default): the bridge posts
+a notification with Approve and Deny buttons and holds the command for
+up to 90 seconds; a denial or a timeout answers the agent with the
+structured error `approval_denied`. The panic command is unchanged: it
+is its own emergency path and never waits for approval.
+
+## Layer 8: more transports — 1.24.0
+
+BLE becomes a generic GATT surface (`ble` command): scan with signal
+strengths, connect to one peripheral, enumerate its services and
+characteristics, read, write, and subscribe to notifications (values
+arrive as `ble.value` events). Peripherals are addressed by their
+Bluetooth address; vendor protocols stay the agent's business, driven
+through this surface. HDMI-CEC gets a pragmatic surface on the TV
+device: `cec.info` reads the TV's HDMI control state, `cec.on` and
+`cec.off` use the platform's wake and sleep paths that CEC one-touch
+play and standby ride on. Matter is deliberately not in this layer:
+commissioning on Android lives in the platform's own flows (Google
+Home and Play services), not in something a bridge app can host; a
+future layer can revisit it if the platform opens a embeddable path.
+
 ## Later layers (not yet scheduled)
 
-- Senses: phone notifications, network and battery state as subscriptions.
-- A real data plane: file push and pull without shell tricks.
-- On-device scheduling and watchers ("at time T", "when X, do Y"), and a
-  queue that waits for a sleeping device instead of failing.
-- An on-device audit log of agent actions and an approval flow for
-  destructive ones.
-- More transports by device class (BLE, Matter, HDMI-CEC as its own surface).
+- Multi-agent support (per-agent tokens, scopes, a single-driver
+  arbitration) and relay multi-tenancy live in the product roadmap,
+  not in this bridge spec.

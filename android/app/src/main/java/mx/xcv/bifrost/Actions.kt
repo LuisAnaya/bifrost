@@ -44,6 +44,7 @@ object Actions {
         val name: String,
         val device: String, // tv | phone | camera
         val params: List<Param>,
+        val destructive: Boolean = false,
         val run: (Context, JSONObject) -> JSONObject
     ) {
         fun toJson(): JSONObject {
@@ -97,6 +98,16 @@ object Actions {
             )
         val params = body.optJSONObject("params") ?: JSONObject()
         validate(def, params)?.let { return it }
+        // Layer 7: destructive actions pass the approval gate before
+        // anything runs; a denial or a timeout is a structured error.
+        if (def.destructive &&
+            !ApprovalGate.await(context, "$action on $device")
+        ) {
+            return fail(
+                "approval_denied",
+                "the phone's user did not approve '$action' on '$device'"
+            )
+        }
         val resp = try {
             def.run(context, params)
         } catch (e: Exception) {
@@ -282,7 +293,8 @@ object Actions {
         }
         defs += Def(
             "app_stop", device,
-            listOf(Param("package", "string", required = true))
+            listOf(Param("package", "string", required = true)),
+            destructive = true
         ) { ctx, params ->
             val pkg = params.getString("package")
             if (!isSafeToken(pkg)) {
@@ -342,6 +354,45 @@ object Actions {
         ) { ctx, params ->
             UiTree.tapResult(ctx, device, params)
         }
+        if (device == "tv") {
+            // Layer 8: a pragmatic HDMI-CEC surface. Android TV does
+            // not expose CEC frames to apps; what exists is the
+            // platform state (dumpsys hdmi_control) and the wake /
+            // sleep key paths that CEC one-touch play and standby
+            // ride on, which is what these three actions wrap.
+            defs += Def("cec.info", device, emptyList()) { ctx, _ ->
+                val r = shell(ctx, device, "dumpsys hdmi_control")
+                if (!r.optBoolean("ok")) {
+                    r
+                } else {
+                    val raw = r.getJSONObject("result")
+                        .optString("stdout")
+                    val lines = raw.lines()
+                        .map { it.trim() }
+                        .filter {
+                            it.contains("CEC", ignoreCase = true) ||
+                                it.contains("version", true) ||
+                                it.contains("address", true) ||
+                                it.contains("enabled", true)
+                        }
+                        .take(30)
+                    ok(
+                        JSONObject()
+                            .put("summary", lines.joinToString("\n"))
+                            .put(
+                                "available",
+                                raw.contains("hdmi", ignoreCase = true)
+                            )
+                    )
+                }
+            }
+            defs += Def("cec.on", device, emptyList()) { ctx, _ ->
+                shell(ctx, device, "input keyevent 224")
+            }
+            defs += Def("cec.off", device, emptyList()) { ctx, _ ->
+                shell(ctx, device, "input keyevent 223")
+            }
+        }
         return defs
     }
 
@@ -390,8 +441,8 @@ object Actions {
 
     private fun camDef(
         action: String, params: List<Param> = emptyList(),
-        copy: List<String> = emptyList()
-    ): Def = Def("camera.$action", "camera", params) { ctx, p ->
+        copy: List<String> = emptyList(), destructive: Boolean = false
+    ): Def = Def("camera.$action", "camera", params, destructive) { ctx, p ->
         val body = JSONObject().put("action", action)
         for (k in copy) if (p.has(k)) body.put(k, p.get(k))
         wrapClient(CameraClient.execute(ctx, body))
@@ -436,7 +487,7 @@ object Actions {
             ),
             listOf("brightness", "saturation", "contrast", "sharpness")),
         camDef("device_time"),
-        camDef("device_reboot"),
+        camDef("device_reboot", destructive = true),
         camDef("events_start"),
         camDef("events_stop"),
         camDef("events_status"),

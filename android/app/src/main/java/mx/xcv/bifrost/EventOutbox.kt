@@ -21,7 +21,9 @@ object EventOutbox {
     val TYPES = listOf(
         "device.connected", "device.disconnected",
         "camera.motion", "camera.live_started", "camera.live_stopped",
-        "bridge.service_started", "bridge.service_stopped"
+        "bridge.service_started", "bridge.service_stopped",
+        "phone.notification", "phone.battery", "phone.battery_low",
+        "phone.network", "ble.value"
     )
 
     private const val PREFS = "bifrost_events"
@@ -55,6 +57,13 @@ object EventOutbox {
         queue.put(event)
         while (queue.length() > MAX_QUEUE) queue.remove(0)
         writeQueue(context, queue)
+        // Layer 6: watchers react to events. This runs after the event
+        // is safely queued; Automation guards against watcher loops.
+        try {
+            Automation.onEvent(context, type, device)
+        } catch (e: Exception) {
+            // A watcher failure never breaks the event itself.
+        }
     }
 
     @Synchronized

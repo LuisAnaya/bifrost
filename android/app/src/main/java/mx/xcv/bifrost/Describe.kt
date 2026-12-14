@@ -98,9 +98,20 @@ object Describe {
             .put("bridge", bridge)
             .put("devices", devices)
             .put("events", events)
+            .put("senses", Senses.status(context))
+            .put("automation", Automation.status(context))
+            .put("ble", BleClient.statusSummary(context))
+            .put(
+                "audit",
+                JSONObject().put("entries", Audit.count(context))
+            )
             .put(
                 "commands",
-                actions("adb", "batch", "cast", "camera", "act", "ui", "wake", "discover", "describe", "panic")
+                actions(
+                    "adb", "batch", "cast", "camera", "act", "ui",
+                    "files", "automation", "audit", "ble",
+                    "wake", "discover", "describe", "panic"
+                )
             )
     }
 

@@ -103,6 +103,10 @@ class MainActivity : Activity() {
     private var batteryPermState: TextView? = null
     private var micPermState: TextView? = null
     private var installPermState: TextView? = null
+    private var listenerPermState: TextView? = null
+    private var blePermState: TextView? = null
+    private var notifEventsState: TextView? = null
+    private var approvalsState: TextView? = null
     private var updatesBody: LinearLayout? = null
     private var updatesStatus: TextView? = null
     private var updateChannelValue: TextView? = null
@@ -120,6 +124,7 @@ class MainActivity : Activity() {
     private var audioDenied = false
     private val REQ_RECORD_AUDIO = 4101
     private val REQ_NOTIFICATIONS = 4102
+    private val REQ_BLE = 4103
 
     private val pages = mutableListOf<ScrollView>()
     private val navItems = mutableListOf<LinearLayout>()
@@ -1552,6 +1557,16 @@ class MainActivity : Activity() {
                 PackageManager.PERMISSION_GRANTED
         )
         state(installPermState, Updater.canInstall(this))
+        state(listenerPermState, Senses.listenerGranted(this))
+        state(blePermState, BleClient.hasPermissions(this))
+        fun onOff(view: TextView?, on: Boolean) {
+            view?.apply {
+                text = if (on) "On" else "Off"
+                setTextColor(if (on) green else amber)
+            }
+        }
+        onOff(notifEventsState, Senses.notificationsEnabled(this))
+        onOff(approvalsState, ApprovalGate.enabled(this))
     }
 
     private fun showUpdateChannelSheet() {
@@ -1898,6 +1913,100 @@ class MainActivity : Activity() {
                 } else {
                     Updater.openInstallPermissionSettings(this@MainActivity)
                 }
+            }
+        ))
+        permissionsCard.addView(divider())
+        listenerPermState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_eye,
+            title = "Notification access",
+            subtitleView = listenerPermState,
+            onClick = {
+                if (Senses.listenerGranted(this@MainActivity)) {
+                    log("Notification access already granted.")
+                } else {
+                    try {
+                        startActivity(
+                            Intent(
+                                android.provider.Settings
+                                    .ACTION_NOTIFICATION_LISTENER_SETTINGS
+                            )
+                        )
+                    } catch (e: Exception) {
+                        log("Could not open notification access settings.")
+                    }
+                }
+            }
+        ))
+        permissionsCard.addView(divider())
+        blePermState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_info,
+            title = "Bluetooth",
+            subtitleView = blePermState,
+            onClick = {
+                if (BleClient.hasPermissions(this@MainActivity)) {
+                    log("Bluetooth already granted.")
+                } else if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    requestPermissions(
+                        arrayOf(
+                            android.Manifest.permission.BLUETOOTH_SCAN,
+                            android.Manifest.permission.BLUETOOTH_CONNECT
+                        ),
+                        REQ_BLE
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    requestPermissions(
+                        arrayOf(
+                            android.Manifest.permission.BLUETOOTH,
+                            android.Manifest.permission
+                                .ACCESS_FINE_LOCATION
+                        ),
+                        REQ_BLE
+                    )
+                }
+            }
+        ))
+        permissionsCard.addView(divider())
+        notifEventsState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_info,
+            title = "Notification events",
+            subtitleView = notifEventsState,
+            onClick = {
+                if (!Senses.listenerGranted(this@MainActivity)) {
+                    try {
+                        startActivity(
+                            Intent(
+                                android.provider.Settings
+                                    .ACTION_NOTIFICATION_LISTENER_SETTINGS
+                            )
+                        )
+                    } catch (e: Exception) {
+                        log("Could not open notification access settings.")
+                    }
+                } else {
+                    Senses.setNotificationsEnabled(
+                        this@MainActivity,
+                        !Senses.notificationsEnabled(this@MainActivity)
+                    )
+                    refreshPermissions()
+                }
+            }
+        ))
+        permissionsCard.addView(divider())
+        approvalsState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_shield,
+            title = "Destructive approvals",
+            subtitleView = approvalsState,
+            onClick = {
+                ApprovalGate.setEnabled(
+                    this@MainActivity,
+                    !ApprovalGate.enabled(this@MainActivity)
+                )
+                refreshPermissions()
             }
         ))
 

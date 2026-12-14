@@ -89,6 +89,56 @@ object Notifier {
     fun cameraMotion(context: Context) =
         post(context, CH_SECURITY, ID_CAMERA, "Motion detected on camera")
 
+    /**
+     * Layer 7: the approval prompt for a destructive agent action.
+     * The gate's id doubles as the notification id (gate ids start
+     * above 1000, clear of the fixed ids). Approve and Deny are
+     * broadcast actions into ApprovalReceiver.
+     */
+    fun approval(context: Context, id: Int, label: String) {
+        ensureChannels(context)
+        fun actionIntent(action: String, requestCode: Int): PendingIntent =
+            PendingIntent.getBroadcast(
+                context, requestCode,
+                Intent(action)
+                    .setClass(context, ApprovalReceiver::class.java)
+                    .putExtra(ApprovalReceiver.EXTRA_ID, id),
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE
+            )
+        val notification = Notification.Builder(context, CH_SECURITY)
+            .setContentTitle("Bifröst")
+            .setContentText("Approve agent action: $label")
+            .setSmallIcon(R.drawable.ic_shield)
+            .setContentIntent(openAppIntent(context))
+            .addAction(
+                R.drawable.ic_check, "Approve",
+                actionIntent(ApprovalReceiver.ACTION_APPROVE, id * 2)
+            )
+            .addAction(
+                R.drawable.ic_close, "Deny",
+                actionIntent(ApprovalReceiver.ACTION_DENY, id * 2 + 1)
+            )
+            .setAutoCancel(true)
+            .build()
+        try {
+            context.getSystemService(NotificationManager::class.java)
+                ?.notify(id, notification)
+        } catch (e: SecurityException) {
+            // Without the notification permission the gate simply
+            // times out and the action is refused.
+        }
+    }
+
+    fun cancelApproval(context: Context, id: Int) {
+        try {
+            context.getSystemService(NotificationManager::class.java)
+                ?.cancel(id)
+        } catch (e: Exception) {
+            // Already gone.
+        }
+    }
+
     /** The persistent foreground-service notification: name and state only. */
     fun statusNotification(context: Context, restricted: Boolean): Notification {
         ensureChannels(context)

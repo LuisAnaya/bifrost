@@ -1,0 +1,67 @@
+package mx.xcv.bifrost
+
+import android.content.Context
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Agent-first layer 7: the approval gate for destructive actions.
+ * When the gate is enabled (the default), a destructive command does
+ * not run immediately: the bridge posts a notification with Approve
+ * and Deny buttons and holds the command for up to 90 seconds. A tap
+ * on Approve runs it; Deny, a dismissal timeout, or no answer at all
+ * refuses it, and the agent receives the structured approval_denied
+ * error. The gate is a user-consent mechanism, not a network
+ * boundary: it exists so a person holding the phone can veto a
+ * destructive act they did not expect.
+ */
+object ApprovalGate {
+
+    private const val PREFS = "bifrost_approvals"
+    private const val TIMEOUT_MS = 90_000L
+
+    private val ids = AtomicInteger(1000)
+
+    private class Pending(val latch: CountDownLatch) {
+        @Volatile var approved = false
+    }
+
+    private val pending = mutableMapOf<Int, Pending>()
+
+    fun enabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean("enabled", true)
+
+    fun setEnabled(context: Context, on: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean("enabled", on).apply()
+    }
+
+    /**
+     * True when the action may proceed: the gate is off, or the user
+     * approved within the window. Blocks the calling thread, which is
+     * always a bridge worker thread, never the UI.
+     */
+    fun await(context: Context, label: String): Boolean {
+        if (!enabled(context)) return true
+        val id = ids.incrementAndGet()
+        val p = Pending(CountDownLatch(1))
+        synchronized(pending) { pending[id] = p }
+        Notifier.approval(context, id, label)
+        val answered = try {
+            p.latch.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            false
+        }
+        synchronized(pending) { pending.remove(id) }
+        Notifier.cancelApproval(context, id)
+        return answered && p.approved
+    }
+
+    fun decide(id: Int, approved: Boolean) {
+        val p = synchronized(pending) { pending[id] } ?: return
+        p.approved = approved
+        p.latch.countDown()
+    }
+}
