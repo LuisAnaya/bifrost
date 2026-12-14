@@ -1871,16 +1871,19 @@ class MainActivity : Activity() {
         if (updatesBusy) return
         updatesBusy = true
         updatesStatus?.text = "Checking…"
-        Updater.fetch { stable, tests, error ->
+        Updater.fetch { stable, stables, tests, error ->
             runOnUiThread {
                 updatesBusy = false
-                renderUpdates(stable, tests, error)
+                renderUpdates(stable, stables, tests, error)
             }
         }
     }
 
     private fun renderUpdates(
-        stable: Updater.Build?, tests: List<Updater.Build>, error: String?
+        stable: Updater.Build?,
+        stables: List<Updater.Build>,
+        tests: List<Updater.Build>,
+        error: String?
     ) {
         val body = updatesBody ?: return
         body.removeAllViews()
@@ -1897,24 +1900,25 @@ class MainActivity : Activity() {
             updatesStatus?.text = "${tests.size} test build(s) available"
             for (build in tests) body.addView(updateBuildRow(build))
         } else {
+            // Every stable release is listed (Luis, 2026-12-14), not
+            // just the newest: the card doubles as the version
+            // history. Older rows say plainly that Android refuses a
+            // downgrade install; the installed one is marked.
             if (stable == null) {
                 updatesStatus?.text = "No stable release found."
                 return
             }
-            if (Updater.isNewer(stable, this)) {
-                updatesStatus?.text = "Update available"
-                body.addView(updateBuildRow(stable))
-            } else if (Updater.isAheadOf(stable, this)) {
-                // Ahead of stable: the installed build is newer than
-                // any stable release, which means it came from the
-                // Tests channel. Calling it "the latest stable" would
-                // be false; name the real stable version instead.
-                updatesStatus?.text =
-                    "Ahead of the latest stable (${stable.versionName ?: stable.tag}): this is a test build."
-            } else {
-                updatesStatus?.text =
-                    "You are on the latest stable (${Updater.installedVersionName(this)})."
+            updatesStatus?.text = when {
+                Updater.isNewer(stable, this) -> "Update available"
+                Updater.isAheadOf(stable, this) ->
+                    "Ahead of the latest stable " +
+                        "(${stable.versionName ?: stable.tag}): " +
+                        "this is a test build."
+                else ->
+                    "You are on the latest stable " +
+                        "(${Updater.installedVersionName(this)})."
             }
+            for (build in stables) body.addView(updateBuildRow(build))
         }
     }
 
@@ -1936,6 +1940,11 @@ class MainActivity : Activity() {
         val installable = Updater.isInstallable(build, this)
         val meta = StringBuilder(build.sizeText())
         build.versionCode?.let { meta.append(" · versionCode ").append(it) }
+        if (build.versionCode != null &&
+            build.versionCode == Updater.installedVersionCode(this)
+        ) {
+            meta.append(" · installed")
+        }
         if (!installable) {
             meta.append(" · older than your current version, Android will refuse it")
         }

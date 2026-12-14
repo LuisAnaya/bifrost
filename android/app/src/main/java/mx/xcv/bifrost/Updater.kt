@@ -151,7 +151,9 @@ object Updater {
      * the latest stable build (or null), the test builds (newest first),
      * and an error string when the fetch itself failed.
      */
-    fun fetch(callback: (Build?, List<Build>, String?) -> Unit) {
+    fun fetch(
+        callback: (Build?, List<Build>, List<Build>, String?) -> Unit
+    ) {
         thread(name = "bifrost-updater") {
             try {
                 val conn = URL(RELEASES_URL).openConnection() as HttpURLConnection
@@ -177,11 +179,15 @@ object Updater {
                             )
                         }
                     }
-                val stable = builds.firstOrNull { !it.prerelease }
+                val stables = builds.filter { !it.prerelease }
+                val stable = stables.firstOrNull()
                 val tests = builds.filter { it.prerelease }
-                callback(stable, tests, null)
+                callback(stable, stables, tests, null)
             } catch (e: Exception) {
-                callback(null, emptyList(), e.message ?: "network error")
+                callback(
+                    null, emptyList(), emptyList(),
+                    e.message ?: "network error"
+                )
             }
         }
     }
@@ -310,7 +316,7 @@ object Updater {
         val now = System.currentTimeMillis()
         if (now - prefs.getLong(KEY_LAST_CHECK, 0) < 6 * 60 * 60 * 1000L) return
         prefs.edit().putLong(KEY_LAST_CHECK, now).apply()
-        fetch { stable, _, error ->
+        fetch { stable, _, _, error ->
             if (error != null || stable == null) return@fetch
             if (!isNewer(stable, context)) return@fetch
             if (prefs.getString(KEY_NOTIFIED_TAG, null) == stable.tag) return@fetch
