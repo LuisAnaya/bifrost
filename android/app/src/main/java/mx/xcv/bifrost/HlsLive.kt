@@ -169,7 +169,10 @@ object HlsLive {
 
     private fun logRequest(dir: File, line: String) {
         try {
-            File(dir, "requests.log").appendText(
+            // A sibling of the segment dir: start() wipes the
+            // dir itself, and the log must survive restarts.
+            val target = File(dir.parentFile, "hls-requests.log")
+            target.appendText(
                 "${System.currentTimeMillis()} $line\n"
             )
         } catch (e: Exception) {

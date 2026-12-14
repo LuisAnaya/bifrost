@@ -70,6 +70,7 @@ object CameraClient {
                 "snapshot" -> snapshot(context, host)
                 "stream_url" -> streamUrl(context, host)
                 "show_tv" -> showTv(context, host)
+                "hls_log" -> hlsLog(context)
                 "show_tv_video" -> showTv(context, host, videoOnly = true)
                 "show_tv_stills" -> CameraViewer.start(
                     context, rtspUrl(context, host)
@@ -209,6 +210,21 @@ object CameraClient {
      * on the TV's Cast receiver. The same URL serves the phone
      * and PC targets (live_url).
      */
+    private fun hlsLog(context: Context): JSONObject {
+        val sb = StringBuilder()
+        for (f in listOf(
+            java.io.File(context.cacheDir, "hls/requests.log"),
+            java.io.File(context.cacheDir, "hls-requests.log")
+        )) {
+            if (f.exists()) {
+                sb.append("== ").append(f.path).append(" ==\n")
+                sb.append(f.readText().takeLast(6000)).append('\n')
+            }
+        }
+        if (sb.isEmpty()) sb.append("(no request log found)")
+        return JSONObject().put("ok", true).put("log", sb.toString())
+    }
+
     private fun showTv(
         context: Context, host: String, videoOnly: Boolean = false
     ): JSONObject {
