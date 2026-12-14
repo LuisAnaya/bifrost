@@ -360,12 +360,38 @@ object CameraClient {
             val sdp = sdpBytes.toString(Charsets.UTF_8)
             val audioControl = parseAudioControl(sdp)
                 ?: return error("the stream has no audio track to send to")
+            val videoControl = parseVideoControl(sdp)
+                ?: return error("the stream has no video track")
             val audioUrl = resolveRtspControl(url, audioControl)
+            val videoUrl = resolveRtspControl(url, videoControl)
+            // The backchannel joins the SAME session as the video
+            // stream: a standalone audio session is accepted by
+            // this server family but its audio never reaches the
+            // speaker, so the media session is the carrier.
+            val (videoSetupStatus, videoSetupHeaders, _) = request(
+                "SETUP", videoUrl,
+                mapOf(
+                    "Transport" to
+                        "RTP/AVP/TCP;unicast;interleaved=0-1"
+                )
+            )
+            if (videoSetupStatus !in 200..299) {
+                return JSONObject().put("ok", false)
+                    .put("stage", "video_setup")
+                    .put("status", videoSetupStatus)
+                    .put("error", "the camera refused the video SETUP")
+            }
+            val session = (videoSetupHeaders["session"] ?: "")
+                .substringBefore(";").trim()
+            if (session.isEmpty()) {
+                return error("the camera opened no RTSP session")
+            }
             val (setupStatus, setupHeaders, _) = request(
                 "SETUP", audioUrl,
                 mapOf(
                     "Transport" to
-                        "RTP/AVP/TCP;unicast;interleaved=2-3"
+                        "RTP/AVP/TCP;unicast;interleaved=2-3",
+                    "Session" to session
                 ) + require
             )
             if (setupStatus !in 200..299) {
@@ -379,8 +405,6 @@ object CameraClient {
                             "reachable over the ONVIF backchannel"
                     )
             }
-            val session = (setupHeaders["session"] ?: "")
-                .substringBefore(";").trim()
             // The SETUP answer negotiates the SSRC the camera
             // expects on the backchannel; sending with any other
             // SSRC is silently dropped by this server family.
@@ -389,7 +413,7 @@ object CameraClient {
                 .find(transport)?.groupValues?.get(1)
                 ?.toLongOrNull(16) ?: 0x42L
             val (playStatus, _, _) = request(
-                "PLAY", audioUrl,
+                "PLAY", url,
                 mapOf("Session" to session, "Range" to "npt=0.000-") +
                     require
             )
@@ -398,6 +422,36 @@ object CameraClient {
                     .put("stage", "play")
                     .put("status", playStatus)
                     .put("error", "the camera refused backchannel PLAY")
+            }
+            // The camera now streams video and microphone audio
+            // at us; drain and discard those frames so its send
+            // buffer never stalls the session while we talk.
+            val draining = java.util.concurrent.atomic.AtomicBoolean(true)
+            val drainer = kotlin.concurrent.thread(
+                isDaemon = true, name = "bifrost-talk-drain"
+            ) {
+                val frameHeader = ByteArray(4)
+                try {
+                    while (draining.get()) {
+                        if (!RtspWire.readFully(input, frameHeader, 4)) {
+                            break
+                        }
+                        if (frameHeader[0] != '$'.code.toByte()) {
+                            continue
+                        }
+                        val length =
+                            ((frameHeader[2].toInt() and 0xFF) shl 8) or
+                                (frameHeader[3].toInt() and 0xFF)
+                        if (!RtspWire.readFully(
+                                input, ByteArray(length), length
+                            )
+                        ) {
+                            break
+                        }
+                    }
+                } catch (e: Exception) {
+                    // Socket closed at teardown.
+                }
             }
             // A sustained test tone, G.711 A-law, 20 ms packets.
             val seconds = body.optDouble("seconds", 5.0)
@@ -440,12 +494,24 @@ object CameraClient {
                 timestamp += 160
                 Thread.sleep(18)
             }
+            draining.set(false)
             try {
-                request("TEARDOWN", audioUrl, mapOf("Session" to session))
+                // Raw TEARDOWN: the drainer owns the input side,
+                // so the answer is not read here.
+                output.write(
+                    (
+                        "TEARDOWN $url RTSP/1.0\r\n" +
+                            "CSeq: 99\r\n" +
+                            "Session: $session\r\n\r\n"
+                        ).toByteArray(Charsets.US_ASCII)
+                )
+                output.flush()
             } catch (e: Exception) {
                 // The verdict is already in.
             }
+            drainer.join(500)
             return JSONObject().put("ok", true)
+                .put("video_setup_status", videoSetupStatus)
                 .put("setup_status", setupStatus)
                 .put("play_status", playStatus)
                 .put("packets_sent", packets)
@@ -457,6 +523,19 @@ object CameraClient {
                 // Already closed.
             }
         }
+    }
+
+    private fun parseVideoControl(sdp: String): String? {
+        var inVideo = false
+        for (line in sdp.lines()) {
+            when {
+                line.startsWith("m=video") -> inVideo = true
+                line.startsWith("m=") -> inVideo = false
+                inVideo && line.startsWith("a=control:") ->
+                    return line.removePrefix("a=control:").trim()
+            }
+        }
+        return null
     }
 
     private fun parseAudioControl(sdp: String): String? {
