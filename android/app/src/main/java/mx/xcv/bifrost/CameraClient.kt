@@ -93,6 +93,7 @@ object CameraClient {
                     }
                 )
                 "talk_test" -> talkTest(context, host, body)
+                "audio_raw" -> audioRaw(context, host)
                 "ptz_move" -> ptzMove(context, host, body)
                 "ptz_stop" -> ptzStop(context, host)
                 "presets" -> presets(context, host)
@@ -400,6 +401,118 @@ object CameraClient {
      * evidence, not a guess; many firmwares refuse the SETUP,
      * which means their talk feature is proprietary.
      */
+    /**
+     * Diagnostic: capture one second of the audio track's raw
+     * RTP payloads (the G.711 bytes exactly as the camera sends
+     * them) for offline analysis.
+     */
+    private fun audioRaw(context: Context, host: String): JSONObject {
+        val url = rtspUrl(context, host)
+        val uri = java.net.URI(url)
+        val port = if (uri.port > 0) uri.port else 554
+        val socket = java.net.Socket()
+        try {
+            socket.connect(java.net.InetSocketAddress(uri.host, port), 6_000)
+            socket.soTimeout = 6_000
+            val input = java.io.BufferedInputStream(socket.getInputStream())
+            val output = socket.getOutputStream()
+            var cseq = 0
+            fun request(
+                method: String, target: String,
+                headers: Map<String, String>
+            ): Triple<Int, Map<String, String>, ByteArray> {
+                cseq++
+                val sb = StringBuilder()
+                sb.append("$method $target RTSP/1.0\r\n")
+                sb.append("CSeq: $cseq\r\n")
+                sb.append("User-Agent: Bifrost\r\n")
+                for ((k, v) in headers) sb.append("$k: $v\r\n")
+                sb.append("\r\n")
+                output.write(sb.toString().toByteArray(Charsets.US_ASCII))
+                output.flush()
+                return RtspWire.readResponse(input)
+            }
+            request("OPTIONS", url, emptyMap())
+            val (_, _, sdpBytes) = request(
+                "DESCRIBE", url, mapOf("Accept" to "application/sdp")
+            )
+            val audioControl = parseAudioControl(
+                sdpBytes.toString(Charsets.UTF_8)
+            ) ?: return error("the stream has no audio track")
+            val audioUrl = resolveRtspControl(url, audioControl)
+            val (setupStatus, setupHeaders, _) = request(
+                "SETUP", audioUrl,
+                mapOf(
+                    "Transport" to "RTP/AVP/TCP;unicast;interleaved=2-3"
+                )
+            )
+            if (setupStatus !in 200..299) {
+                return JSONObject().put("ok", false)
+                    .put("stage", "setup").put("status", setupStatus)
+            }
+            val session = (setupHeaders["session"] ?: "")
+                .substringBefore(";").trim()
+            val (playStatus, _, _) = request(
+                "PLAY", audioUrl,
+                mapOf("Session" to session, "Range" to "npt=0.000-")
+            )
+            if (playStatus !in 200..299) {
+                return JSONObject().put("ok", false)
+                    .put("stage", "play").put("status", playStatus)
+            }
+            val collected = java.io.ByteArrayOutputStream()
+            val header = ByteArray(4)
+            val deadline = System.currentTimeMillis() + 5_000
+            while (collected.size() < 8000 &&
+                System.currentTimeMillis() < deadline
+            ) {
+                if (!RtspWire.readFully(input, header, 4)) break
+                if (header[0] != '$'.code.toByte()) break
+                val channel = header[1].toInt() and 0xFF
+                val length = ((header[2].toInt() and 0xFF) shl 8) or
+                    (header[3].toInt() and 0xFF)
+                val payload = ByteArray(length)
+                if (!RtspWire.readFully(input, payload, length)) break
+                if (channel != 2 || payload.size < 12) continue
+                val csrc = payload[0].toInt() and 0x0F
+                var start = 12 + csrc * 4
+                if ((payload[0].toInt() and 0x10) != 0) {
+                    if (payload.size < start + 4) continue
+                    val words = ((payload[start + 2].toInt() and 0xFF)
+                        shl 8) or (payload[start + 3].toInt() and 0xFF)
+                    start += 4 + words * 4
+                }
+                if (start < payload.size) {
+                    collected.write(payload, start, payload.size - start)
+                }
+            }
+            try {
+                output.write(
+                    (
+                        "TEARDOWN $audioUrl RTSP/1.0\r\n" +
+                            "CSeq: 99\r\nSession: $session\r\n\r\n"
+                        ).toByteArray(Charsets.US_ASCII)
+                )
+                output.flush()
+            } catch (e: Exception) {
+                // The capture is already in.
+            }
+            val bytes = collected.toByteArray()
+            return JSONObject().put("ok", true)
+                .put("bytes", bytes.size)
+                .put(
+                    "data_base64",
+                    Base64.encodeToString(bytes, Base64.NO_WRAP)
+                )
+        } finally {
+            try {
+                socket.close()
+            } catch (e: Exception) {
+                // Already closed.
+            }
+        }
+    }
+
     private fun talkTest(
         context: Context, host: String, body: JSONObject
     ): JSONObject {
