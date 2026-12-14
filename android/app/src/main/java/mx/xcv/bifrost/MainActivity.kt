@@ -308,7 +308,10 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 setPadding(0, dp(4), 0, dp(2))
                 isClickable = true
-                setOnClickListener { selectTab(index) }
+                setOnClickListener {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    selectTab(index)
+                }
             }
             val iconWrap = FrameLayout(this).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(52), dp(30))
@@ -631,8 +634,9 @@ class MainActivity : Activity() {
         motionTexts.addView(cameraMotionDetail)
         motionRow.addView(motionTexts)
         cameraMotionSwitch = Switch(this).apply {
-            setOnCheckedChangeListener { _, on ->
+            setOnCheckedChangeListener { v, on ->
                 if (motionSyncing) return@setOnCheckedChangeListener
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 thread {
                     val result = CameraClient.execute(
                         this@MainActivity,
@@ -2211,7 +2215,10 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             setPadding(0, dp(10), 0, dp(2))
-            setOnClickListener { showUpdateChannelSheet() }
+            setOnClickListener {
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                showUpdateChannelSheet()
+            }
         }
         val channelTexts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2239,17 +2246,20 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
         })
         updates.addView(channelRow)
-        updatesStatus = TextView(this).apply {
-            text = "Not checked yet"
-            textSize = 13f
-            setTextColor(textSecondary)
-            setPadding(0, dp(8), 0, 0)
-        }
-        updates.addView(updatesStatus)
         updatesBody = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         updates.addView(updatesBody)
+        // The status lives down here with the button (Luis,
+        // 2026-12-14): with a long list, a "Checking..." at the
+        // top of the card is feedback nobody sees.
+        updatesStatus = TextView(this).apply {
+            text = "Not checked yet"
+            textSize = 13f
+            setTextColor(textSecondary)
+            setPadding(0, dp(10), 0, dp(2))
+        }
+        updates.addView(updatesStatus)
         updates.addView(actionRow(
             icon = R.drawable.ic_refresh,
             title = "Check for updates",
@@ -2356,7 +2366,10 @@ class MainActivity : Activity() {
             val pad = dp((sizeDp - 20) / 2)
             setPadding(pad, pad, pad, pad)
             layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
         }
         return btn
     }
@@ -2381,7 +2394,13 @@ class MainActivity : Activity() {
                 if (primary) accent else cardStroke
             )
             setPadding(dp(14), dp(4), dp(14), dp(4))
-            setOnClickListener(onClick)
+            // Every element answers the tap (Luis, 2026-12-14):
+            // a light haptic tick lives in the shared builders, so
+            // every button built from them has it.
+            setOnClickListener { v ->
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick(v)
+            }
         }
     }
 
@@ -2481,7 +2500,10 @@ class MainActivity : Activity() {
         // shows the passive truth, and tapping the header re-checks on
         // demand.
         header.isClickable = true
-        header.setOnClickListener { onHeaderTap() }
+        header.setOnClickListener {
+            it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            onHeaderTap()
+        }
         header.addView(powerView)
         block.addView(header)
         // The editable value is a tappable line of its own (pencil icon),
@@ -2525,7 +2547,10 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             setPadding(0, dp(8), 0, dp(8))
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
         }
         row.addView(ImageView(this).apply {
             setImageResource(icon)
