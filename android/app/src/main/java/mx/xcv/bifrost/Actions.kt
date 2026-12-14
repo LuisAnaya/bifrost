@@ -183,10 +183,13 @@ object Actions {
             }
             return fail("exec_failed", msg)
         }
-        return ok(
-            JSONObject()
-                .put("stdout", String(result.stdout, Charsets.UTF_8).trim())
-        )
+        // The connection layer appends an rc marker line to shell output;
+        // it is plumbing, not command output, so it never reaches the
+        // typed result.
+        val cleaned = String(result.stdout, Charsets.UTF_8)
+            .replace(Regex("\\n?__BIFROST_RC_\\d+\\s*$"), "")
+            .trim()
+        return ok(JSONObject().put("stdout", cleaned))
     }
 
     private fun isSafeToken(s: String): Boolean =
