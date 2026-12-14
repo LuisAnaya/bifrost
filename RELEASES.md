@@ -3,7 +3,42 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.22.0 — 2026-12-14 (current)
+## 1.23.0 — 2026-12-14 (current)
+
+Agent-first layer 3: typed actions and the UI surface (see
+AGENT-FIRST-SPEC.md). Above the raw shell, the bridge now
+exposes a typed action registry: `describe` (registry api 2)
+publishes, per device, every action with its parameter
+declarations (type, required, allowed values for enums), and
+the new `act` command (POST /act locally, relay kind `act`)
+validates each call before anything runs. Failures answer as
+structured errors with stable codes (unknown_device,
+unknown_action, missing_param, invalid_param,
+device_unavailable, not_found, ui_unavailable, exec_failed,
+internal) instead of free text; successes answer with the
+action's result. The action set covers the Android input
+primitives (key by name or raw code, tap, swipe, text, launch,
+app_stop, screenshot) and wraps every Cast action as `cast.*`
+and every camera action as `camera.*`, translated one to one
+into the existing clients so the typed and raw surfaces cannot
+drift. The camera's configure action stays untyped on purpose:
+pairing carries a password and remains a UI flow. The new `ui`
+command reads the target device's UI hierarchy: by default the
+flat list of actionable elements with bounds and tap centers,
+or the compact nested tree; the `ui_tap` action taps the first
+element whose text, description or id contains a fragment, so
+an agent acts on what it read instead of guessing coordinates
+from a screenshot. Tested end to end before release: registry
+api 2, all three validation errors, key input, Cast volume
+through `act`, a full UI read of the TV launcher, a `ui_tap`
+tab switch, camera PTZ through `act`, and a UI read of the
+host phone.
+
+**Download:** [bifrost-1.23.0.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.23.0/bifrost-1.23.0.apk) (GitHub Releases)
+**SHA-256:** `d6fb3950b835b221fa14bda9e77cbbe6aa820f6202feb0d340e2ad96169afed8`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.22.0 — 2026-12-14
 
 Agent-first layer 2: the bridge learns to speak first (see
 AGENT-FIRST-SPEC.md). Events the bridge detects are queued on
