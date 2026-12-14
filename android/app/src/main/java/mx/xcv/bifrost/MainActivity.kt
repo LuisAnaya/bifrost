@@ -3720,7 +3720,7 @@ class MainActivity : Activity() {
             background = GradientDrawable().apply {
                 setColor(
                     Color.argb(
-                        150,
+                        205,
                         Color.red(cardFill),
                         Color.green(cardFill),
                         Color.blue(cardFill)
@@ -3798,6 +3798,20 @@ class MainActivity : Activity() {
             win.attributes = attrs
         }
         dialog.show()
+        // Re-assert after show: the dialog's own setup can drop
+        // window flags, and with them the blur (Luis, 2026-12-14).
+        val win2 = dialog.window
+        if (win2 != null &&
+            android.os.Build.VERSION.SDK_INT >= 31
+        ) {
+            win2.addFlags(
+                android.view.WindowManager.LayoutParams
+                    .FLAG_BLUR_BEHIND
+            )
+            val attrs2 = win2.attributes
+            attrs2.blurBehindRadius = dp(56)
+            win2.attributes = attrs2
+        }
     }
 
     // The log reads like a terminal (Luis, 2026-12-14): neutral
