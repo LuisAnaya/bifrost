@@ -81,6 +81,8 @@ class MainActivity : Activity() {
     private lateinit var cameraState: TextView
     private lateinit var cameraDetail: TextView
     private lateinit var cameraMotionDetail: TextView
+    private var cameraMotionSwitch: Switch? = null
+    private var motionSyncing = false
     private lateinit var cameraDivider: View
     private lateinit var cameraPaired: LinearLayout
     private lateinit var bleDevicesBox: LinearLayout
@@ -579,74 +581,70 @@ class MainActivity : Activity() {
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(textPrimary)
+            setSingleLine(true)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
         })
         cameraState = deviceState()
         cameraState.setPadding(dp(8), dp(2), 0, 0)
+        cameraState.setSingleLine(true)
         cameraNameRow.addView(cameraState)
         cameraTexts.addView(cameraNameRow)
         cameraDetail = deviceDetail()
         cameraTexts.addView(cameraDetail)
         cameraHeader.addView(cameraTexts)
         cameraPaired.addView(cameraHeader)
+        // One Show button, and it opens the target list, as
+        // before (Luis, 2026-12-14): the remembered target is the
+        // list's first entry, not a separate silent button. The
+        // standalone Test is gone too: saving a pairing probes
+        // first now, and the header state is the standing answer.
         cameraPaired.addView(buttonRow(
             pillButton("Show on device", primary = true) {
-                runCameraTarget(lastCameraTarget())
-            },
-            pillButton("Other target") {
                 showCameraTargetsSheet()
-            }
-        ))
-        cameraPaired.addView(buttonRow(
-            pillButton("Test") {
-                thread {
-                    val result = CameraClient.execute(
-                        this@MainActivity,
-                        org.json.JSONObject().put("action", "info")
-                    )
-                    runOnUiThread {
-                        if (result.optBoolean("ok")) {
-                            val label = listOfNotNull(
-                                result.optString("manufacturer", "")
-                                    .ifBlank { null },
-                                result.optString("model", "")
-                                    .ifBlank { null }
-                            ).joinToString(" ")
-                            if (label.isNotBlank()) {
-                                getSharedPreferences(
-                                    "bifrost_camera", MODE_PRIVATE
-                                ).edit().putString("label", label).apply()
-                            }
-                            log("Camera answered: $label.")
-                        } else {
-                            log(
-                                "Camera test failed: " +
-                                    result.optString("error", "")
-                            )
-                        }
-                        refreshStatus()
-                    }
-                }
             },
             pillButton("Change camera") {
                 showCameraPairingSheet()
             }
         ))
-        cameraPaired.addView(buttonRow(
-            pillButton("Motion alerts") {
+        // Motion alerts as a toggle, not a button (Luis,
+        // 2026-12-14): the switch IS the state.
+        val motionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(10), 0, dp(4))
+        }
+        val motionTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        motionTexts.addView(TextView(this).apply {
+            text = "Motion alerts"
+            textSize = 15f
+            setTextColor(textPrimary)
+        })
+        cameraMotionDetail = deviceDetail()
+        motionTexts.addView(cameraMotionDetail)
+        motionRow.addView(motionTexts)
+        cameraMotionSwitch = Switch(this).apply {
+            setOnCheckedChangeListener { _, on ->
+                if (motionSyncing) return@setOnCheckedChangeListener
                 thread {
-                    val action = if (CameraEvents.isRunning()) {
-                        "events_stop"
-                    } else {
-                        "events_start"
-                    }
                     val result = CameraClient.execute(
                         this@MainActivity,
-                        org.json.JSONObject().put("action", action)
+                        org.json.JSONObject().put(
+                            "action",
+                            if (on) "events_start" else "events_stop"
+                        )
                     )
                     runOnUiThread {
                         if (result.optBoolean("ok")) {
                             log(
-                                if (action == "events_start") {
+                                if (on) {
                                     "Camera motion alerts on."
                                 } else {
                                     "Camera motion alerts off."
@@ -662,9 +660,9 @@ class MainActivity : Activity() {
                     }
                 }
             }
-        ))
-        cameraMotionDetail = deviceDetail()
-        cameraPaired.addView(cameraMotionDetail)
+        }
+        motionRow.addView(cameraMotionSwitch)
+        cameraPaired.addView(motionRow)
         cameraPaired.addView(buttonRow(
             pillButton("Forget camera", danger = true) {
                 confirm(
@@ -907,35 +905,6 @@ class MainActivity : Activity() {
                     } else {
                         "Nothing recognizable in that paste."
                     }
-                }
-            ))
-            sheet.addView(TextView(this).apply {
-                text = "Bridge token, generated by this phone. " +
-                    "Give it to your agent:"
-                textSize = 13f
-                setTextColor(textSecondary)
-                setPadding(0, dp(12), 0, 0)
-            })
-            val tokenText = Connections.token(this@MainActivity)
-            sheet.addView(TextView(this).apply {
-                text = tokenText
-                textSize = 13f
-                typeface = Typeface.MONOSPACE
-                setTextColor(textPrimary)
-                setTextIsSelectable(true)
-                setPadding(0, dp(6), 0, 0)
-            })
-            sheet.addView(buttonRow(
-                pillButton("Copy token") {
-                    val cm = getSystemService(
-                        android.content.ClipboardManager::class.java
-                    )
-                    cm?.setPrimaryClip(
-                        android.content.ClipData.newPlainText(
-                            "bifrost token", tokenText
-                        )
-                    )
-                    status.text = "Token copied."
                 }
             ))
             status = TextView(this).apply {
@@ -2541,8 +2510,16 @@ class MainActivity : Activity() {
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(textPrimary)
+            // The name gives way, never the state (Luis, 2026-12-14):
+            // CONNECTED must not wrap under a long device name.
+            setSingleLine(true)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
         })
         state.setPadding(dp(8), dp(2), 0, 0)
+        state.setSingleLine(true)
         nameRow.addView(state)
         texts.addView(nameRow)
         texts.addView(detail)
@@ -2891,9 +2868,15 @@ class MainActivity : Activity() {
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(textPrimary)
+                setSingleLine(true)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
             })
             val stateView = deviceState()
             stateView.setPadding(dp(8), dp(2), 0, 0)
+            stateView.setSingleLine(true)
             stateView.text = if (isConnected) "CONNECTED" else "PAIRED"
             stateView.setTextColor(green)
             nameRow.addView(stateView)
@@ -3558,6 +3541,11 @@ class MainActivity : Activity() {
                     .joinToString(" · ")
                 if (::cameraMotionDetail.isInitialized) {
                     cameraMotionDetail.text = CameraEvents.statusSummary()
+                }
+                cameraMotionSwitch?.let { sw ->
+                    motionSyncing = true
+                    sw.isChecked = CameraEvents.isRunning()
+                    motionSyncing = false
                 }
             }
         }
