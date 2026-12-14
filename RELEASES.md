@@ -3,7 +3,57 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.24.0 — 2026-12-14 (current)
+## 1.26.12 — 2026-12-14 (current)
+
+The UX pass (PR #14), iterated live with the owner. All eight
+audit findings: the camera pairing sheet probes before it saves
+(and keeps the label), camera discovery runs when the sheet
+opens, BLE pairing asks for its permission in place, one relay
+setup sheet (URL and key together, validated, enabled in one
+action), device Test buttons replaced by header taps, the
+camera viewer remembers its target, permission round trips
+confirm themselves on return, and the server restores itself
+after an app update (MY_PACKAGE_REPLACED), so an update no
+longer leaves the bridge down. On top of the audit: crowded
+camera buttons fixed (two per row, then one Show button that
+opens the target list, as before), the standalone camera Test
+removed, motion alerts became a toggle, iconography adopted
+throughout (an icon-only power button starts and stops the
+server and connects and disconnects each device, eye and copy
+icons ride the token and key rows, a pencil toggles the
+encryption key between read-only and editable), the Relay tab
+shows the address as text instead of a second editor, the
+setup form lost its redundant bridge token display and its
+paste-a-configuration field, the Updates card lists every
+stable release (the installed one marked, older ones labelled
+as not installable over a newer build), every tappable element
+answers with a light haptic, the update status text sits next
+to its button, and a spacing pass gives the cards and rows
+room to breathe. Freeze fix: the ADB library's connect waits
+forever by default (Long.MAX_VALUE); connections now carry a
+6-second library timeout and every connect runs under a
+deadline that force-closes on expiry, and device links are
+manual only (no auto-probe on resume, no auto-restore on
+start), so a powered-off TV can no longer wedge the app.
+
+**Download:** [bifrost-1.26.12.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.26.12/bifrost-1.26.12.apk) (GitHub Releases)
+**SHA-256:** `8f0f2df9273056bee4b3fa34e794e610313015532e30f63726707e84e2fb563d`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.25.0 — 2026-12-14
+
+Paired-device events (PR #12). Pairing a Bluetooth device
+emits ble.paired and pairing a camera emits camera.paired
+through the Layer 2 event surface, so the agent learns about
+new hardware the moment it is paired and can research what
+it is and what it exposes. Android and TV pairing emit
+nothing: that class is fully self-describing over ADB.
+
+**Download:** [bifrost-1.25.0.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.25.0/bifrost-1.25.0.apk) (GitHub Releases)
+**SHA-256:** `2b9cf268bc4696b0387e609692065a645ea3a72652bd249528bc16065dc59c49`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.24.0 — 2026-12-14
 
 Agent-first layers 4 to 8, the updater ordering fix, and BLE
 device pairing (see AGENT-FIRST-SPEC.md). Senses: the bridge
