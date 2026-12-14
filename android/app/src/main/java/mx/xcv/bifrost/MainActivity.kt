@@ -842,7 +842,6 @@ class MainActivity : Activity() {
     private fun showRelaySetupSheet() {
         lateinit var urlField: EditText
         lateinit var keyField: EditText
-        lateinit var pasteField: EditText
         lateinit var status: TextView
         val dialog = bottomSheet("Set up the relay") { sheet ->
             sheet.addView(TextView(this).apply {
@@ -861,52 +860,6 @@ class MainActivity : Activity() {
             )
             keyField.setText(Connections.relayKey(this@MainActivity))
             sheet.addView(keyField)
-            pasteField = sheetField(
-                "Or paste a configuration block (url=..., key=...)"
-            )
-            sheet.addView(pasteField)
-            sheet.addView(buttonRow(
-                pillButton("Fill from paste") {
-                    var filled = 0
-                    for (raw in pasteField.text.toString().lines()) {
-                        val line = raw.trim()
-                        val lower = line.lowercase()
-                        when {
-                            lower.startsWith("url=") ||
-                                lower.startsWith("relay=") -> {
-                                urlField.setText(
-                                    line.substringAfter('=').trim()
-                                )
-                                filled++
-                            }
-                            lower.startsWith("key=") ||
-                                lower.startsWith("e2e=") -> {
-                                keyField.setText(
-                                    line.substringAfter('=').trim()
-                                )
-                                filled++
-                            }
-                            line.startsWith("https://") -> {
-                                urlField.setText(line)
-                                filled++
-                            }
-                            line.length >= 40 &&
-                                line.all {
-                                    it.isLetterOrDigit() ||
-                                        it in "+/=_-"
-                                } -> {
-                                keyField.setText(line)
-                                filled++
-                            }
-                        }
-                    }
-                    status.text = if (filled > 0) {
-                        "Filled from the paste. Review, then save."
-                    } else {
-                        "Nothing recognizable in that paste."
-                    }
-                }
-            ))
             status = TextView(this).apply {
                 textSize = 13f
                 setTextColor(textSecondary)
