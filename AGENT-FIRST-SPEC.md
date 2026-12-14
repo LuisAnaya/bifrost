@@ -44,8 +44,7 @@ queued). First event set: device connected / disconnected (sustained,
 reusing the connection watchdog's 60 s rule, so the agent and the owner
 hear the same story), camera motion (debounced to one per 60 s; only
 where the firmware delivers ONVIF events at all), live stream started /
-stopped, service started / stopped (a restricted Direct Boot start queues
-its event and delivers it after unlock, with its original timestamp).
+stopped, service started / stopped.
 `describe` exposes the event surface: pending-on-device count and the
 event type list.
 

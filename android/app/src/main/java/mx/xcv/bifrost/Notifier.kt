@@ -140,7 +140,7 @@ object Notifier {
     }
 
     /** The persistent foreground-service notification: name and state only. */
-    fun statusNotification(context: Context, restricted: Boolean): Notification {
+    fun statusNotification(context: Context): Notification {
         ensureChannels(context)
         val open = openAppIntent(context)
         val stop = PendingIntent.getService(
@@ -150,7 +150,7 @@ object Notifier {
         )
         return Notification.Builder(context, CH_STATUS)
             .setContentTitle("Bifröst")
-            .setContentText(if (restricted) "Locked mode" else "Active")
+            .setContentText("Active")
             .setSmallIcon(R.drawable.ic_nav_status)
             .setContentIntent(open)
             .addAction(Notification.Action.Builder(null as Icon?, "Open", open).build())

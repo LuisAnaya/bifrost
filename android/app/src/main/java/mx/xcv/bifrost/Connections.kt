@@ -51,7 +51,6 @@ object Connections {
     // rather than breaking the app.
 
     private const val KEYSTORE_ALIAS = "bifrost_secrets_v1"
-    private const val KEYSTORE_ALIAS_DE = "bifrost_secrets_de_v1"
 
     private fun keystoreKey(alias: String = KEYSTORE_ALIAS): java.security.Key? {
         return try {
@@ -216,23 +215,9 @@ object Connections {
         return null
     }
 
-    private fun deSecretPut(context: Context, name: String, value: String) =
-        secretPut(DirectBoot.dePrefs(context), KEYSTORE_ALIAS_DE, name, value)
-
-    private fun deSecretGet(context: Context, name: String): String? =
-        secretGet(DirectBoot.dePrefs(context), KEYSTORE_ALIAS_DE, name)
-
     // --- settings -----------------------------------------------------------
 
     fun token(context: Context): String {
-        // With Direct Boot on, the token lives in device-protected storage
-        // so the restricted pre-unlock mode can authenticate to the relay.
-        if (DirectBoot.isEnabled(context)) {
-            deSecretGet(context, "token")?.let { return it }
-            val generated = newToken()
-            deSecretPut(context, "token", generated)
-            return generated
-        }
         secretGet(context, "token")?.let { return it }
         val generated = newToken()
         secretPut(context, "token", generated)
@@ -247,28 +232,7 @@ object Connections {
 
     fun regenerateToken(context: Context): String {
         prefs(context).edit().remove("token").remove("sec_token").apply()
-        DirectBoot.dePrefs(context).edit().remove("token").remove("sec_token").apply()
         return token(context)
-    }
-
-    /**
-     * Toggle Direct Boot, migrating the bridge token between credential-
-     * protected storage (off) and device-protected storage (on), and
-     * mirroring the relay settings the restricted mode needs.
-     */
-    fun setDirectBoot(context: Context, on: Boolean) {
-        if (on) {
-            val current = secretGet(context, "token") ?: token(context)
-            deSecretPut(context, "token", current)
-            DirectBoot.mirrorRelay(context, relayEnabled(context), relayUrl(context))
-            DirectBoot.setFlag(context, true)
-        } else {
-            val current = deSecretGet(context, "token")
-            if (current != null) secretPut(context, "token", current)
-            DirectBoot.dePrefs(context).edit()
-                .remove("token").remove("sec_token").apply()
-            DirectBoot.setFlag(context, false)
-        }
     }
 
     fun tvEndpoint(context: Context): String =
@@ -601,28 +565,17 @@ object Connections {
     // --- cloud relay settings ----------------------------------------------
 
     fun relayEnabled(context: Context): Boolean =
-        if (DirectBoot.isEnabled(context)) {
-            DirectBoot.mirroredRelayEnabled(context)
-        } else {
-            prefs(context).getBoolean("relay_enabled", false)
-        }
+        prefs(context).getBoolean("relay_enabled", false)
 
     fun setRelayEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean("relay_enabled", enabled).apply()
-        DirectBoot.mirrorRelay(context, enabled, relayUrl(context))
     }
 
     fun relayUrl(context: Context): String =
-        if (DirectBoot.isEnabled(context)) {
-            DirectBoot.mirroredRelayUrl(context)
-        } else {
-            prefs(context).getString("relay_url", "") ?: ""
-        }
+        prefs(context).getString("relay_url", "") ?: ""
 
     fun setRelayUrl(context: Context, url: String) {
-        val value = url.trim()
-        prefs(context).edit().putString("relay_url", value).apply()
-        DirectBoot.mirrorRelay(context, relayEnabled(context), value)
+        prefs(context).edit().putString("relay_url", url.trim()).apply()
     }
 
     fun relayKey(context: Context): String =
