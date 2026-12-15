@@ -59,7 +59,7 @@ object EventOutbox {
         // Layer 6: watchers react to events. This runs after the event
         // is safely queued; Automation guards against watcher loops.
         try {
-            Automation.onEvent(context, type, device)
+            Automation.onEvent(context, type, device, data)
         } catch (e: Exception) {
             // A watcher failure never breaks the event itself.
         }

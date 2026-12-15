@@ -14,7 +14,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * command once at a time; watchers run one when a bridge event fires;
  * both go through the queue: when the command's target device is
  * asleep or disconnected, the command waits (30 minutes by default)
- * and runs when the device returns, instead of failing. The bridge
+ * and runs when the device returns, instead of failing. A watcher
+ * may carry a match object: key/value pairs the event's data must
+ * equal (compared by string form) for the watcher to fire, so one
+ * event type can drive different commands per state. The bridge
  * watchdog calls tick() every 15 seconds. Watcher executions never
  * re-trigger watchers, and each watcher fires at most once per 30
  * seconds. Every execution lands in the layer-7 audit log.
@@ -250,7 +253,33 @@ object Automation {
     // Watchers: called from the event outbox on every emit.
     // ------------------------------------------------------------------
 
-    fun onEvent(context: Context, type: String, device: String?) {
+    /**
+     * Every pair in the watcher's match must be present in the
+     * event's data with an equal value, compared by string form so
+     * strings, numbers and booleans all match the way they are
+     * written in JSON.
+     */
+    private fun matchesData(
+        match: JSONObject,
+        data: JSONObject?
+    ): Boolean {
+        if (data == null) return match.length() == 0
+        val keys = match.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val expected = match.opt(key) ?: return false
+            val actual = data.opt(key) ?: return false
+            if (expected.toString() != actual.toString()) return false
+        }
+        return true
+    }
+
+    fun onEvent(
+        context: Context,
+        type: String,
+        device: String?,
+        data: JSONObject? = null
+    ) {
         if (watcherDepth.get() > 0) return
         val watchers = items(read(context, "watchers"))
         val now = System.currentTimeMillis()
@@ -259,6 +288,8 @@ object Automation {
             if (watcher.optString("on") != type) continue
             val wanted = watcher.optString("device")
             if (wanted.isNotBlank() && wanted != device) continue
+            val match = watcher.optJSONObject("match")
+            if (match != null && !matchesData(match, data)) continue
             if (now - watcher.optLong("last_fired") <
                 WATCHER_MIN_INTERVAL_MS
             ) {
@@ -386,6 +417,15 @@ object Automation {
                     .put("command", cmd)
                 if (body.has("device")) {
                     entry.put("device", body.optString("device"))
+                }
+                if (body.has("match")) {
+                    val match = body.optJSONObject("match")
+                        ?: return Actions.fail(
+                            "invalid_param",
+                            "match must be an object of key/value pairs",
+                            "match"
+                        )
+                    entry.put("match", match)
                 }
                 val watchers = read(context, "watchers")
                 watchers.put(entry)
