@@ -3,7 +3,35 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.29.5 — 2026-12-15 (current)
+## 1.30.1 — 2026-12-15 (current)
+
+Exact alarms for schedules and a self-healing relay poll
+(PR #18).
+
+Schedules now arm an exact alarm for their minute
+(setExactAndAllowWhileIdle, with a plain alarm as fallback),
+so a scheduled command fires on time even while the phone
+sleeps; the periodic check remains as a backstop. The
+exact-alarm permission is offered in More, Permissions, and
+the alarm re-arms itself after every firing and whenever
+the schedule set changes.
+
+The relay poll heals itself: when connectivity returns it
+polls immediately instead of waiting out its sleep, and a
+watchdog restarts the loop when no poll has succeeded for
+over 90 seconds (the restart is written to the audit log).
+
+Fixed: commands addressed by id over the relay (cancelling
+a schedule or a watcher, for example) were silently
+ignored, because the relay client overwrote the payload's
+id field with its own row id. The row id is now only
+exposed when the payload carries no id of its own.
+
+**Download:** [bifrost-1.30.1.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.30.1/bifrost-1.30.1.apk) (GitHub Releases)
+**SHA-256:** `c2111855b71814115d20c533d89b8d49d8d83147e121461e5d297c107c0369f1`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.29.5 — 2026-12-15
 
 Layer 9: serial links (PR #17). Bifröst can hold byte-stream
 sessions with devices the user paired, over two transports:
