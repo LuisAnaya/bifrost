@@ -120,6 +120,7 @@ class MainActivity : Activity() {
     private var listenerPermState: TextView? = null
     private var blePermState: TextView? = null
     private var notifEventsState: TextView? = null
+    private var presenceState: TextView? = null
     private var approvalsState: TextView? = null
     private var updatesBody: LinearLayout? = null
     private var updatesStatus: TextView? = null
@@ -140,6 +141,7 @@ class MainActivity : Activity() {
     private val REQ_NOTIFICATIONS = 4102
     private val REQ_BLE = 4103
     private val REQ_NEARBY_WIFI = 4104
+    private val REQ_LOCATION = 4105
     private var blePermRetry: (() -> Unit)? = null
     private var wifiPermRetry: (() -> Unit)? = null
     private var permSnapshot: Map<String, Boolean>? = null
@@ -1811,6 +1813,109 @@ class MainActivity : Activity() {
         }
         onOff(notifEventsState, Senses.notificationsEnabled(this))
         onOff(approvalsState, ApprovalGate.enabled(this))
+        presenceState?.apply {
+            if (!Presence.homeSet(this@MainActivity)) {
+                text = "Not set"
+                setTextColor(amber)
+            } else {
+                val s = Presence.state(this@MainActivity)
+                text = when (s) {
+                    "home" -> "Home"
+                    "away" -> "Away"
+                    else -> "Unknown"
+                }
+                setTextColor(if (s == "home") green else amber)
+            }
+        }
+    }
+
+    private fun showPresenceSheet() {
+        bottomSheet("Home network") { sheet ->
+            val label = Presence.homeLabel(this@MainActivity)
+            sheet.addView(TextView(this@MainActivity).apply {
+                text = if (label != null) {
+                    "Home: $label"
+                } else {
+                    "Presence is derived from the Wi-Fi network you mark " +
+                        "as home. Only the home or away state is reported."
+                }
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(6), 0, dp(6))
+            })
+            val (ssid, _) = Presence.currentWifi(this@MainActivity)
+            val markRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                setPadding(0, dp(12), 0, dp(12))
+                setOnClickListener {
+                    it.performHapticFeedback(
+                        android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                    )
+                    if (!Presence.locationGranted(this@MainActivity)) {
+                        requestPermissions(
+                            arrayOf(
+                                android.Manifest.permission
+                                    .ACCESS_FINE_LOCATION
+                            ),
+                            REQ_LOCATION
+                        )
+                        logError(
+                            "Location permission is needed to read the " +
+                                "network name. Grant it and tap again."
+                        )
+                    } else {
+                        val marked = Presence.markHome(this@MainActivity)
+                        if (marked != null) {
+                            logOk("Home network marked: $marked")
+                            refreshPermissions()
+                            activeSheet?.dismiss()
+                        } else {
+                            logError("Connect to your home Wi-Fi first.")
+                        }
+                    }
+                }
+            }
+            markRow.addView(TextView(this@MainActivity).apply {
+                text = if (ssid != null) {
+                    "Mark \"$ssid\" as home"
+                } else {
+                    "Mark current network as home"
+                }
+                textSize = 15f
+                setTextColor(textPrimary)
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
+            })
+            sheet.addView(markRow)
+            if (label != null) {
+                val clearRow = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    setPadding(0, dp(12), 0, dp(12))
+                    setOnClickListener {
+                        it.performHapticFeedback(
+                            android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                        )
+                        Presence.clearHome(this@MainActivity)
+                        refreshPermissions()
+                        activeSheet?.dismiss()
+                    }
+                }
+                clearRow.addView(TextView(this@MainActivity).apply {
+                    text = "Clear home network"
+                    textSize = 15f
+                    setTextColor(textPrimary)
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                    )
+                })
+                sheet.addView(clearRow)
+            }
+        }
     }
 
     private fun showUpdateChannelSheet() {
@@ -2299,6 +2404,14 @@ class MainActivity : Activity() {
                 )
                 refreshPermissions()
             }
+        ))
+        permissionsCard.addView(divider())
+        presenceState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_info,
+            title = "Home network",
+            subtitleView = presenceState,
+            onClick = { showPresenceSheet() }
         ))
 
         val updates = card(root, "UPDATES")
