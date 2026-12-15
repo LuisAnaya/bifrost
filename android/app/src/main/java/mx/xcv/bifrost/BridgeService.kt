@@ -30,6 +30,7 @@ class BridgeService : Service() {
             // the watchdog's 15-second cadence.
             Senses.tick(applicationContext)
             Automation.tick(applicationContext)
+            RelayClient.restartIfStalled(applicationContext)
             BleClient.tick()
             watchdogHandler.postDelayed(this, 15_000)
         }
@@ -64,6 +65,9 @@ class BridgeService : Service() {
             // activity surfaces this through the server status.
         }
         RelayClient.start(applicationContext)
+        // Re-arm the exact alarm for the earliest pending
+        // schedule (service restarts must not lose it).
+        ScheduleAlarms.armNext(applicationContext)
         // The camera motion monitor restores itself from its
         // persisted intent (Luis, 2026-12-14): updates and restarts
         // must not silently turn it off. This is not a device link;
