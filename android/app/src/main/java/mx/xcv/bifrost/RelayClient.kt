@@ -1,6 +1,8 @@
 package mx.xcv.bifrost
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -31,6 +33,15 @@ object RelayClient {
     private var worker: Thread? = null
     private var idleCycles = 0
 
+    /** The loop's sleeps wait on this so a kick can cut them short. */
+    private val wakeMonitor = Object()
+
+    private var netManager: ConnectivityManager? = null
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var lastRestartAt: Long = 0L
+
     @Volatile
     var status: String = "off"
         private set
@@ -42,6 +53,67 @@ object RelayClient {
 
     fun healthy(): Boolean =
         running.get() && System.currentTimeMillis() - lastPollOkAt < 20_000L
+
+    /** Wake the poll loop now, cutting its current sleep short. */
+    fun kick() {
+        synchronized(wakeMonitor) { wakeMonitor.notifyAll() }
+    }
+
+    /**
+     * Watchdog hook: the relay is enabled and the loop is running
+     * but no poll has succeeded for over 90 seconds, so restart
+     * the loop. A wedged thread recovers here. A dead network
+     * does not (the loop keeps retrying either way, and the
+     * network callback polls the moment connectivity returns),
+     * and a frozen process cannot run this at all.
+     */
+    fun restartIfStalled(context: Context) {
+        if (!isEnabled(context) || !running.get()) return
+        if (lastPollOkAt == 0L) return
+        val now = System.currentTimeMillis()
+        if (now - lastPollOkAt < 90_000L) return
+        if (now - lastRestartAt < 60_000L) return
+        lastRestartAt = now
+        Audit.record(
+            context, "relay",
+            "poll stalled over 90 s, loop restarted", false
+        )
+        stop()
+        start(context)
+    }
+
+    private fun watchNetwork(context: Context) {
+        if (netCallback != null) return
+        try {
+            val cm = context.getSystemService(
+                ConnectivityManager::class.java
+            ) ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    // Connectivity returned: poll now instead of
+                    // waiting out the current sleep or backoff.
+                    kick()
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            netManager = cm
+            netCallback = cb
+        } catch (e: Exception) {
+            // Best-effort: the polling cadence is unchanged
+            // without it.
+        }
+    }
+
+    private fun unwatchNetwork() {
+        try {
+            val cb = netCallback
+            if (cb != null) netManager?.unregisterNetworkCallback(cb)
+        } catch (e: Exception) {
+            // Already unregistered.
+        }
+        netCallback = null
+        netManager = null
+    }
 
     fun isEnabled(context: Context): Boolean = Connections.relayEnabled(context)
 
@@ -61,10 +133,12 @@ object RelayClient {
         if (running.getAndSet(true)) return
         val appContext = context.applicationContext
         worker = thread(name = "bifrost-relay") { loop(appContext) }
+        watchNetwork(appContext)
     }
 
     fun stop() {
         running.set(false)
+        unwatchNetwork()
         worker?.interrupt()
         worker = null
         status = "off"
@@ -124,7 +198,15 @@ object RelayClient {
                         status = "polling"
                         continue
                     }
-                    command = JSONObject(plain).put("id", id)
+                    val parsed = JSONObject(plain)
+                    // The relay row id is metadata, not payload: only
+                    // expose it when the payload carries no id of its
+                    // own. Payload ids (an automation schedule id, for
+                    // example) belong to the command and must survive
+                    // the trip intact; overwriting them broke every
+                    // id-addressed command over the relay.
+                    command = if (parsed.has("id")) parsed
+                        else parsed.put("id", id)
                 }
                 status = "executing ${command.optString("kind")}"
                 val result = execute(context, command)
@@ -146,10 +228,12 @@ object RelayClient {
     }
 
     private fun sleep(ms: Long) {
-        try {
-            Thread.sleep(ms)
-        } catch (e: InterruptedException) {
-            throw e
+        synchronized(wakeMonitor) {
+            try {
+                wakeMonitor.wait(ms)
+            } catch (e: InterruptedException) {
+                throw e
+            }
         }
     }
 

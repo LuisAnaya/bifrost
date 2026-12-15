@@ -210,19 +210,7 @@ object Automation {
         Thread {
             try {
                 val now = System.currentTimeMillis()
-                val schedules = items(read(context, "schedules"))
-                val due = schedules.filter { it.optLong("at") <= now }
-                if (due.isNotEmpty()) {
-                    write(
-                        context, "schedules",
-                        toArray(schedules - due.toSet())
-                    )
-                    for (entry in due) {
-                        entry.optJSONObject("command")?.let { cmd ->
-                            executeOrQueue(context, cmd, "schedule")
-                        }
-                    }
-                }
+                runDueSchedules(context, now)
                 val queue = items(read(context, "queue"))
                 if (queue.isNotEmpty()) {
                     val remaining = mutableListOf<JSONObject>()
@@ -289,6 +277,49 @@ object Automation {
         if (changed) write(context, "watchers", toArray(watchers))
     }
 
+    /** The due-schedule pass, shared by the tick and the alarm. */
+    private fun runDueSchedules(context: Context, now: Long) {
+        val schedules = items(read(context, "schedules"))
+        val due = schedules.filter { it.optLong("at") <= now }
+        if (due.isNotEmpty()) {
+            write(
+                context, "schedules",
+                toArray(schedules - due.toSet())
+            )
+            for (entry in due) {
+                entry.optJSONObject("command")?.let { cmd ->
+                    executeOrQueue(context, cmd, "schedule")
+                }
+            }
+        }
+        ScheduleAlarms.armNext(context)
+    }
+
+    /**
+     * Fire due schedules now, from the exact-alarm receiver. The
+     * watchdog tick remains a backstop; both paths share the
+     * ticking guard so a schedule can never execute twice.
+     */
+    fun fireDue(context: Context) {
+        if (!ticking.compareAndSet(false, true)) return
+        Thread {
+            try {
+                runDueSchedules(context, System.currentTimeMillis())
+            } catch (e: Exception) {
+                // Automation never breaks its caller.
+            } finally {
+                ticking.set(false)
+            }
+        }.start()
+    }
+
+    /** Epoch millis of the earliest pending schedule, or null. */
+    fun nextScheduleAt(context: Context): Long? {
+        val schedules = items(read(context, "schedules"))
+        if (schedules.isEmpty()) return null
+        return schedules.minOf { it.optLong("at") }
+    }
+
     // ------------------------------------------------------------------
     // The automation command itself.
     // ------------------------------------------------------------------
@@ -323,6 +354,7 @@ object Automation {
                 val schedules = read(context, "schedules")
                 schedules.put(entry)
                 write(context, "schedules", schedules)
+                ScheduleAlarms.armNext(context)
                 JSONObject().put("ok", true)
                     .put("id", entry.getString("id"))
                     .put("at", at)
@@ -388,6 +420,7 @@ object Automation {
         val entries = items(read(context, key))
         val remaining = entries.filter { it.optString("id") != id }
         write(context, key, toArray(remaining))
+        if (key == "schedules") ScheduleAlarms.armNext(context)
         return JSONObject().put("ok", true)
             .put("cancelled", entries.size - remaining.size)
     }

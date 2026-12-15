@@ -114,6 +114,7 @@ class MainActivity : Activity() {
     private var overlayPermState: TextView? = null
     private var batteryPermState: TextView? = null
     private var wifiPermState: TextView? = null
+    private var alarmPermState: TextView? = null
     private var micPermState: TextView? = null
     private var installPermState: TextView? = null
     private var listenerPermState: TextView? = null
@@ -1793,6 +1794,7 @@ class MainActivity : Activity() {
                     android.Manifest.permission.NEARBY_WIFI_DEVICES
                 ) == PackageManager.PERMISSION_GRANTED
         )
+        state(alarmPermState, ScheduleAlarms.canScheduleExact(this))
         state(
             micPermState,
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
@@ -2144,6 +2146,30 @@ class MainActivity : Activity() {
                         } catch (e2: Exception) {
                             logError("Could not open battery settings.")
                         }
+                    }
+                }
+            }
+        ))
+        permissionsCard.addView(divider())
+        alarmPermState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_refresh,
+            title = "Exact alarms",
+            subtitleView = alarmPermState,
+            onClick = {
+                if (ScheduleAlarms.canScheduleExact(this@MainActivity)) {
+                    logOk("Exact alarms already granted.")
+                } else if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    try {
+                        startActivity(
+                            Intent(
+                                android.provider.Settings
+                                    .ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    } catch (e: Exception) {
+                        logError("Could not open alarm settings.")
                     }
                 }
             }
