@@ -3,7 +3,25 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.31.1 — 2026-12-15 (current)
+## 1.32.0 — 2026-12-15 (current)
+
+Watchers can match on event data (PR #20).
+
+watch_add accepts an optional match object of key/value
+pairs; the watcher fires only when the event's data
+carries every pair with an equal value, compared by
+string form so strings, numbers and booleans behave as
+written in JSON. Until now a watcher matched only the
+event type and device, so one event type could not drive
+different commands per state: a presence.changed watcher
+can now run one command when the state becomes home and
+another when it becomes away.
+
+**Download:** [bifrost-1.32.0.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.32.0/bifrost-1.32.0.apk) (GitHub Releases)
+**SHA-256:** `c8272f82dec396aba6993222208302a7479b5987aeb16f14d63dfa70a1709380`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.31.1 — 2026-12-15
 
 Agent-first layer 10: activity state and presence (PR #19).
 
