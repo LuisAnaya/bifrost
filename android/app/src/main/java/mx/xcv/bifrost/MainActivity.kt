@@ -1568,6 +1568,15 @@ class MainActivity : Activity() {
             )
             return
         }
+        // A new session starts the walk clean: if a past language
+        // rejection stepped the recognizer down, rebuild it at the
+        // best service with the chosen language back on.
+        if (recognizerKindIndex != 0 || recognizerLangDropped) {
+            recognizerKindIndex = 0
+            recognizerLangDropped = false
+            recognizer?.destroy()
+            recognizer = null
+        }
         listening = true
         startPulse()
         updateComposerButton()
@@ -1615,14 +1624,19 @@ class MainActivity : Activity() {
 
                 override fun onError(error: Int) {
                     // Language rejected by this service: walk down the
-                    // fallback chain (drop the explicit language, then
-                    // the next service) instead of dying on every tap.
+                    // fallback chain (the next services WITH the
+                    // language, then without it) instead of dying.
                     // Error 12 is exactly this, and it is what a service
                     // that cannot do the selected language answers.
                     if ((error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
                             error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) &&
                         listening && stepDownRecognizer()
                     ) {
+                        logWarn(
+                            "Speech: ${Inbox.speechLang(this@MainActivity)} " +
+                                "rejected by ${RecognizerFactory.lastChoice} " +
+                                "(error $error)"
+                        )
                         setComposerStatus(
                             "That speech service can't do your language; switching…",
                             amber
@@ -1684,19 +1698,32 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Fallback chain for language rejections: first retry the current
-     * service without the explicit language, then move to the next
-     * service (asking for the language again), and so on. False when
-     * the chain is exhausted.
+     * Fallback chain for language rejections: walk the remaining
+     * services WITH the chosen language first (another service may
+     * accept it), and only when every service has rejected it, walk
+     * them again without it. The old order dropped the language on
+     * the first service, whose default (English on many phones) then
+     * won the session and stuck for later ones. False when the chain
+     * is exhausted.
      */
     private fun stepDownRecognizer(): Boolean {
+        if (!recognizerLangDropped &&
+            recognizerKindIndex + 1 < recognizerKinds.size
+        ) {
+            recognizerKindIndex++
+            recognizer?.destroy()
+            recognizer = null
+            return true
+        }
         if (!recognizerLangDropped && Inbox.speechLang(this) != "system") {
             recognizerLangDropped = true
+            recognizerKindIndex = 0
+            recognizer?.destroy()
+            recognizer = null
             return true
         }
         if (recognizerKindIndex + 1 < recognizerKinds.size) {
             recognizerKindIndex++
-            recognizerLangDropped = false
             recognizer?.destroy()
             recognizer = null
             return true
@@ -1720,6 +1747,7 @@ class MainActivity : Activity() {
             val lang = Inbox.speechLang(this@MainActivity)
             if (lang != "system" && !recognizerLangDropped) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
             }
         }
 

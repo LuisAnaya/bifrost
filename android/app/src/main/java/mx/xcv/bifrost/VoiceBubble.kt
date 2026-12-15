@@ -349,6 +349,11 @@ object VoiceBubble {
         }
         vibrate(host, 15)
         retried = false
+        // A new user session always starts the walk clean: best
+        // service first, chosen language on. A past rejection must
+        // not poison later sessions.
+        bubbleKindIndex = 0
+        bubbleLangDropped = false
         startSession(host)
     }
 
@@ -387,6 +392,12 @@ object VoiceBubble {
                             error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) &&
                         bubbleStepDown(host)
                     ) {
+                        DeviceLog.add(
+                            "phone",
+                            "Speech: ${Inbox.speechLang(host)} rejected by " +
+                                "${RecognizerFactory.lastChoice} (error $error)",
+                            3
+                        )
                         stopRecognizerOnly()
                         mainHandler.postDelayed({
                             if (listening) startSession(host)
@@ -428,15 +439,28 @@ object VoiceBubble {
         }
     }
 
-    /** Language-rejection fallback: drop the language, then the service. */
+    /**
+     * Language-rejection fallback: walk the remaining services WITH
+     * the chosen language first (another service may accept it),
+     * and only when every service has rejected it, walk them again
+     * without it. Dropping the language first, as the old chain did,
+     * let the first service's default language (English on many
+     * phones) win the session and stick.
+     */
     private fun bubbleStepDown(host: Context): Boolean {
+        if (!bubbleLangDropped &&
+            bubbleKindIndex + 1 < bubbleKinds.size
+        ) {
+            bubbleKindIndex++
+            return true
+        }
         if (!bubbleLangDropped && Inbox.speechLang(host) != "system") {
             bubbleLangDropped = true
+            bubbleKindIndex = 0
             return true
         }
         if (bubbleKindIndex + 1 < bubbleKinds.size) {
             bubbleKindIndex++
-            bubbleLangDropped = false
             return true
         }
         return false
@@ -451,6 +475,7 @@ object VoiceBubble {
             val lang = Inbox.speechLang(host)
             if (lang != "system" && !bubbleLangDropped) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
             }
         }
 
