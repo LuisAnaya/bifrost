@@ -34,14 +34,10 @@ the signing note on that release.)
   TV), then keeps one TLS ADB connection per target.
 - Executes shell commands on the targets and returns stdout/stderr, including
   binary output (screenshots) as base64.
-- Offers a **voice instruction inbox** through the cloud relay: dictate an
-  instruction in the app (or from the floating bubble below) and the agent
-  claims it, executes it and replies; replies can be read aloud.
-- **Floating voice bubble** (optional, Agent settings): a draggable mic that
-  floats over other apps and snaps to the nearest screen edge. Tap it and
-  speak; when you stop, the instruction sends immediately. While listening,
-  a glowing aura wraps the screen edges and reacts to your voice, and light
-  haptic feedback confirms taps, snaps and sends.
+- The cloud relay keeps an **instruction inbox**: encrypted instructions
+  posted to the relay are claimed, executed and answered by an agent. The
+  app ships no composer or voice input of its own; the inbox lives at the
+  relay API level, as an agent channel.
 - **Cast from the share sheet**: Bifröst appears in Android's share sheet
   as "Cast to TV". Share a YouTube link and it plays on the paired TV
   through its YouTube app; share a direct media URL and it loads on the

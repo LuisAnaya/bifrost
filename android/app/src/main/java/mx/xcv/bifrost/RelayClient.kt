@@ -151,16 +151,10 @@ object RelayClient {
                 var command = poll(context)
                 lastPollOkAt = System.currentTimeMillis()
                 if (command == null) {
-                    // Idle cycle: sync the instruction inbox (statuses,
-                    // replies, announcements) on EVERY cycle so a reply is
-                    // picked up within one poll interval (~3 s) instead of
-                    // ~15 s. The fetch is small; commands keep priority.
+                    // Idle cycle: flush queued events on EVERY cycle
+                    // so an event is picked up within one poll interval
+                    // (~3 s). Commands keep priority.
                     idleCycles++
-                    try {
-                        Inbox.sync(context)
-                    } catch (e: Exception) {
-                        // Inbox sync is best-effort; commands keep flowing.
-                    }
                     try {
                         EventOutbox.flush(context)
                     } catch (e: Exception) {
@@ -282,22 +276,6 @@ object RelayClient {
     // ciphertext only and refuses plaintext bodies for this resource.
 
     /** POST /api/instructions with an encrypted envelope; returns the id. */
-    fun postInstruction(context: Context, envelope: JSONObject): String {
-        val body = JSONObject().put("enc", envelope).toString()
-            .toByteArray(Charsets.UTF_8)
-        val conn = open(context, "/api/instructions", "POST")
-        conn.doOutput = true
-        conn.readTimeout = 30000
-        conn.setRequestProperty("Content-Type", "application/json")
-        conn.outputStream.use { it.write(body) }
-        val code = conn.responseCode
-        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.readBytes()?.toString(Charsets.UTF_8) ?: ""
-        if (code !in 200..299) {
-            throw RuntimeException("instructions HTTP $code: ${text.take(120)}")
-        }
-        return JSONObject(text).getString("id")
-    }
 
     /** POST /api/events with an encrypted envelope; returns the id. */
     fun postEvent(context: Context, envelope: JSONObject): String {
@@ -318,18 +296,6 @@ object RelayClient {
     }
 
     /** GET /api/instructions; returns the instructions array, or null. */
-    fun fetchInstructions(context: Context): JSONArray? {
-        return try {
-            val conn = open(context, "/api/instructions?limit=50", "GET")
-            conn.readTimeout = 30000
-            val code = conn.responseCode
-            if (code !in 200..299) return null
-            val text = conn.inputStream?.readBytes()?.toString(Charsets.UTF_8) ?: ""
-            JSONObject(text).optJSONArray("instructions")
-        } catch (e: Exception) {
-            null
-        }
-    }
 
     private fun execute(context: Context, command: JSONObject): JSONObject {
         val resp = executeInner(context, command)
