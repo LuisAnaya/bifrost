@@ -354,6 +354,7 @@ object RelayClient {
             "automation" -> Automation.command(context, command)
             "audit" -> Audit.command(context, command)
             "ble" -> BleClient.command(context, command)
+            "stream" -> StreamLinks.command(context, command)
             "act" -> {
                 val resp = Actions.execute(context, command)
                 val result = resp.optJSONObject("result")

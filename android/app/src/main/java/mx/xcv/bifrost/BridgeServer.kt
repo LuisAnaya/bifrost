@@ -177,6 +177,7 @@ class BridgeServer(private val context: Context) {
             method == "POST" && path == "/automation" -> Automation.command(context, body)
             method == "POST" && path == "/audit" -> Audit.command(context, body)
             method == "POST" && path == "/ble" -> BleClient.command(context, body)
+            method == "POST" && path == "/stream" -> StreamLinks.command(context, body)
             method == "POST" && path == "/panic" -> {
                 // Confirmation is returned first; Panic runs on its own
                 // thread and tears everything down.
@@ -199,7 +200,7 @@ class BridgeServer(private val context: Context) {
         when (path) {
             "/act" -> "act ${body.optString("device")} " +
                 body.optString("action")
-            "/cast", "/camera", "/files", "/ble",
+            "/cast", "/camera", "/files", "/ble", "/stream",
             "/automation", "/audit" ->
                 "${path.removePrefix("/")} ${body.optString("action")}"
             "/ui" -> "ui ${body.optString("device")}"
