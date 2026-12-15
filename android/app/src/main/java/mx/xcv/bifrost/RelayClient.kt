@@ -198,7 +198,15 @@ object RelayClient {
                         status = "polling"
                         continue
                     }
-                    command = JSONObject(plain).put("id", id)
+                    val parsed = JSONObject(plain)
+                    // The relay row id is metadata, not payload: only
+                    // expose it when the payload carries no id of its
+                    // own. Payload ids (an automation schedule id, for
+                    // example) belong to the command and must survive
+                    // the trip intact; overwriting them broke every
+                    // id-addressed command over the relay.
+                    command = if (parsed.has("id")) parsed
+                        else parsed.put("id", id)
                 }
                 status = "executing ${command.optString("kind")}"
                 val result = execute(context, command)
