@@ -20,7 +20,8 @@ object EventOutbox {
         "camera.motion", "camera.live_started", "camera.live_stopped",
         "bridge.service_started", "bridge.service_stopped",
         "phone.notification", "phone.battery", "phone.battery_low",
-        "phone.network", "ble.value", "ble.paired", "camera.paired"
+        "phone.network", "ble.value", "ble.paired", "camera.paired",
+        "link.paired"
     )
 
     private const val PREFS = "bifrost_events"
