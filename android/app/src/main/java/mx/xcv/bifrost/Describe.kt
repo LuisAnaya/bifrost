@@ -143,6 +143,8 @@ object Describe {
             .put("devices", devices)
             .put("events", events)
             .put("senses", Senses.status(context))
+            .put("activity", ActivityState.describe(context))
+            .put("presence", Presence.status(context))
             .put("automation", Automation.status(context))
             .put("ble", BleClient.statusSummary(context))
             .put(

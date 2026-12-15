@@ -29,6 +29,8 @@ class BridgeService : Service() {
             // Layer 4 senses sampling and layer 6 automation share
             // the watchdog's 15-second cadence.
             Senses.tick(applicationContext)
+            Presence.tick(applicationContext)
+            ActivityState.tick(applicationContext)
             Automation.tick(applicationContext)
             RelayClient.restartIfStalled(applicationContext)
             BleClient.tick()

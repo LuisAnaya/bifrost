@@ -169,3 +169,29 @@ future layer can revisit it if the platform opens a embeddable path.
 - Multi-agent support (per-agent tokens, scopes, a single-driver
   arbitration) and relay multi-tenancy live in the product roadmap,
   not in this bridge spec.
+
+## Layer 10: activity and presence — 1.31.0
+
+Two kinds of facts join the registry, both read live and both also
+reported as events on transitions, so an agent reasons about the room
+instead of scraping raw dumps.
+
+Activity (`describe.activity`, per Android device): the screen state
+(awake, asleep, dozing, dreaming), the foreground app's package, and
+the current media session (owning app, playback state, title and
+artist), parsed on-device from the device's own system services. The
+watchdog samples every 45 seconds while a device is linked and emits
+`activity.screen` on screen transitions and `activity.media` when
+the playing item or its state changes (including a final stopped
+event when playback ends). A device that is not linked reports only
+its connection state.
+
+Presence (`describe.presence`): the owner marks the current Wi-Fi
+network as home once (More, Permissions, Home network; reading the
+network's identity needs the location permission, requested at that
+moment). The bridge derives home, away or unknown on-device: home
+the moment the marked network is associated, away only after two
+minutes on any other state, so a brief roam does not flap.
+`presence.changed` events carry only the state and its basis
+(`wifi`); the network's name and address stay on the phone. No GPS
+is used.
