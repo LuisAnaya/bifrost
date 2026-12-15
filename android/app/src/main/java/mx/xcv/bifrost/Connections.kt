@@ -215,6 +215,107 @@ object Connections {
         return null
     }
 
+    // --- paired serial links (Layer 9) --------------------------------------
+    //
+    // Stream targets for StreamLinks: {id, name, transport, host, port,
+    // ssid} for Wi-Fi TCP or {id, name, transport, address, uuid} for
+    // classic Bluetooth. Plain preferences like the BLE list (an
+    // address or host is not a secret); a target's Wi-Fi passphrase,
+    // when one is set, goes through the secret store below.
+
+    fun linkTargets(context: Context): JSONArray {
+        val raw = prefs(context).getString("link_targets", "") ?: ""
+        if (raw.isBlank()) return JSONArray()
+        return try {
+            JSONArray(raw)
+        } catch (e: Exception) {
+            JSONArray()
+        }
+    }
+
+    /** Save a target; an existing target with the same transport and
+     *  endpoint is updated in place and keeps its id. Returns the
+     *  stored record. */
+    fun addLinkTarget(context: Context, target: JSONObject): JSONObject {
+        val list = linkTargets(context)
+        fun sameEndpoint(a: JSONObject, b: JSONObject): Boolean {
+            if (a.optString("transport") != b.optString("transport")) {
+                return false
+            }
+            return when (a.optString("transport")) {
+                "tcp" -> a.optString("host").equals(
+                    b.optString("host"), ignoreCase = true
+                ) && a.optInt("port") == b.optInt("port")
+                "spp" -> a.optString("address").equals(
+                    b.optString("address"), ignoreCase = true
+                )
+                else -> false
+            }
+        }
+        for (i in 0 until list.length()) {
+            val item = list.optJSONObject(i) ?: continue
+            if (sameEndpoint(item, target)) {
+                val merged = JSONObject(item.toString())
+                val keys = target.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    merged.put(k, target.get(k))
+                }
+                list.put(i, merged)
+                prefs(context).edit()
+                    .putString("link_targets", list.toString()).apply()
+                return merged
+            }
+        }
+        if (target.optString("id").isBlank()) {
+            target.put(
+                "id",
+                java.util.UUID.randomUUID().toString().take(8)
+            )
+        }
+        list.put(target)
+        prefs(context).edit()
+            .putString("link_targets", list.toString()).apply()
+        return target
+    }
+
+    fun removeLinkTarget(context: Context, id: String) {
+        val list = linkTargets(context)
+        val kept = JSONArray()
+        for (i in 0 until list.length()) {
+            val item = list.optJSONObject(i) ?: continue
+            if (item.optString("id") != id) kept.put(item)
+        }
+        prefs(context).edit()
+            .putString("link_targets", kept.toString()).apply()
+    }
+
+    /** Resolve a paired link target by id, name, or list index. */
+    fun linkTarget(context: Context, ref: String): JSONObject? {
+        val list = linkTargets(context)
+        ref.trim().toIntOrNull()?.let { idx ->
+            if (idx in 0 until list.length()) {
+                return list.optJSONObject(idx)
+            }
+            return null
+        }
+        for (i in 0 until list.length()) {
+            val item = list.optJSONObject(i) ?: continue
+            if (item.optString("id").equals(ref, ignoreCase = true) ||
+                item.optString("name").equals(ref, ignoreCase = true)
+            ) {
+                return item
+            }
+        }
+        return null
+    }
+
+    fun linkWpa(context: Context, id: String): String? =
+        secretGet(context, "link_wpa_$id")
+
+    fun setLinkWpa(context: Context, id: String, wpa: String) =
+        secretPut(context, "link_wpa_$id", wpa)
+
     // --- settings -----------------------------------------------------------
 
     fun token(context: Context): String {

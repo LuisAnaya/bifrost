@@ -108,6 +108,31 @@ object Describe {
                 )))
         }
 
+        // Paired serial links (Layer 9), one entry each. The stream
+        // actions take the target by id, name or index ("target").
+        val linkList = Connections.linkTargets(context)
+        for (i in 0 until linkList.length()) {
+            val item = linkList.optJSONObject(i) ?: continue
+            val id = item.optString("id")
+            if (id.isBlank()) continue
+            val transport = item.optString("transport")
+            val endpoint = if (transport == "tcp") {
+                "${item.optString("host")}:${item.optInt("port")}"
+            } else {
+                item.optString("address")
+            }
+            devices.put(JSONObject()
+                .put("id", "link:$id")
+                .put("type", "serial_link")
+                .put("name", item.optString("name"))
+                .put("transport", transport)
+                .put("endpoint", endpoint)
+                .put("connected", StreamLinks.isOpen(id))
+                .put("actions", actions(
+                    "stream.open", "stream.send", "stream.close"
+                )))
+        }
+
         val events = JSONObject()
             .put("pending_on_device", EventOutbox.pendingCount(context))
             .put("types", actions(*EventOutbox.TYPES.toTypedArray()))

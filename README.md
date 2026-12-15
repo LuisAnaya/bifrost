@@ -69,6 +69,7 @@ comparison). The token is generated on first run and shown in the app
 | POST   | `/automation` | `{action, ...}` → on-device scheduling and watchers: `schedule_add` / `schedule_list` / `schedule_cancel`, `watch_add` / `watch_list` / `watch_cancel`, `queue_list` / `queue_clear`. Commands whose target device is asleep wait in a queue (30 min default expiry) instead of failing |
 | POST   | `/audit`   | `{action}` → the on-device audit log of executed commands: `list` (latest entries: time, transport, command, outcome) or `clear` |
 | POST   | `/ble`     | `{action, ...}` → generic BLE GATT surface: `scan`, `connect`, `disconnect`, `services`, `read`, `write`, `subscribe` (values arrive as `ble.value` events), `status`. A peripheral paired in the app (Pair a device → Bluetooth device) appears in Linked devices and in the registry, and can be passed as `device` (its name, index or address) instead of a raw `address`; connections are released after 90 idle seconds |
+| POST   | `/stream`  | `{action, ...}` → serial links: byte-stream sessions to paired targets over Wi-Fi TCP or classic Bluetooth (RFCOMM/SPP): `targets`, `pair`, `unpair`, `scan_classic`, `open`, `send`, `close`, `status`. A session can only be opened against a target paired in the app (Wi-Fi targets under Pair a device → Serial link, classic Bluetooth targets under Pair a device → Bluetooth device) and referenced by id, name or index; `send` writes text or hex and reads until a terminator string (default `>`, the ELM327 prompt), a quiet period, or a timeout. A TCP target may name its own Wi-Fi network, in which case the session binds to that network without changing the phone's default route |
 | POST   | `/wake`    | Wakes the TV via its LAN endpoint and confirms it reports Awake |
 | POST   | `/discover`| Lists ADB mDNS services heard on the local network |
 | POST   | `/panic`   | Confirms, then the bridge destroys itself (see Security model) |
@@ -267,6 +268,12 @@ Every request carries the header: X-Bridge-Token: <BRIDGE_TOKEN>
                    "address":"..."} / services / read / write /
                    subscribe ; a generic BLE GATT surface. Subscribed
                    characteristic values arrive as ble.value events.
+- POST /stream  -> body {"action":"open","target":"..."} /
+                   {"action":"send","target":"...","data":"010C\r"} /
+                   close / targets / scan_classic ; byte-stream
+                   sessions to paired serial links (Wi-Fi TCP or
+                   classic Bluetooth SPP), e.g. an OBD-II adapter.
+                   Sessions open only against paired targets.
 - POST /panic   -> body {} ; DESTRUCTIVE emergency wipe of the bridge
                    (kills the relay, wipes the ADB identity, rotates the
                    token). Only on the user's explicit order.
