@@ -3,7 +3,27 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.32.0 — 2026-12-15 (current)
+## 1.33.0 — 2026-12-15 (current)
+
+The in-app agent surface is retired (PR #22).
+
+Removed: the Agent tab and its instruction history, the
+in-app composer, the floating voice bubble, the speech
+recognition chain, read-aloud replies, the speech
+language and agent label settings, and the microphone
+and overlay permissions. As a way to talk to an agent
+the surface duplicated the agent's own chat and voice
+apps, and its history only ever mirrored what the app
+itself had sent. The relay-side instruction inbox stays
+as infrastructure at the API level; the app no longer
+posts, syncs or displays instructions. The tabs are now
+Status, Devices, Relay and More.
+
+**Download:** [bifrost-1.33.0.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.33.0/bifrost-1.33.0.apk) (GitHub Releases)
+**SHA-256:** `d0db92f9eaeceaae5f4b3402338f517ac30c97e3145ee8551830b2786a3c002b`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.32.0 — 2026-12-15
 
 Watchers can match on event data (PR #20).
 
