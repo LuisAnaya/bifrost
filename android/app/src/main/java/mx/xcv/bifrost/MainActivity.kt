@@ -113,6 +113,7 @@ class MainActivity : Activity() {
     private var notifPermState: TextView? = null
     private var overlayPermState: TextView? = null
     private var batteryPermState: TextView? = null
+    private var wifiPermState: TextView? = null
     private var micPermState: TextView? = null
     private var installPermState: TextView? = null
     private var listenerPermState: TextView? = null
@@ -137,7 +138,9 @@ class MainActivity : Activity() {
     private val REQ_RECORD_AUDIO = 4101
     private val REQ_NOTIFICATIONS = 4102
     private val REQ_BLE = 4103
+    private val REQ_NEARBY_WIFI = 4104
     private var blePermRetry: (() -> Unit)? = null
+    private var wifiPermRetry: (() -> Unit)? = null
     private var permSnapshot: Map<String, Boolean>? = null
 
     private val pages = mutableListOf<ScrollView>()
@@ -1452,6 +1455,18 @@ class MainActivity : Activity() {
             }
             refreshPermissions()
         }
+        if (requestCode == REQ_NEARBY_WIFI) {
+            val retry = wifiPermRetry
+            wifiPermRetry = null
+            if (android.os.Build.VERSION.SDK_INT < 33 ||
+                checkSelfPermission(
+                    android.Manifest.permission.NEARBY_WIFI_DEVICES
+                ) == PackageManager.PERMISSION_GRANTED
+            ) {
+                retry?.invoke()
+            }
+            refreshPermissions()
+        }
         if (requestCode == REQ_RECORD_AUDIO && pendingTalk) {
             pendingTalk = false
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
@@ -1772,6 +1787,13 @@ class MainActivity : Activity() {
         val pm = getSystemService(android.os.PowerManager::class.java)
         state(batteryPermState, pm?.isIgnoringBatteryOptimizations(packageName) == true)
         state(
+            wifiPermState,
+            android.os.Build.VERSION.SDK_INT < 33 ||
+                checkSelfPermission(
+                    android.Manifest.permission.NEARBY_WIFI_DEVICES
+                ) == PackageManager.PERMISSION_GRANTED
+        )
+        state(
             micPermState,
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
@@ -2066,6 +2088,29 @@ class MainActivity : Activity() {
                     } catch (e: Exception) {
                         logError("Could not open overlay settings.")
                     }
+                }
+            }
+        ))
+        permissionsCard.addView(divider())
+        wifiPermState = permState()
+        permissionsCard.addView(actionRow(
+            icon = R.drawable.ic_serial,
+            title = "Nearby Wi-Fi",
+            subtitleView = wifiPermState,
+            onClick = {
+                if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(
+                        android.Manifest.permission.NEARBY_WIFI_DEVICES
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestPermissions(
+                        arrayOf(
+                            android.Manifest.permission.NEARBY_WIFI_DEVICES
+                        ),
+                        REQ_NEARBY_WIFI
+                    )
+                } else {
+                    logOk("Nearby Wi-Fi permission is already granted.")
                 }
             }
         ))
@@ -3598,6 +3643,23 @@ class MainActivity : Activity() {
             if (ssid.isNotBlank()) body.put("ssid", ssid)
             val wpa = wpaField.text.toString()
             if (wpa.isNotBlank()) body.put("wpa", wpa)
+            if (ssidField.text.toString().trim().isNotBlank() &&
+                android.os.Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(
+                    android.Manifest.permission.NEARBY_WIFI_DEVICES
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                statusView.text =
+                    "Asking for the nearby Wi-Fi permission\u2026"
+                wifiPermRetry = { doSave() }
+                requestPermissions(
+                    arrayOf(
+                        android.Manifest.permission.NEARBY_WIFI_DEVICES
+                    ),
+                    REQ_NEARBY_WIFI
+                )
+                return
+            }
             thread {
                 val r = StreamLinks.command(this@MainActivity, body)
                 runOnUiThread {
