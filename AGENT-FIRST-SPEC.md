@@ -195,3 +195,12 @@ minutes on any other state, so a brief roam does not flap.
 `presence.changed` events carry only the state and its basis
 (`wifi`); the network's name and address stay on the phone. No GPS
 is used.
+
+Watcher refinement (1.32.0): a watcher may carry a `match` object of
+key/value pairs that the event's data must equal (compared by string
+form) for the watcher to fire. Until now watchers matched only the
+event type and device, so one event type could not drive different
+commands per state; with a match, `presence.changed` can fire one
+command when the state becomes home and another when it becomes
+away. The event payload was already delivered to the automation
+layer's call site; it is now part of the watcher decision.
