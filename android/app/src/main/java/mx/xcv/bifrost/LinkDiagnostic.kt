@@ -188,7 +188,11 @@ object LinkDiagnostic {
                             res.put("ok", true).put("value", vin)
                         } else {
                             log("VIN: could not be read", 3)
-                            res.put("ok", false)
+                            log(
+                                "Reply: " +
+                                    raw.replace('\n', ' ').take(120), 3
+                            )
+                            res.put("ok", false).put("raw", raw.take(240))
                         }
                     }
                     "dtc" -> {
@@ -199,7 +203,7 @@ object LinkDiagnostic {
                             val codes = decodeDtc(raw)
                             if (codes == null) {
                                 log("Fault codes: unreadable reply", 2)
-                                res.put("ok", false)
+                                res.put("ok", false).put("raw", raw.take(240))
                             } else {
                                 val arr = JSONArray()
                                 codes.forEach { arr.put(it) }
@@ -231,7 +235,7 @@ object LinkDiagnostic {
                             res.put("ok", true).put("value", arr)
                         } else {
                             log("Supported PIDs: unreadable reply", 3)
-                            res.put("ok", false)
+                            res.put("ok", false).put("raw", raw.take(240))
                         }
                     }
                     else -> {
@@ -349,7 +353,14 @@ object LinkDiagnostic {
             i++
         }
         val vin = sb.toString()
-        return if (seen && vin.length >= 11) vin else null
+        if (seen && vin.length >= 11) return vin
+        // Some adapters answer mode 09 with the VIN as plain text
+        // instead of hex frames. The lookarounds keep a long hex
+        // dump from matching by accident.
+        val m = Regex(
+            "(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])"
+        ).find(raw.uppercase())
+        return m?.value
     }
 
     /** Mode 03: 43 followed by two-byte codes, zero pairs are padding. */
