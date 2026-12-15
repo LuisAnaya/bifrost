@@ -3,7 +3,43 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.28.10 — 2026-12-14 (current)
+## 1.29.5 — 2026-12-15 (current)
+
+Layer 9: serial links (PR #17). Bifröst can hold byte-stream
+sessions with devices the user paired, over two transports:
+Wi-Fi TCP (optionally bound to the device's own network with
+a Wi-Fi network specifier, so the phone keeps its normal
+route) and classic Bluetooth SPP. Sessions open only against
+paired targets, never arbitrary endpoints. Agent surface:
+stream open/send/close over the local bridge and the relay,
+paired targets in the device registry, and a link.paired
+event. Pairing: Wi-Fi targets from the serial-link sheet
+(the sheet pre-fills the common OBD adapter address),
+classic Bluetooth targets from the Bluetooth sheet, next to
+BLE.
+
+On-device diagnostics: a generic engine runs diagnostic
+profiles kept as data (bundled under assets/profiles,
+schema version 1); profiles delivered at runtime are stored
+on the device and override bundled ones with the same id,
+so new scripts need no app update. The first bundled
+profile targets ELM327 OBD-II adapters (adapter id,
+supported PID map, VIN, stored fault codes) and runs over
+either transport. The run opens from the link's own sheet,
+streams a terminal-style colored log, ends with a results
+card, and emits the structured report to the agent through
+the event outbox as a link.diagnostic event.
+
+Fixes: the Nearby Wi-Fi permission is requested by the app
+(a Permissions row, and in place when a Wi-Fi link is saved
+with a network name); ELM replies with CR line endings
+parse correctly, including the multiline VIN answer.
+
+**Download:** [bifrost-1.29.5.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.29.5/bifrost-1.29.5.apk) (GitHub Releases)
+**SHA-256:** `c8d0852396f535de8034643c9c4a9d6aa947a0462d5b59c1a13bb19bab4d1320`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.28.10 — 2026-12-14
 
 Second UX pass (PR #16), iterated live, plus the TV-off
 freeze fix. Devices: link state is carried by the status dot
