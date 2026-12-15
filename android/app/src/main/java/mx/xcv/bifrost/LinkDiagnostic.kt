@@ -293,7 +293,7 @@ object LinkDiagnostic {
     }
 
     private fun cleanText(raw: String): String =
-        raw.split('\n')
+        raw.replace('\r', '\n').split('\n')
             .map { it.trim().trim('>').trim() }
             .filter { it.isNotEmpty() }
             .joinToString(" ")
@@ -308,7 +308,7 @@ object LinkDiagnostic {
      */
     private fun hexBytes(raw: String): List<Int> {
         val out = ArrayList<Int>()
-        for (line in raw.split('\n')) {
+        for (line in raw.replace('\r', '\n').split('\n')) {
             var t = line.trim().trim('>').trim()
             if (t.isEmpty()) continue
             if (t.uppercase().startsWith("SEARCHING")) continue
