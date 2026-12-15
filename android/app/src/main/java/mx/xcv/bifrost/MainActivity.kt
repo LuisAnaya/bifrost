@@ -2811,14 +2811,14 @@ class MainActivity : Activity() {
             })
             sheet.addView(actionRow(
                 R.drawable.ic_bluetooth, "Bluetooth device",
-                "Low-energy peripheral: scan and pair"
+                "BLE and classic serial: scan and pair"
             ) {
                 activeSheet?.dismiss()
                 showBlePairingSheet()
             })
             sheet.addView(actionRow(
                 R.drawable.ic_serial, "Serial link",
-                "OBD and serial devices: Wi-Fi TCP or classic Bluetooth"
+                "OBD and serial devices over Wi-Fi TCP"
             ) {
                 activeSheet?.dismiss()
                 showLinkPairingSheet()
@@ -3123,6 +3123,8 @@ class MainActivity : Activity() {
 
     /** BLE pairing: scan, tap a result, the record is stored. */
     private fun showBlePairingSheet() {
+        var classicMode = false
+        var toggleBox: LinearLayout? = null
         val found = LinkedHashMap<String, Pair<String, Int>>()
         var scanner: android.bluetooth.le.BluetoothLeScanner? = null
         var resultsBox: LinearLayout? = null
@@ -3187,6 +3189,12 @@ class MainActivity : Activity() {
                 setTextColor(textSecondary)
                 setPadding(0, dp(6), 0, 0)
             })
+            val tBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(10), 0, 0)
+            }
+            toggleBox = tBox
+            sheet.addView(tBox)
             val status = TextView(this).apply {
                 textSize = 13f
                 setTextColor(textSecondary)
@@ -3199,6 +3207,143 @@ class MainActivity : Activity() {
             }
             resultsBox = box
             sheet.addView(box)
+            fun renderToggle() {
+                val tb = toggleBox ?: return
+                tb.removeAllViews()
+                tb.addView(buttonRow(
+                    pillButton("BLE", primary = !classicMode) {
+                        classicMode = false
+                        renderToggle()
+                        box.removeAllViews()
+                        status.text = ""
+                    },
+                    pillButton("Classic (serial)", primary = classicMode) {
+                        classicMode = true
+                        renderToggle()
+                        box.removeAllViews()
+                        status.text = "Classic Bluetooth serial devices " +
+                            "(SPP), like a Bluetooth OBD adapter. They " +
+                            "pair as serial links and appear in Linked " +
+                            "devices as serial links."
+                    }
+                ))
+            }
+            fun attemptClassicScan() {
+                val manager = getSystemService(
+                    BluetoothManager::class.java
+                )
+                val adapter = manager?.adapter
+                when {
+                    adapter == null -> status.text =
+                        "This phone has no Bluetooth adapter."
+                    !BleClient.hasPermissions(this@MainActivity) -> {
+                        status.text =
+                            "Asking for the Bluetooth permission\u2026"
+                        blePermRetry = { attemptClassicScan() }
+                        if (android.os.Build.VERSION.SDK_INT >= 31) {
+                            requestPermissions(
+                                arrayOf(
+                                    android.Manifest.permission
+                                        .BLUETOOTH_SCAN,
+                                    android.Manifest.permission
+                                        .BLUETOOTH_CONNECT
+                                ),
+                                REQ_BLE
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            requestPermissions(
+                                arrayOf(
+                                    android.Manifest.permission.BLUETOOTH,
+                                    android.Manifest.permission
+                                        .ACCESS_FINE_LOCATION
+                                ),
+                                REQ_BLE
+                            )
+                        }
+                    }
+                    !adapter.isEnabled -> status.text =
+                        "Bluetooth is off on this phone."
+                    else -> {
+                        box.removeAllViews()
+                        status.text = "Scanning\u2026"
+                        scanBtn?.isEnabled = false
+                        thread {
+                            val r = StreamLinks.command(
+                                this@MainActivity,
+                                org.json.JSONObject()
+                                    .put("action", "scan_classic")
+                                    .put("seconds", 8)
+                            )
+                            runOnUiThread {
+                                scanBtn?.isEnabled = true
+                                val devices = r.optJSONArray("devices")
+                                if (!r.optBoolean("ok") ||
+                                    devices == null ||
+                                    devices.length() == 0
+                                ) {
+                                    status.text = "No classic Bluetooth " +
+                                        "devices found. Keep the device " +
+                                        "awake and nearby, then scan again."
+                                } else {
+                                    status.text =
+                                        "Tap a device to pair it."
+                                    for (i in 0 until devices.length()) {
+                                        val d = devices.optJSONObject(i)
+                                            ?: continue
+                                        val addr = d.optString("address")
+                                        val nm = d.optString("name")
+                                            .ifBlank { addr }
+                                        val bonded = d.optBoolean("bonded")
+                                        box.addView(actionRow(
+                                            R.drawable.ic_bluetooth, nm,
+                                            "$addr \u00b7 " +
+                                                if (bonded) "paired"
+                                                else "nearby"
+                                        ) {
+                                            thread {
+                                                val pr = StreamLinks.command(
+                                                    this@MainActivity,
+                                                    org.json.JSONObject()
+                                                        .put("action", "pair")
+                                                        .put(
+                                                            "transport", "spp"
+                                                        )
+                                                        .put("address", addr)
+                                                        .put("name", nm)
+                                                )
+                                                runOnUiThread {
+                                                    if (pr.optBoolean("ok")) {
+                                                        val t = pr.optJSONObject(
+                                                            "target"
+                                                        )
+                                                        val id = t?.optString(
+                                                            "id"
+                                                        ) ?: ""
+                                                        activeSheet?.dismiss()
+                                                        logOk(
+                                                            "Bluetooth classic device paired: $nm.",
+                                                            "link:$id"
+                                                        )
+                                                        refreshStatus()
+                                                    } else {
+                                                        status.text = pr
+                                                            .optJSONObject("error")
+                                                            ?.optString(
+                                                                "message"
+                                                            )
+                                                            ?: "Pairing failed."
+                                                    }
+                                                }
+                                            }
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             fun attemptScan() {
                 val manager = getSystemService(
                     BluetoothManager::class.java
@@ -3267,7 +3412,10 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            val btn = pillButton("Scan", primary = true) { attemptScan() }
+            renderToggle()
+            val btn = pillButton("Scan", primary = true) {
+                if (classicMode) attemptClassicScan() else attemptScan()
+            }
             scanBtn = btn
             sheet.addView(buttonRow(btn))
         }
@@ -3417,128 +3565,39 @@ class MainActivity : Activity() {
      * separate Test step.
      */
     /**
-     * Serial link pairing (Layer 9): a name, a transport, and the
-     * transport's fields. Saving stores the target; nothing is
+     * Serial link pairing (Layer 9): Wi-Fi TCP targets. Classic
+     * Bluetooth serial devices pair from the Bluetooth sheet
+     * instead, next to BLE. Saving stores the target; nothing is
      * opened until the agent (or the row's power button) opens it.
      */
     private fun showLinkPairingSheet() {
-        var transport = "tcp"
         lateinit var nameField: EditText
         lateinit var hostField: EditText
         lateinit var portField: EditText
         lateinit var ssidField: EditText
         lateinit var wpaField: EditText
-        lateinit var addressField: EditText
-        lateinit var tcpGroup: LinearLayout
-        lateinit var sppGroup: LinearLayout
-        lateinit var toggleBox: LinearLayout
-        lateinit var resultsBox: LinearLayout
         lateinit var statusView: TextView
-
-        fun renderToggle() {
-            toggleBox.removeAllViews()
-            toggleBox.addView(buttonRow(
-                pillButton("Wi-Fi TCP", primary = transport == "tcp") {
-                    transport = "tcp"
-                    renderToggle()
-                    tcpGroup.visibility = View.VISIBLE
-                    sppGroup.visibility = View.GONE
-                },
-                pillButton(
-                    "Bluetooth classic", primary = transport == "spp"
-                ) {
-                    transport = "spp"
-                    renderToggle()
-                    tcpGroup.visibility = View.GONE
-                    sppGroup.visibility = View.VISIBLE
-                }
-            ))
-        }
-
-        fun runClassicScan() {
-            if (!BleClient.hasPermissions(this@MainActivity)) {
-                statusView.text = "Grant the Bluetooth permission " +
-                    "first (More, Permissions, Bluetooth)."
-                return
-            }
-            statusView.text = "Scanning\u2026"
-            thread {
-                val r = StreamLinks.command(
-                    this@MainActivity,
-                    org.json.JSONObject()
-                        .put("action", "scan_classic")
-                        .put("seconds", 8)
-                )
-                runOnUiThread {
-                    resultsBox.removeAllViews()
-                    val devices = r.optJSONArray("devices")
-                    if (!r.optBoolean("ok") || devices == null ||
-                        devices.length() == 0
-                    ) {
-                        statusView.text = "No classic Bluetooth " +
-                            "devices found. Type the address instead."
-                    } else {
-                        statusView.text = "Tap a device to use it:"
-                        for (i in 0 until devices.length()) {
-                            val d = devices.optJSONObject(i) ?: continue
-                            val addr = d.optString("address")
-                            val nm = d.optString("name").ifBlank { addr }
-                            val bonded = d.optBoolean("bonded")
-                            resultsBox.addView(TextView(
-                                this@MainActivity
-                            ).apply {
-                                text = "\u2022 $nm \u2014 $addr" +
-                                    if (bonded) " (paired)" else ""
-                                textSize = 14f
-                                setTextColor(textPrimary)
-                                setPadding(0, dp(6), 0, dp(6))
-                                isClickable = true
-                                setOnClickListener {
-                                    addressField.setText(addr)
-                                    if (nameField.text.isBlank() &&
-                                        nm != addr
-                                    ) {
-                                        nameField.setText(nm)
-                                    }
-                                }
-                            })
-                        }
-                    }
-                }
-            }
-        }
 
         fun doSave() {
             val name = nameField.text.toString().trim()
+            val host = hostField.text.toString().trim()
+            val port = portField.text.toString().trim()
+                .toIntOrNull() ?: 0
+            if (host.isBlank() || port !in 1..65535) {
+                statusView.text =
+                    "A host and a valid port are required."
+                return
+            }
             val body = org.json.JSONObject()
                 .put("action", "pair")
-                .put("transport", transport)
+                .put("transport", "tcp")
+                .put("host", host)
+                .put("port", port)
             if (name.isNotBlank()) body.put("name", name)
-            if (transport == "tcp") {
-                val host = hostField.text.toString().trim()
-                val port = portField.text.toString().trim()
-                    .toIntOrNull() ?: 0
-                if (host.isBlank() || port !in 1..65535) {
-                    statusView.text =
-                        "A host and a valid port are required."
-                    return
-                }
-                body.put("host", host).put("port", port)
-                val ssid = ssidField.text.toString().trim()
-                if (ssid.isNotBlank()) body.put("ssid", ssid)
-                val wpa = wpaField.text.toString()
-                if (wpa.isNotBlank()) body.put("wpa", wpa)
-            } else {
-                val addr = addressField.text.toString().trim()
-                if (!android.bluetooth.BluetoothAdapter
-                        .checkBluetoothAddress(addr)
-                ) {
-                    statusView.text =
-                        "That Bluetooth address is not valid."
-                    return
-                }
-                body.put("address", addr)
-            }
+            val ssid = ssidField.text.toString().trim()
+            if (ssid.isNotBlank()) body.put("ssid", ssid)
+            val wpa = wpaField.text.toString()
+            if (wpa.isNotBlank()) body.put("wpa", wpa)
             thread {
                 val r = StreamLinks.command(this@MainActivity, body)
                 runOnUiThread {
@@ -3561,55 +3620,32 @@ class MainActivity : Activity() {
         bottomSheet("Pair a serial link") { sheet ->
             sheet.addView(TextView(this).apply {
                 text = "A serial link is a paired byte-stream " +
-                    "target: an OBD-II adapter or another serial " +
-                    "device. The agent can only open links paired " +
-                    "here. For a Wi-Fi adapter, its network name " +
-                    "is optional: fill it in and the app binds " +
-                    "the session to that network without leaving " +
-                    "your main Wi-Fi; its password is stored " +
-                    "encrypted on this phone."
+                    "target on your network: a Wi-Fi OBD-II adapter " +
+                    "or another serial-over-TCP device. The agent " +
+                    "can only open links paired here. The adapter's " +
+                    "network name is optional: fill it in and the " +
+                    "app binds the session to that network without " +
+                    "leaving your main Wi-Fi; its password is stored " +
+                    "encrypted on this phone. Bluetooth serial " +
+                    "devices pair from the Bluetooth sheet instead."
                 textSize = 13f
                 setTextColor(textSecondary)
                 setPadding(0, dp(6), 0, 0)
             })
             nameField = sheetField("Name (e.g. OBD adapter)")
             sheet.addView(nameField)
-            toggleBox = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-            }
-            sheet.addView(toggleBox)
-            tcpGroup = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-            }
             hostField = sheetField("Host (e.g. 192.168.0.10)")
             hostField.setText("192.168.0.10")
-            tcpGroup.addView(hostField)
+            sheet.addView(hostField)
             portField = sheetField("Port", number = true)
             portField.setText("35000")
-            tcpGroup.addView(portField)
+            sheet.addView(portField)
             ssidField = sheetField("Adapter Wi-Fi name (optional)")
-            tcpGroup.addView(ssidField)
+            sheet.addView(ssidField)
             wpaField = sheetField(
                 "Adapter Wi-Fi password (optional)", password = true
             )
-            tcpGroup.addView(wpaField)
-            sheet.addView(tcpGroup)
-            sppGroup = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                visibility = View.GONE
-            }
-            addressField = sheetField(
-                "Bluetooth address (e.g. 00:11:22:33:44:55)"
-            )
-            sppGroup.addView(addressField)
-            resultsBox = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-            }
-            sppGroup.addView(resultsBox)
-            sppGroup.addView(buttonRow(
-                pillButton("Scan for devices") { runClassicScan() }
-            ))
-            sheet.addView(sppGroup)
+            sheet.addView(wpaField)
             statusView = TextView(this).apply {
                 textSize = 13f
                 setTextColor(textSecondary)
@@ -3619,7 +3655,6 @@ class MainActivity : Activity() {
             sheet.addView(buttonRow(
                 pillButton("Save", primary = true) { doSave() }
             ))
-            renderToggle()
         }
     }
 
