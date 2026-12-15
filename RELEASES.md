@@ -3,7 +3,35 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.30.1 — 2026-12-15 (current)
+## 1.31.1 — 2026-12-15 (current)
+
+Agent-first layer 10: activity state and presence (PR #19).
+
+describe now reports what each managed Android device is
+doing: screen state, foreground app and the current media
+session (app, playback state, title and artist), read live
+from the device itself. The bridge also samples activity
+in the background and emits activity.screen and
+activity.media events on transitions, so an agent learns
+that playback started, paused or changed track without
+polling or scraping raw system dumps.
+
+Presence is derived on-device from the Wi-Fi network the
+owner marks as home (More, Permissions, Home network; the
+location permission is requested at that moment, since the
+system requires it to read the network identity). describe
+reports home, away or unknown and since when; leaving is
+debounced by two minutes and presence.changed events carry
+only the state, never the network's identity. The home
+match accepts the network name or its address, so roaming
+between bands of the same network stays home. No GPS is
+used.
+
+**Download:** [bifrost-1.31.1.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.31.1/bifrost-1.31.1.apk) (GitHub Releases)
+**SHA-256:** `fdb54a681a60b4f45c8260d319924265056177f63ef709b8a87109cd0ef4d2d4`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.30.1 — 2026-12-15
 
 Exact alarms for schedules and a self-healing relay poll
 (PR #18).
