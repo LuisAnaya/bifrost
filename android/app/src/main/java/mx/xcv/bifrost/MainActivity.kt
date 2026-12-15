@@ -17,9 +17,6 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.text.InputType
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
@@ -99,23 +96,16 @@ class MainActivity : Activity() {
     private lateinit var agentState: TextView
     private lateinit var agentNote: TextView
     private lateinit var agentMasterSwitch: Switch
-    private lateinit var composerField: EditText
-    private lateinit var composerButton: ImageView
     private lateinit var pulseRing: View
-    private lateinit var composerStatus: TextView
     private var pulseAnimator: android.animation.ValueAnimator? = null
     private val speakerAnimators = mutableListOf<android.animation.ValueAnimator>()
     private var listening = false
-    private lateinit var agentHistoryBox: LinearLayout
     private lateinit var readAloudSwitch: Switch
     private lateinit var bubbleSwitch: Switch
-    private var pendingBubbleEnable = false
     private var notifPermState: TextView? = null
-    private var overlayPermState: TextView? = null
     private var batteryPermState: TextView? = null
     private var wifiPermState: TextView? = null
     private var alarmPermState: TextView? = null
-    private var micPermState: TextView? = null
     private var installPermState: TextView? = null
     private var listenerPermState: TextView? = null
     private var blePermState: TextView? = null
@@ -127,17 +117,6 @@ class MainActivity : Activity() {
     private var updateChannelValue: TextView? = null
     private var updatesBusy = false
     private var notifRequestTried = false
-    private lateinit var agentLabelValue: TextView
-    private lateinit var speechLangValue: TextView
-    private var lastMicToggleMs = 0L
-    private var recognizerRetries = 0
-    private var recognizer: SpeechRecognizer? = null
-    private var recognizerKinds: List<RecognizerFactory.Kind> = emptyList()
-    private var recognizerKindIndex = 0
-    private var recognizerLangDropped = false
-    private var pendingTalk = false
-    private var audioDenied = false
-    private val REQ_RECORD_AUDIO = 4101
     private val REQ_NOTIFICATIONS = 4102
     private val REQ_BLE = 4103
     private val REQ_NEARBY_WIFI = 4104
@@ -221,10 +200,8 @@ class MainActivity : Activity() {
         frame.addView(buildStatusPage())
         frame.addView(buildDevicesPage())
         frame.addView(buildRelayPage())
-        frame.addView(buildAgentPage())
         frame.addView(buildMorePage())
         pages.forEachIndexed { i, p -> p.visibility = if (i == 0) View.VISIBLE else View.GONE }
-        Inbox.onChange = { runOnUiThread { refreshAgent() } }
 
         // Bottom navigation.
         root.addView(buildNav())
@@ -264,7 +241,6 @@ class MainActivity : Activity() {
         ) ?: ""
         return mapOf(
             "Notification access" to listeners.contains(packageName),
-            "Overlay permission" to VoiceBubble.canDraw(this),
             "Bluetooth permission" to BleClient.hasPermissions(this)
         )
     }
@@ -282,15 +258,7 @@ class MainActivity : Activity() {
         permSnapshot = statesNow
         refreshPermissions()
         Updater.maybeNotify(this)
-        if (pendingBubbleEnable) {
-            pendingBubbleEnable = false
-            if (VoiceBubble.canDraw(this)) {
-                VoiceBubble.setEnabled(this, true)
-                BridgeService.start(this)
-            }
-        }
         refreshStatus()
-        if (::agentHistoryBox.isInitialized && currentTab == 3) refreshAgent()
     }
 
     private lateinit var navBar: LinearLayout
@@ -305,8 +273,7 @@ class MainActivity : Activity() {
             Triple(R.drawable.ic_nav_status, "Status", 0),
             Triple(R.drawable.ic_nav_devices, "Devices", 1),
             Triple(R.drawable.ic_nav_relay, "Relay", 2),
-            Triple(R.drawable.ic_nav_agent, "Agent", 3),
-            Triple(R.drawable.ic_nav_more, "More", 4)
+            Triple(R.drawable.ic_nav_more, "More", 3)
         )
         for ((icon, label, index) in tabs) {
             val item = LinearLayout(this).apply {
@@ -959,208 +926,6 @@ class MainActivity : Activity() {
         activeSheet = dialog
     }
 
-    private fun buildAgentPage(): ScrollView = page { root ->
-        // Speaker icons animate while their reply is read aloud, and
-        // tapping the playing one stops it; refresh on each transition.
-        Inbox.onSpeakingChanged = {
-            runOnUiThread {
-                if (::agentHistoryBox.isInitialized && currentTab == 3) refreshAgent()
-            }
-        }
-        val inboxCard = card(root, "AGENT INBOX")
-        agentState = TextView(this).apply {
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        inboxCard.addView(agentState)
-        agentNote = TextView(this).apply {
-            textSize = 12f
-            setTextColor(amber)
-            setPadding(dp(2), dp(6), 0, 0)
-        }
-        inboxCard.addView(agentNote)
-        // Composer: text field + one round icon button. The button is the
-        // microphone (push-to-talk: hold to speak, release to send) and
-        // becomes a send button while the field has text.
-        val composerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
-        }
-        composerField = EditText(this).apply {
-            hint = "Type or tap the mic\u2026"
-            textSize = 14f
-            setTextColor(textPrimary)
-            setHintTextColor(textSecondary)
-            background = fieldDrawable()
-            setPadding(dp(12), dp(11), dp(12), dp(11))
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            addTextChangedListener(simpleWatcher { updateComposerButton() })
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND) {
-                    sendTypedInstruction()
-                    true
-                } else false
-            }
-        }
-        composerRow.addView(composerField)
-        // The button lives in a fixed 58dp box with a pulse ring behind it:
-        // the listening animation plays entirely inside the reserved box,
-        // so no ancestor can clip the circle while it animates.
-        val buttonWrap = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply { marginStart = dp(4) }
-        }
-        pulseRing = View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.TRANSPARENT)
-                setStroke(dp(2), accent)
-            }
-            alpha = 0f
-            layoutParams = FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER)
-        }
-        buttonWrap.addView(pulseRing)
-        composerButton = ImageView(this).apply {
-            setImageResource(R.drawable.ic_mic)
-            setColorFilter(textPrimary)
-            background = pillDrawable(Color.rgb(30, 39, 53), cardStroke)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            layoutParams = FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER)
-            isClickable = true
-            // Toggle, not push-to-talk: one tap starts listening, the next
-            // tap stops and sends. With text in the field it sends instead.
-            setOnClickListener {
-                when {
-                    !composerField.text.isNullOrBlank() -> sendTypedInstruction()
-                    listening -> if (micToggleAllowed()) stopListening()
-                    else -> if (micToggleAllowed()) startListening()
-                }
-            }
-        }
-        buttonWrap.addView(composerButton)
-        composerRow.addView(buttonWrap)
-        inboxCard.addView(composerRow)
-        composerStatus = TextView(this).apply {
-            textSize = 12f
-            setTextColor(textSecondary)
-            setPadding(dp(2), dp(8), 0, 0)
-            visibility = View.GONE
-        }
-        inboxCard.addView(composerStatus)
-        inboxCard.addView(TextView(this).apply {
-            text = "Instructions travel end-to-end encrypted through the relay; the agent carries them out and replies here."
-            textSize = 12f
-            setTextColor(textSecondary)
-            setPadding(0, dp(10), 0, 0)
-        })
-
-        val historyCard = card(root, "HISTORY")
-        agentHistoryBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        historyCard.addView(agentHistoryBox)
-
-        val settings = card(root, "SETTINGS")
-        agentMasterSwitch = Switch(this)
-        settings.addView(switchRow(
-            "Accept voice instructions",
-            "Master switch for the agent inbox",
-            agentMasterSwitch
-        ) { on ->
-            Inbox.setMaster(this@MainActivity, on)
-            refreshAgent()
-        })
-        readAloudSwitch = Switch(this)
-        settings.addView(switchRow(
-            "Read replies aloud",
-            "When off, replies arrive as notifications",
-            readAloudSwitch
-        ) { on ->
-            Inbox.setReadAloud(this@MainActivity, on)
-        })
-        // Agent label: a tappable value line, same pattern as Devices.
-        val labelRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            setPadding(0, dp(10), 0, dp(2))
-            setOnClickListener { showAgentLabelSheet() }
-        }
-        val labelTexts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        labelTexts.addView(TextView(this).apply {
-            text = "Agent label"
-            textSize = 15f
-            setTextColor(textPrimary)
-        })
-        agentLabelValue = TextView(this).apply {
-            textSize = 12f
-            setTextColor(textSecondary)
-        }
-        labelTexts.addView(agentLabelValue)
-        labelRow.addView(labelTexts)
-        labelRow.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_edit)
-            setColorFilter(textSecondary)
-            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
-        })
-        settings.addView(labelRow)
-        // Speech language: the recognizer defaults to English on many
-        // devices regardless of the system locale, so the language is
-        // selectable and passed explicitly to the recognizer.
-        val langRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            setPadding(0, dp(10), 0, dp(2))
-            setOnClickListener { showSpeechLangSheet() }
-        }
-        val langTexts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        langTexts.addView(TextView(this).apply {
-            text = "Speech language"
-            textSize = 15f
-            setTextColor(textPrimary)
-        })
-        speechLangValue = TextView(this).apply {
-            textSize = 12f
-            setTextColor(textSecondary)
-        }
-        langTexts.addView(speechLangValue)
-        langRow.addView(langTexts)
-        langRow.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_edit)
-            setColorFilter(textSecondary)
-            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
-        })
-        settings.addView(langRow)
-        bubbleSwitch = Switch(this)
-        settings.addView(switchRow(
-            "Floating voice bubble",
-            "Tap it, speak, and the instruction sends when you stop",
-            bubbleSwitch
-        ) { on -> onBubbleToggle(on) })
-        settings.addView(actionRow(
-            icon = R.drawable.ic_close,
-            title = "Clear instruction history",
-            subtitle = "Removes the local history on this phone"
-        ) {
-            confirm(
-                "Clear instruction history?",
-                "The local history on this phone is removed. Instructions already delivered to the relay are not affected.",
-                "Clear"
-            ) {
-                Inbox.clearHistory(this@MainActivity)
-                refreshAgent()
-            }
-        })
-    }
 
     private fun switchRow(
         label: String,
@@ -1195,252 +960,13 @@ class MainActivity : Activity() {
         return row
     }
 
-    private fun refreshAgent() {
-        if (!::agentHistoryBox.isInitialized) return
-        speakerAnimators.forEach { it.cancel() }
-        speakerAnimators.clear()
-        val master = Inbox.masterOn(this)
-        val relayOn = Connections.relayEnabled(this) &&
-            Connections.relayUrl(this).isNotBlank()
-        val hasKey = RelayCrypto.hasKey(this)
-        agentState.text = when {
-            !master -> "Agent inbox: Paused"
-            !relayOn -> "Agent inbox: Relay not configured"
-            else -> "Agent inbox: Active"
-        }
-        agentState.setTextColor(if (master && relayOn) green else textSecondary)
-        agentNote.text = when {
-            !master -> "Turn on \u201CAccept voice instructions\u201D below to use the inbox."
-            !relayOn -> "Set the relay URL and enable the cloud relay in the Relay tab."
-            !hasKey -> "Set the encryption key in the Relay tab: instructions are always end-to-end encrypted."
-            else -> ""
-        }
-        agentNote.visibility = if (agentNote.text.isEmpty()) View.GONE else View.VISIBLE
-        val composerReady = master && relayOn && hasKey
-        if (::composerField.isInitialized) {
-            composerField.isEnabled = composerReady
-            composerButton.isEnabled = composerReady
-            composerButton.alpha = if (composerReady) 1f else 0.45f
-        }
-        if (agentMasterSwitch.isChecked != master) {
-            agentMasterSwitch.setOnCheckedChangeListener(null)
-            agentMasterSwitch.isChecked = master
-            agentMasterSwitch.setOnCheckedChangeListener { _, on ->
-                Inbox.setMaster(this, on)
-                refreshAgent()
-            }
-        }
-        val readAloud = Inbox.readAloud(this)
-        if (readAloudSwitch.isChecked != readAloud) {
-            readAloudSwitch.setOnCheckedChangeListener(null)
-            readAloudSwitch.isChecked = readAloud
-            readAloudSwitch.setOnCheckedChangeListener { _, on ->
-                Inbox.setReadAloud(this, on)
-            }
-        }
-        agentLabelValue.text = Inbox.agentLabel(this)
-        if (::speechLangValue.isInitialized) {
-            speechLangValue.text = Inbox.speechLangLabel(Inbox.speechLang(this))
-        }
-        if (::bubbleSwitch.isInitialized) {
-            bubbleSwitch.isChecked =
-                VoiceBubble.isEnabled(this) && VoiceBubble.canDraw(this)
-        }
 
-        // History list.
-        agentHistoryBox.removeAllViews()
-        val items = Inbox.history(this)
-        if (items.length() == 0) {
-            agentHistoryBox.addView(TextView(this).apply {
-                text = "No instructions yet."
-                textSize = 13f
-                setTextColor(textSecondary)
-            })
-            return
-        }
-        for (i in 0 until items.length()) {
-            val item = items.optJSONObject(i) ?: continue
-            if (i > 0) agentHistoryBox.addView(divider())
-            agentHistoryBox.addView(historyItem(
-                instrText = item.optString("text"),
-                status = item.optString("status"),
-                reply = item.optString("reply"),
-                itemId = item.optString("id")
-            ))
-        }
-    }
-
-    private fun historyItem(
-        instrText: String,
-        status: String,
-        reply: String,
-        itemId: String
-    ): LinearLayout {
-        val block = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(2), 0, dp(2))
-        }
-        val top = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
-        }
-        top.addView(TextView(this).apply {
-            text = instrText
-            textSize = 14f
-            setTextColor(textPrimary)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        val (pillLabel, tone) = when (status) {
-            "claimed" -> "Received" to accent
-            "done" -> "Done" to green
-            "failed" -> "Failed" to red
-            else -> "Waiting" to amber
-        }
-        top.addView(TextView(this).apply {
-            text = pillLabel
-            textSize = 10f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(tone)
-            background = pillDrawable(
-                Color.argb(38, Color.red(tone), Color.green(tone), Color.blue(tone)),
-                Color.TRANSPARENT
-            )
-            setPadding(dp(9), dp(3), dp(9), dp(3))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(10) }
-        })
-        block.addView(top)
-        if (reply.isNotEmpty()) {
-            val replyRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.TOP
-                setPadding(0, dp(6), 0, 0)
-            }
-            replyRow.addView(TextView(this).apply {
-                text = reply
-                textSize = 13f
-                setTextColor(textSecondary)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            val playing = Inbox.isSpeaking(itemId)
-            replyRow.addView(ImageView(this).apply {
-                setImageResource(R.drawable.ic_speaker)
-                setColorFilter(if (playing) accent else textSecondary)
-                isClickable = true
-                setPadding(dp(6), dp(2), dp(2), dp(2))
-                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginStart = dp(6) }
-                if (playing) {
-                    // Pulse while this reply is being read aloud.
-                    val anim = android.animation.ValueAnimator.ofFloat(1f, 1.3f).apply {
-                        duration = 420
-                        repeatMode = android.animation.ValueAnimator.REVERSE
-                        repeatCount = android.animation.ValueAnimator.INFINITE
-                        addUpdateListener { a ->
-                            val v = a.animatedValue as Float
-                            scaleX = v
-                            scaleY = v
-                        }
-                        start()
-                    }
-                    speakerAnimators.add(anim)
-                }
-                setOnClickListener {
-                    // Tap while playing stops the audio; otherwise replay.
-                    if (Inbox.isSpeaking(itemId)) {
-                        Inbox.stopSpeaking()
-                    } else {
-                        Inbox.speak(this@MainActivity, reply, itemId)
-                    }
-                }
-            })
-            block.addView(replyRow)
-        }
-        return block
-    }
 
     /** The bubble needs the draw-over-other-apps permission; without it
      *  the toggle routes to the system settings screen and completes on
      *  return (see onResume). */
-    private fun onBubbleToggle(on: Boolean) {
-        if (!on) {
-            VoiceBubble.setEnabled(this, false)
-            VoiceBubble.sync()
-            return
-        }
-        if (!VoiceBubble.canDraw(this)) {
-            pendingBubbleEnable = true
-            bubbleSwitch.isChecked = false
-            try {
-                startActivity(
-                    Intent(
-                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                )
-            } catch (e: Exception) {
-                pendingBubbleEnable = false
-            }
-            refreshAgent()
-            return
-        }
-        VoiceBubble.setEnabled(this, true)
-        BridgeService.start(this)
-        VoiceBubble.sync()
-    }
 
-    private fun showSpeechLangSheet() {
-        bottomSheet("Speech language") { sheet ->
-            val current = Inbox.speechLang(this@MainActivity)
-            for (code in listOf("system", "es-MX", "en-US")) {
-                val row = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    isClickable = true
-                    setPadding(0, dp(12), 0, dp(12))
-                    setOnClickListener {
-                        Inbox.setSpeechLang(this@MainActivity, code)
-                        dismissSheetOf(it)
-                        refreshAgent()
-                    }
-                }
-                row.addView(TextView(this@MainActivity).apply {
-                    text = Inbox.speechLangLabel(code)
-                    textSize = 15f
-                    setTextColor(textPrimary)
-                    layoutParams = LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-                    )
-                })
-                if (code == current) {
-                    row.addView(ImageView(this@MainActivity).apply {
-                        setImageResource(R.drawable.ic_check)
-                        setColorFilter(accent)
-                        layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
-                    })
-                }
-                sheet.addView(row)
-            }
-        }
-    }
 
-    private fun showAgentLabelSheet() {
-        bottomSheet("Agent label") { sheet ->
-            val field = sheetField("Label").apply {
-                setText(Inbox.agentLabel(this@MainActivity))
-            }
-            sheet.addView(field)
-            sheet.addView(buttonRow(
-                pillButton("Cancel") { dismissSheetOf(it) },
-                pillButton("Save", primary = true) {
-                    val value = field.text.toString().trim()
-                    if (value.isNotEmpty()) Inbox.setAgentLabel(this@MainActivity, value)
-                    dismissSheetOf(it)
-                    refreshAgent()
-                }
-            ))
-        }
-    }
 
     // --- composer: push-to-talk + typed instructions ----------------------
 
@@ -1470,303 +996,19 @@ class MainActivity : Activity() {
             }
             refreshPermissions()
         }
-        if (requestCode == REQ_RECORD_AUDIO && pendingTalk) {
-            pendingTalk = false
-            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                setComposerStatus("Microphone ready: tap the mic button to talk.", accent)
-            } else {
-                audioDenied = true
-                setComposerStatus("Microphone off: type your instruction instead.", amber)
-            }
-        }
     }
 
-    private fun setComposerStatus(text: String, color: Int) {
-        if (!::composerStatus.isInitialized) return
-        composerStatus.text = text
-        composerStatus.setTextColor(color)
-        composerStatus.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
-    }
 
-    private fun updateComposerButton() {
-        if (!::composerButton.isInitialized) return
-        val hasText = !composerField.text.isNullOrBlank()
-        composerButton.setImageResource(
-            when {
-                listening -> R.drawable.ic_stop
-                hasText -> R.drawable.ic_send
-                else -> R.drawable.ic_mic
-            }
-        )
-    }
 
-    /** Debounce: a second tap within 700 ms of toggling is ignored, so a
-     *  doubled tap event can't start and instantly stop the recording. */
-    private fun micToggleAllowed(): Boolean {
-        val now = android.os.SystemClock.uptimeMillis()
-        if (now - lastMicToggleMs < 700) return false
-        lastMicToggleMs = now
-        return true
-    }
 
-    private fun composerBlockedReason(): String? {
-        if (!Inbox.masterOn(this)) return "The inbox is paused."
-        if (!Connections.relayEnabled(this) || Connections.relayUrl(this).isBlank()) {
-            return "Configure and enable the cloud relay first."
-        }
-        if (!RelayCrypto.hasKey(this)) return "Set the encryption key in the Relay tab first."
-        return null
-    }
 
-    private fun sendTypedInstruction() {
-        val text = composerField.text.toString().trim()
-        if (text.isEmpty()) return
-        composerBlockedReason()?.let {
-            setComposerStatus(it, amber)
-            return
-        }
-        sendInstruction(text, clearField = true)
-    }
 
-    private fun sendInstruction(text: String, clearField: Boolean) {
-        setComposerStatus("Sending\u2026", textSecondary)
-        Inbox.send(this, text) { ok, err ->
-            runOnUiThread {
-                if (ok) {
-                    if (clearField && ::composerField.isInitialized) composerField.text.clear()
-                    setComposerStatus("Sent.", green)
-                    logOk("Instruction sent to the agent.")
-                    refreshAgent()
-                } else {
-                    setComposerStatus(err ?: "Send failed.", amber)
-                }
-            }
-        }
-    }
 
-    private fun startListening() {
-        composerBlockedReason()?.let {
-            setComposerStatus(it, amber)
-            return
-        }
-        val granted = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            if (!audioDenied) {
-                pendingTalk = true
-                requestPermissions(
-                    arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_RECORD_AUDIO
-                )
-            } else {
-                setComposerStatus("Microphone off: type your instruction instead.", amber)
-            }
-            return
-        }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            setComposerStatus(
-                "Speech recognition is not available on this device; type instead.", amber
-            )
-            return
-        }
-        listening = true
-        startPulse()
-        updateComposerButton()
-        setComposerStatus("Listening\u2026 tap again to stop.", accent)
-        // One recognizer instance is reused across sessions, built by
-        // RecognizerFactory with the most reliable service on the
-        // device: destroying and recreating it on every tap, on the
-        // platform-default service, is what made the mic inconsistent.
-        val freshRecognizer = recognizer == null
-        if (freshRecognizer) {
-            if (recognizerKinds.isEmpty()) {
-                recognizerKinds = RecognizerFactory.availableKinds(this)
-            }
-            recognizer = RecognizerFactory.create(
-                this, recognizerKinds[recognizerKindIndex]
-            ).apply {
-            setRecognitionListener(object : RecognitionListener {
-                override fun onResults(results: Bundle?) {
-                    listening = false
-                    stopPulse()
-                    updateComposerButton()
-                    val best = results
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                    if (!best.isNullOrBlank()) {
-                        // Transcribe into the field; sending stays manual so
-                        // the user can review or edit before it goes out.
-                        composerField.setText(best.trim())
-                        composerField.setSelection(composerField.text.length)
-                        updateComposerButton()
-                        setComposerStatus("Transcribed. Review it, then tap send.", green)
-                    } else {
-                        setComposerStatus("Didn't catch that. Try again, or type it.", amber)
-                    }
-                }
 
-                override fun onPartialResults(partial: Bundle?) {
-                    val best = partial
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                    if (!best.isNullOrBlank()) {
-                        setComposerStatus("Listening: $best", accent)
-                    }
-                }
 
-                override fun onError(error: Int) {
-                    // Language rejected by this service: walk down the
-                    // fallback chain (drop the explicit language, then
-                    // the next service) instead of dying on every tap.
-                    // Error 12 is exactly this, and it is what a service
-                    // that cannot do the selected language answers.
-                    if ((error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
-                            error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) &&
-                        listening && stepDownRecognizer()
-                    ) {
-                        setComposerStatus(
-                            "That speech service can't do your language; switching…",
-                            amber
-                        )
-                        android.os.Handler(android.os.Looper.getMainLooper())
-                            .postDelayed({ if (listening) startListening() }, 300)
-                        return
-                    }
-                    // Transient service failures (busy, too many requests,
-                    // an instant no-match from a service hiccup): restart
-                    // the session instead of dying, bounded, and only
-                    // while the user has not cancelled. The default
-                    // service on Samsung phones fails this way at random,
-                    // which is what made the mic feel inconsistent.
-                    if (listening && recognizerRetries < 2 &&
-                        (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
-                            error == SpeechRecognizer.ERROR_NO_MATCH ||
-                            error == 10 || error == 11)
-                    ) {
-                        recognizerRetries++
-                        android.os.Handler(android.os.Looper.getMainLooper())
-                            .postDelayed({ if (listening) startListening() }, 400)
-                        return
-                    }
-                    // Unrecoverable errors wedge the instance; drop it so
-                    // the next tap builds a fresh one.
-                    if (error == SpeechRecognizer.ERROR_CLIENT ||
-                        error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
-                    ) {
-                        recognizer?.destroy()
-                        recognizer = null
-                    }
-                    stopPulse()
-                    listening = false
-                    recognizerRetries = 0
-                    updateComposerButton()
-                    setComposerStatus(
-                        "Didn't catch that (error $error). Try again, or type it.", amber
-                    )
-                }
 
-                override fun onReadyForSpeech(params: Bundle?) {
-                    recognizerRetries = 0
-                }
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-            startListening(composerIntent())
-            }
-        }
-        if (!freshRecognizer) {
-            recognizer?.startListening(composerIntent())
-        } else {
-            log("Speech service: ${RecognizerFactory.lastChoice}")
-        }
-    }
 
-    /**
-     * Fallback chain for language rejections: first retry the current
-     * service without the explicit language, then move to the next
-     * service (asking for the language again), and so on. False when
-     * the chain is exhausted.
-     */
-    private fun stepDownRecognizer(): Boolean {
-        if (!recognizerLangDropped && Inbox.speechLang(this) != "system") {
-            recognizerLangDropped = true
-            return true
-        }
-        if (recognizerKindIndex + 1 < recognizerKinds.size) {
-            recognizerKindIndex++
-            recognizerLangDropped = false
-            recognizer?.destroy()
-            recognizer = null
-            return true
-        }
-        return false
-    }
 
-    private fun composerIntent(): Intent =
-        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            )
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            // NOTE: no EXTRA_PREFER_OFFLINE. Forcing offline made the
-            // session die instantly whenever the selected language had
-            // no offline model installed (e.g. Spanish), which looked
-            // exactly like the mic tap toggling itself back off.
-            // The recognizer falls back to English on many devices when
-            // no language is passed; send the user's pick explicitly.
-            val lang = Inbox.speechLang(this@MainActivity)
-            if (lang != "system" && !recognizerLangDropped) {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
-            }
-        }
-
-    private fun stopListening() {
-        stopPulse()
-        listening = false
-        updateComposerButton()
-        setComposerStatus("Transcribing\u2026", textSecondary)
-        try {
-            recognizer?.stopListening()
-        } catch (e: Exception) {
-            // Results may still arrive; nothing to do if it already stopped.
-        }
-    }
-
-    /** Expanding ring inside the reserved 58dp box while listening. */
-    private fun startPulse() {
-        composerButton.background = pillDrawable(Color.rgb(140, 40, 52), Color.TRANSPARENT)
-        pulseAnimator?.cancel()
-        pulseRing.scaleX = 0.79f
-        pulseRing.scaleY = 0.79f
-        pulseAnimator = android.animation.ValueAnimator.ofFloat(0.79f, 1f).apply {
-            duration = 900
-            repeatMode = android.animation.ValueAnimator.RESTART
-            repeatCount = android.animation.ValueAnimator.INFINITE
-            addUpdateListener { anim ->
-                val v = anim.animatedValue as Float
-                pulseRing.scaleX = v
-                pulseRing.scaleY = v
-                pulseRing.alpha = 1.1f - v
-            }
-            start()
-        }
-    }
-
-    private fun stopPulse() {
-        pulseAnimator?.cancel()
-        pulseAnimator = null
-        if (::pulseRing.isInitialized) {
-            pulseRing.alpha = 0f
-            pulseRing.scaleX = 0.79f
-            pulseRing.scaleY = 0.79f
-        }
-        if (::composerButton.isInitialized) {
-            composerButton.background = pillDrawable(Color.rgb(30, 39, 53), cardStroke)
-        }
-    }
 
     private fun permState(): TextView = TextView(this).apply {
         textSize = 12f
@@ -1786,7 +1028,6 @@ class MainActivity : Activity() {
                 checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
                     PackageManager.PERMISSION_GRANTED
         )
-        state(overlayPermState, VoiceBubble.canDraw(this))
         val pm = getSystemService(android.os.PowerManager::class.java)
         state(batteryPermState, pm?.isIgnoringBatteryOptimizations(packageName) == true)
         state(
@@ -1797,11 +1038,6 @@ class MainActivity : Activity() {
                 ) == PackageManager.PERMISSION_GRANTED
         )
         state(alarmPermState, ScheduleAlarms.canScheduleExact(this))
-        state(
-            micPermState,
-            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-        )
         state(installPermState, Updater.canInstall(this))
         state(listenerPermState, Senses.listenerGranted(this))
         state(blePermState, BleClient.hasPermissions(this))
@@ -2176,29 +1412,6 @@ class MainActivity : Activity() {
             }
         ))
         permissionsCard.addView(divider())
-        overlayPermState = permState()
-        permissionsCard.addView(actionRow(
-            icon = R.drawable.ic_eye,
-            title = "Display over other apps",
-            subtitleView = overlayPermState,
-            onClick = {
-                if (VoiceBubble.canDraw(this@MainActivity)) {
-                    logOk("Overlay permission already granted.")
-                } else {
-                    try {
-                        startActivity(
-                            Intent(
-                                android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:$packageName")
-                            )
-                        )
-                    } catch (e: Exception) {
-                        logError("Could not open overlay settings.")
-                    }
-                }
-            }
-        ))
-        permissionsCard.addView(divider())
         wifiPermState = permState()
         permissionsCard.addView(actionRow(
             icon = R.drawable.ic_serial,
@@ -2276,24 +1489,6 @@ class MainActivity : Activity() {
                     } catch (e: Exception) {
                         logError("Could not open alarm settings.")
                     }
-                }
-            }
-        ))
-        permissionsCard.addView(divider())
-        micPermState = permState()
-        permissionsCard.addView(actionRow(
-            icon = R.drawable.ic_mic,
-            title = "Microphone",
-            subtitleView = micPermState,
-            onClick = {
-                if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
-                    PackageManager.PERMISSION_GRANTED
-                ) {
-                    logOk("Microphone already granted.")
-                } else {
-                    requestPermissions(
-                        arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_RECORD_AUDIO
-                    )
                 }
             }
         ))
@@ -4334,7 +3529,6 @@ class MainActivity : Activity() {
                 relayAddress.setTextColor(textPrimary)
             }
         }
-        refreshAgent()
     }
 
     /** Read-only until the pencil says otherwise (Luis, 2026-12-14). */

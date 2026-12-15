@@ -204,3 +204,12 @@ commands per state; with a match, `presence.changed` can fire one
 command when the state becomes home and another when it becomes
 away. The event payload was already delivered to the automation
 layer's call site; it is now part of the watcher decision.
+
+Retirement note (1.33.0): the in-app agent surface is gone. The Agent
+tab, its composer, the floating voice bubble, the speech-recognition
+chain and the read-aloud replies were removed: as a way to talk to an
+agent they duplicated the agent's own chat and voice surfaces, and
+the instruction history only ever mirrored what the app itself had
+sent. The relay instruction inbox remains as infrastructure at the
+API level (post, claim, reply, always E2E-encrypted); if a second
+producer ever appears, an in-app view can return as a relay view.

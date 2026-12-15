@@ -78,7 +78,6 @@ class BridgeService : Service() {
         // Device links stay manual (Luis, 2026-12-14): nothing
         // reconnects on its own, not on start, not on resume. The
         // server restores itself; devices connect when asked.
-        VoiceBubble.hostReady(this)
         Notifier.batteryHealthCheck(applicationContext)
         watchdogHandler.removeCallbacks(watchdog)
         watchdogHandler.post(watchdog)
@@ -94,7 +93,6 @@ class BridgeService : Service() {
 
     override fun onDestroy() {
         watchdogHandler.removeCallbacks(watchdog)
-        VoiceBubble.hostGone()
         RelayClient.stop()
         server?.stop()
         server = null
