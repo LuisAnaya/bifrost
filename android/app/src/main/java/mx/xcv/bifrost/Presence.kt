@@ -98,11 +98,20 @@ object Presence {
         if (transport != "wifi") return false
         val (ssid, bssid) = currentWifi(context)
         if (ssid == null && bssid == null) return null
-        if (homeBssid != null && bssid != null) {
-            return bssid.equals(homeBssid, ignoreCase = true)
+        // Either identity is enough: the same home network answers on
+        // a different BSSID per band or access point, so an SSID match
+        // counts even when the BSSID differs, and a BSSID match counts
+        // when the SSID is hidden.
+        if (homeSsid != null && ssid != null && ssid == homeSsid) {
+            return true
         }
-        if (homeSsid != null && ssid != null) return ssid == homeSsid
-        return null
+        if (homeBssid != null && bssid != null &&
+            bssid.equals(homeBssid, ignoreCase = true)
+        ) {
+            return true
+        }
+        // At least one identity was readable and neither matched.
+        return false
     }
 
     private fun evaluate(context: Context) {
