@@ -11,7 +11,7 @@ android {
         applicationId = "mx.xcv.bifrost"
         minSdk = 26
         targetSdk = 35
-        versionCode = 96
+        versionCode = 98
         versionName = "1.30.0"
     }
 
