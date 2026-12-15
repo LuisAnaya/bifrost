@@ -150,6 +150,9 @@ object StreamLinks {
             "open" -> open(context, body)
             "send" -> send(context, body)
             "close" -> closeCommand(context, body)
+            "profiles" -> JSONObject().put("ok", true)
+                .put("profiles", LinkProfiles.summaries(context))
+            "profile_store" -> storeProfile(context, body)
             else -> Actions.fail(
                 "invalid_param", "unknown stream action '$action'", "action"
             )
@@ -223,6 +226,20 @@ object StreamLinks {
                 .put("transport", saved.optString("transport"))
         )
         return JSONObject().put("ok", true).put("target", saved)
+    }
+
+    private fun storeProfile(context: Context, body: JSONObject): JSONObject {
+        val profile = body.optJSONObject("profile") ?: return Actions.fail(
+            "invalid_param", "profile is required", "profile"
+        )
+        if (!LinkProfiles.store(context, profile)) {
+            return Actions.fail(
+                "invalid_param",
+                "profile does not match the schema", "profile"
+            )
+        }
+        return JSONObject().put("ok", true)
+            .put("id", profile.optString("id"))
     }
 
     private fun unpair(context: Context, body: JSONObject): JSONObject {

@@ -3135,6 +3135,9 @@ class MainActivity : Activity() {
             header.addView(linkPower)
             block.addView(header)
             block.addView(buttonRow(
+                pillButton("Diagnostic", primary = true) {
+                    showLinkDiagnostic(id, name)
+                },
                 pillButton("Forget", danger = true) {
                     confirm(
                         "Forget this link?",
@@ -3164,6 +3167,134 @@ class MainActivity : Activity() {
             ))
             linkDevicesBox.addView(block)
         }
+    }
+
+    /**
+     * On-device diagnostic for a paired serial link (Layer 9):
+     * runs the matching profile over the link session with a live
+     * terminal-style log; the structured report rides the event
+     * outbox to the agent whenever delivery works again.
+     */
+    private fun showLinkDiagnostic(targetId: String, name: String) {
+        lateinit var logView: TextView
+        lateinit var scroll: android.widget.ScrollView
+        lateinit var resultsBox: LinearLayout
+        lateinit var runBtn: TextView
+        val sb = SpannableStringBuilder()
+        fun appendLine(text: String, tone: Int) {
+            val start = sb.length
+            sb.append(text).append("\n")
+            val color = when (tone) {
+                1 -> green
+                2 -> red
+                3 -> amber
+                else -> null
+            }
+            if (color != null) {
+                sb.setSpan(
+                    ForegroundColorSpan(color), start, sb.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+            logView.text = sb
+            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        }
+        fun startRun() {
+            runBtn.isEnabled = false
+            runBtn.alpha = 0.5f
+            resultsBox.removeAllViews()
+            resultsBox.visibility = View.GONE
+            sb.clear()
+            logView.text = ""
+            thread {
+                val report = LinkDiagnostic.diagnose(
+                    this@MainActivity, targetId
+                ) { line, tone ->
+                    runOnUiThread { appendLine(line, tone) }
+                }
+                runOnUiThread {
+                    runBtn.isEnabled = true
+                    runBtn.alpha = 1f
+                    runBtn.text = "Run again"
+                    showDiagnosticResults(resultsBox, report)
+                    refreshStatus()
+                }
+            }
+        }
+        bottomSheet("Diagnostic") { sheet ->
+            sheet.addView(TextView(this).apply {
+                text = "Runs the diagnostic profile for $name on " +
+                    "this phone, step by step. The report is queued " +
+                    "for your agent and leaves with the event outbox " +
+                    "when the phone is back online."
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(6), 0, 0)
+            })
+            logView = TextView(this).apply {
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+                setTextColor(textSecondary)
+            }
+            scroll = android.widget.ScrollView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(260)
+                ).apply { topMargin = dp(10) }
+                addView(logView)
+            }
+            sheet.addView(scroll)
+            resultsBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+            }
+            sheet.addView(resultsBox)
+            runBtn = pillButton("Run diagnostic", primary = true) {
+                startRun()
+            }
+            sheet.addView(buttonRow(runBtn))
+        }
+        Handler(Looper.getMainLooper()).postDelayed({ startRun() }, 350)
+    }
+
+    private fun showDiagnosticResults(
+        box: LinearLayout, report: org.json.JSONObject
+    ) {
+        box.removeAllViews()
+        if (!report.optBoolean("ok")) {
+            box.visibility = View.GONE
+            return
+        }
+        box.visibility = View.VISIBLE
+        fun row(label: String, value: String) {
+            box.addView(TextView(this).apply {
+                text = "$label  $value"
+                textSize = 13f
+                setTextColor(textPrimary)
+                setPadding(0, dp(3), 0, 0)
+            })
+        }
+        box.addView(TextView(this).apply {
+            text = "Results"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+            setPadding(0, dp(12), 0, dp(2))
+        })
+        report.optString("adapter").takeIf { it.isNotBlank() }
+            ?.let { row("Adapter", it) }
+        report.optString("vin").takeIf { it.isNotBlank() }
+            ?.let { row("VIN", it) }
+        val dtc = report.optJSONArray("dtc")
+        if (dtc != null) {
+            val codes = (0 until dtc.length()).map { dtc.optString(it) }
+            row(
+                "Fault codes",
+                if (codes.isEmpty()) "None stored"
+                else codes.joinToString(", ")
+            )
+        }
+        val pids = report.optJSONArray("supported_pids")
+        if (pids != null) row("Supported PIDs", "${pids.length()}")
     }
 
     /** BLE pairing: scan, tap a result, the record is stored. */
