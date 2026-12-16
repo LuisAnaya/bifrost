@@ -25,11 +25,20 @@ import android.widget.RemoteViews
  */
 class StatusWidget : AppWidgetProvider() {
 
+    override fun onEnabled(context: Context) {
+        // Tracer (2026-12-16): the audit shows whether the system
+        // ever binds the widget and calls the provider.
+        Audit.record(context, "widget", "provider enabled", true)
+    }
+
     override fun onUpdate(
         context: Context,
         manager: AppWidgetManager,
         ids: IntArray
     ) {
+        Audit.record(
+            context, "widget", "onUpdate ids=${ids.size}", true
+        )
         ids.forEach { id ->
             try {
                 updateOne(context, manager, id)

@@ -2386,6 +2386,17 @@ class MainActivity : Activity() {
         } else {
             "STOPPED"
         }
+        serverPill.setTextColor(if (running) green else textSecondary)
+        serverPill.background = GradientDrawable().apply {
+            setColor(
+                if (running) solidTint(green, 36) else cardFill
+            )
+            cornerRadius = dp(999).toFloat()
+            setStroke(
+                dp(1),
+                if (running) solidTint(green, 90) else cardStroke
+            )
+        }
         val dot = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(if (running) green else gray)
