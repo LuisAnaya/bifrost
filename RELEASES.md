@@ -3,29 +3,30 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.34.1 — 2026-12-15 (current)
+## 1.35.26 — 2026-12-16 (current)
 
-Diagnostic profiles are data now, and the app bundles none
-(PR #25).
+The visual revamp (PR #26).
 
-The app is a general tool, so the one device-specific artifact
-it shipped, a bundled ELM327 diagnostic profile, is removed.
-Profiles are JSON data files the user installs from the
-Diagnostic dialog or an agent delivers through the stream
-profile_store action; they live on the device, outside the
-app package. The dialog for a paired serial link is now the
-profile manager: a selector field in the style of the pairing
-sheet shows the link's profile, tapping it opens the list to
-choose another, stored profiles can be deleted (with a
-confirmation), and Install profile imports a file with schema
-validation. There is no automatic profile selection: each
-link stores the profile its user chose on its own record,
-and the diagnostic runs exactly that one. Run stays disabled
-until an assigned profile is installed.
+Every tab is rebuilt on one design system: opaque surfaces on a
+deep background, a docked navigation bar, one homologated header
+per tab, and a shared library of components (cards, pill buttons,
+option rows, form fields, sheets) so the same element looks and
+behaves the same everywhere. Sheets open over a dim scrim with a
+swipe-to-dismiss handle and stack, so closing a child sheet
+returns to its parent.
 
-versionCode: 107
-versionName: 1.34.1
-commit: 61acd56
+Relay links are now plain rows that open their setup sheets. The
+On TV card gains media controls with elapsed time and a
+persistent "No media is playing" state, and a home-screen status
+widget mirrors the bridge state. A media session that is only a
+remote mirror (for example a Connect session whose sound comes
+out of another device) is no longer reported as playing on this
+device: a session counts only when its app holds audio focus
+locally.
+
+**Download:** [bifrost-1.35.26.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.35.26/bifrost-1.35.26.apk) (GitHub Releases)
+**SHA-256:** `213c48182e57e161c9387fbae6ae206218c4a015ab65371c4564a679b85a6c50`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
 
 ## 1.33.1 — 2026-12-15
 
