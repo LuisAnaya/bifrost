@@ -220,7 +220,7 @@ class MainActivity : Activity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(20), dp(20), dp(12))
+            setPadding(dp(20), dp(16), dp(20), dp(12))
         }
         val titles = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -237,15 +237,16 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = pillDrawable(cardFill, cardStroke)
-            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setPadding(dp(9), dp(4), dp(9), dp(4))
         }
         serverDot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(8) }
+            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(6) }
         }
         pill.addView(serverDot)
         serverPill = TextView(this).apply {
-            textSize = 12f
+            textSize = 10f
             typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.08f
             setTextColor(textPrimary)
         }
         pill.addView(serverPill)
@@ -4572,6 +4573,7 @@ class MainActivity : Activity() {
             }
         )
         paintTiles()
+        StatusWidget.refresh(this)
         serverPower?.setColorFilter(if (running) green else textSecondary)
         serverPower?.contentDescription =
             if (running) "Stop the server" else "Start the server"

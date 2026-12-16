@@ -222,6 +222,7 @@ object ActivityState {
                 .remove("media_$which")
                 .remove("screen_$which")
                 .apply()
+            StatusWidget.refresh(context)
             return
         }
         val snap = snapshot(context, which)
@@ -239,6 +240,7 @@ object ActivityState {
                     JSONObject().put("screen", screen)
                 )
             }
+            StatusWidget.refresh(context)
         }
         val media = snap.optJSONObject("media")
         val key = if (media == null) {
