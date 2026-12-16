@@ -3,7 +3,31 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.33.1 — 2026-12-15 (current)
+## 1.34.1 — 2026-12-15 (current)
+
+Diagnostic profiles are data now, and the app bundles none
+(PR #25).
+
+The app is a general tool, so the one device-specific artifact
+it shipped, a bundled ELM327 diagnostic profile, is removed.
+Profiles are JSON data files the user installs from the
+Diagnostic dialog or an agent delivers through the stream
+profile_store action; they live on the device, outside the
+app package. The dialog for a paired serial link is now the
+profile manager: a selector field in the style of the pairing
+sheet shows the link's profile, tapping it opens the list to
+choose another, stored profiles can be deleted (with a
+confirmation), and Install profile imports a file with schema
+validation. There is no automatic profile selection: each
+link stores the profile its user chose on its own record,
+and the diagnostic runs exactly that one. Run stays disabled
+until an assigned profile is installed.
+
+versionCode: 107
+versionName: 1.34.1
+commit: 61acd56
+
+## 1.33.1 — 2026-12-15
 
 Relay commands run on a dedicated executor thread (PR #24).
 
