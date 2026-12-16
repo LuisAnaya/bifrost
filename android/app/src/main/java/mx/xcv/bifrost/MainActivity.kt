@@ -58,6 +58,14 @@ class MainActivity : Activity() {
     private val amber = Color.rgb(255, 200, 87)
     private val red = Color.rgb(255, 107, 122)
     private val gray = Color.rgb(110, 124, 142)
+    // The bridge trio (revamp, from the app icon's three arcs):
+    // cyan = connection, violet = devices, pink = relay.
+    private val violet = Color.rgb(157, 107, 255)
+    private val pink = Color.rgb(240, 107, 216)
+    private val tabColors = listOf(accent, violet, pink, textPrimary)
+
+    private fun tint(color: Int, alpha: Int): Int =
+        Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
 
     private lateinit var logView: TextView
     private lateinit var logScroll: ScrollView
@@ -67,6 +75,20 @@ class MainActivity : Activity() {
     private lateinit var heroDetail: TextView
     private var serverPower: ImageView? = null
     private lateinit var tokenView: TextView
+    // Revamp Status widgets (now playing, activity stats, presence).
+    private var npCardView: LinearLayout? = null
+    private lateinit var npTitle: TextView
+    private lateinit var npSub: TextView
+    private lateinit var npPlayback: TextView
+    private lateinit var statusTvDot: View
+    private lateinit var statusPhoneDot: View
+    private lateinit var statusTvText: TextView
+    private lateinit var statusPhoneText: TextView
+    private lateinit var presenceTitle: TextView
+    private lateinit var presenceDetail: TextView
+    private lateinit var presenceDotV: View
+    private var activityFetchAt = 0L
+    private var activityFetching = false
     private var tokenEye: ImageView? = null
     private lateinit var phonePower: ImageView
     private lateinit var tvPower: ImageView
@@ -87,6 +109,13 @@ class MainActivity : Activity() {
     private lateinit var linkDevicesBox: LinearLayout
     private lateinit var relayState: TextView
     private lateinit var relayAddress: TextView
+    private lateinit var relayDotV: View
+    private lateinit var relayDetail: TextView
+    private lateinit var e2eChip: TextView
+    private var lastCmdCard: LinearLayout? = null
+    private lateinit var lastCmdTitle: TextView
+    private lateinit var lastCmdDetail: TextView
+    private lateinit var lastCmdState: TextView
     private lateinit var relayKeyField: EditText
     private var keyEditing = false
     private var keyShown = false
@@ -166,11 +195,6 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(textPrimary)
         })
-        titles.addView(TextView(this).apply {
-            text = "Device bridge"
-            textSize = 12f
-            setTextColor(textSecondary)
-        })
         header.addView(titles)
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -193,28 +217,36 @@ class MainActivity : Activity() {
 
         // Pages.
         val frame = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val stage = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
         }
-        root.addView(frame)
+        stage.addView(frame)
+        root.addView(stage)
         frame.addView(buildStatusPage())
         frame.addView(buildDevicesPage())
         frame.addView(buildRelayPage())
         frame.addView(buildMorePage())
         pages.forEachIndexed { i, p -> p.visibility = if (i == 0) View.VISIBLE else View.GONE }
 
-        // Bottom navigation.
-        root.addView(buildNav())
+        // Bottom navigation: a floating glass pill over the pages.
+        stage.addView(buildNav())
         root.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
             v.setPadding(0, bars.top, 0, 0)
             insets
         }
-        // The nav bar itself pads for the gesture bar.
+        // The floating nav lifts over the gesture bar.
         navBar.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
-            v.setPadding(0, dp(6), 0, bars.bottom + dp(6))
+            val lp = v.layoutParams as FrameLayout.LayoutParams
+            lp.bottomMargin = bars.bottom + dp(12)
+            v.layoutParams = lp
             insets
         }
 
@@ -267,8 +299,15 @@ class MainActivity : Activity() {
     private fun buildNav(): LinearLayout {
         navBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(navFill)
-            setPadding(0, dp(6), 0, dp(6))
+            background = pillDrawable(Color.argb(208, 22, 28, 38), cardStroke)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(70), Gravity.BOTTOM
+            ).apply {
+                marginStart = dp(16)
+                marginEnd = dp(16)
+                bottomMargin = dp(12)
+            }
         }
         val tabs = listOf(
             Triple(R.drawable.ic_nav_status, "Status", 0),
@@ -280,7 +319,10 @@ class MainActivity : Activity() {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    marginStart = dp(2)
+                    marginEnd = dp(2)
+                }
                 setPadding(0, dp(4), 0, dp(2))
                 isClickable = true
                 setOnClickListener {
@@ -316,10 +358,14 @@ class MainActivity : Activity() {
         pages.forEachIndexed { i, p -> p.visibility = if (i == index) View.VISIBLE else View.GONE }
         navItems.forEachIndexed { i, item ->
             val active = i == index
-            val wrap = item.getChildAt(0) as FrameLayout
-            wrap.background = if (active) pillDrawable(Color.argb(38, 56, 225, 255), Color.TRANSPARENT) else null
-            navIcons[i].setColorFilter(if (active) accent else textSecondary)
-            navLabels[i].setTextColor(if (active) accent else textSecondary)
+            item.background = if (active) {
+                GradientDrawable().apply {
+                    setColor(tint(tabColors[i], 38))
+                    cornerRadius = dp(26).toFloat()
+                }
+            } else null
+            navIcons[i].setColorFilter(if (active) tabColors[i] else textSecondary)
+            navLabels[i].setTextColor(if (active) tabColors[i] else textSecondary)
             navLabels[i].typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
     }
@@ -327,7 +373,7 @@ class MainActivity : Activity() {
     private fun page(build: (LinearLayout) -> Unit): ScrollView {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(4), dp(20), dp(24))
+            setPadding(dp(20), dp(4), dp(20), dp(118))
         }
         build(content)
         val scroll = ScrollView(this).apply {
@@ -341,37 +387,73 @@ class MainActivity : Activity() {
     // --- pages ---------------------------------------------------------------
 
     private fun buildStatusPage(): ScrollView = page { root ->
-        // Hero: server state + the one primary action.
+        // Hero (revamp): the bridge mark over the server state, the
+        // power action riding the corner, activity stats under a
+        // hairline.
         val hero = card(root, null)
-        val heroRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val heroDot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginEnd = dp(12) }
-        }
-        // Reuse the header dot painter for the hero by mirroring state in
-        // refreshStatus through serverDot; the hero gets its own dot view.
-        heroDot.tag = "heroDot"
-        heroDots.add(heroDot)
-        heroRow.addView(heroDot)
-        val heroTexts = LinearLayout(this).apply {
+        val heroWrap = FrameLayout(this)
+        val heroCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            gravity = Gravity.CENTER_HORIZONTAL
         }
+        heroCol.addView(BridgeArcsView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(220), dp(96)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(4)
+            }
+        })
         heroState = TextView(this).apply {
-            textSize = 19f
+            textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(textPrimary)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, 0)
         }
+        heroCol.addView(heroState)
         heroDetail = TextView(this).apply {
             textSize = 13f
             setTextColor(textSecondary)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, 0)
         }
-        heroTexts.addView(heroState)
-        heroTexts.addView(heroDetail)
-        heroRow.addView(heroTexts)
-        serverPower = iconButton(R.drawable.ic_power, "Start or stop the server", sizeDp = 52) {
+        heroCol.addView(heroDetail)
+        heroCol.addView(View(this).apply {
+            setBackgroundColor(tint(cardStroke, 180))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+            ).apply { topMargin = dp(14); bottomMargin = dp(12) }
+        })
+        val statsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        fun stat(dotInit: (View) -> Unit, textInit: (TextView) -> Unit) {
+            val g = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), 0, dp(10), 0)
+            }
+            val d = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
+                    marginEnd = dp(7)
+                }
+            }
+            dotInit(d)
+            g.addView(d)
+            val tv = TextView(this).apply {
+                textSize = 13f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(textPrimary)
+            }
+            textInit(tv)
+            g.addView(tv)
+            statsRow.addView(g)
+        }
+        stat({ statusTvDot = it }, { statusTvText = it })
+        stat({ statusPhoneDot = it }, { statusPhoneText = it })
+        heroCol.addView(statsRow)
+        heroWrap.addView(heroCol)
+        serverPower = iconButton(R.drawable.ic_power, "Start or stop the server", sizeDp = 44) {
             if (BridgeService.isRunning()) {
                 confirm("Stop the bridge server?", "The agent loses control of this phone and the TV until the server is started again.", "Stop") {
                     BridgeService.stop(this@MainActivity)
@@ -384,48 +466,137 @@ class MainActivity : Activity() {
                 delayedRefresh()
             }
         }
-        heroRow.addView(serverPower)
-        hero.addView(heroRow)
+        serverPower?.layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END or Gravity.TOP)
+        heroWrap.addView(serverPower)
+        hero.addView(heroWrap)
 
-        // Token: masked by default; eye and copy ride the field row
-        // as icons (Luis, 2026-12-14).
-        val tokenCard = card(root, "BRIDGE TOKEN")
-        val tokenRow = LinearLayout(this).apply {
+        // Now playing on the TV (revamp): fed by the activity
+        // sampler, hidden when nothing reports media.
+        val np = card(root, null)
+        npCardView = np
+        val npTop = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        tokenView = TextView(this).apply {
-            textSize = 13f
-            typeface = Typeface.MONOSPACE
-            setTextColor(textSecondary)
-            layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            )
-        }
-        tokenRow.addView(tokenView)
-        tokenEye = iconButton(R.drawable.ic_eye, "Show or hide the token") {
-            tokenShown = !tokenShown
-            tokenEye?.setImageResource(
-                if (tokenShown) R.drawable.ic_eye_off else R.drawable.ic_eye
-            )
-            refreshStatus()
-        }
-        tokenRow.addView(tokenEye)
-        val tokenCopy = iconButton(R.drawable.ic_copy, "Copy the token") {
-            val cm = getSystemService(ClipboardManager::class.java)
-            cm.setPrimaryClip(ClipData.newPlainText("bifrost token", Connections.token(this@MainActivity)))
-            logOk("Token copied to clipboard.")
-        }
-        tokenCopy.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
-            .apply { marginStart = dp(8) }
-        tokenRow.addView(tokenCopy)
-        tokenCard.addView(tokenRow)
-        tokenCard.addView(TextView(this).apply {
-            text = "Anyone with this token can drive the bridge on a reachable network. Rotation lives under More → Security."
+        npTop.addView(TextView(this).apply {
+            text = "ON TV"
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.16f
+            setTextColor(accent)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        npPlayback = TextView(this).apply {
             textSize = 12f
             setTextColor(textSecondary)
-            setPadding(0, dp(10), 0, 0)
-        })
+        }
+        npTop.addView(npPlayback)
+        np.addView(npTop)
+        npTitle = TextView(this).apply {
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(textPrimary)
+            setPadding(0, dp(8), 0, 0)
+        }
+        np.addView(npTitle)
+        npSub = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(textSecondary)
+            setPadding(0, dp(3), 0, 0)
+        }
+        np.addView(npSub)
+        np.visibility = View.GONE
+
+        // Quick actions (revamp).
+        val qaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        }
+        fun qaTile(icon: Int, label: String, onClick: () -> Unit): LinearLayout {
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    setColor(cardFill)
+                    cornerRadius = dp(20).toFloat()
+                    setStroke(dp(1), cardStroke)
+                }
+                setPadding(0, dp(14), 0, dp(12))
+                isClickable = true
+                setOnClickListener {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    onClick()
+                }
+            }
+            tile.addView(ImageView(this).apply {
+                setImageResource(icon)
+                setColorFilter(textPrimary)
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+            })
+            tile.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(textPrimary)
+                setPadding(0, dp(7), 0, 0)
+            })
+            return tile
+        }
+        val qaWake = qaTile(R.drawable.ic_power, "Wake TV") {
+            thread {
+                val (ok, msg) = Connections.wakeTv(this@MainActivity)
+                runOnUiThread {
+                    if (ok) logOk("TV awake.", "tv") else logError("Wake failed: $msg", "tv")
+                    delayedRefresh()
+                }
+            }
+        }
+        qaWake.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        qaRow.addView(qaWake)
+        val qaVol = qaTile(R.drawable.ic_speaker, "Volume") { showTvVolumeSheet() }
+        qaVol.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) }
+        qaRow.addView(qaVol)
+        val qaCast = qaTile(R.drawable.ic_cast, "Cast") { showCameraTargetsSheet() }
+        qaCast.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) }
+        qaRow.addView(qaCast)
+        root.addView(qaRow)
+
+        // Presence (revamp): the home/away fact, one tap to its sheet.
+        val pres = card(root, null)
+        val presRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            setOnClickListener {
+                performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                showPresenceSheet()
+            }
+        }
+        presRow.addView(iconChip(R.drawable.ic_home, violet, 38))
+        val presTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        presenceTitle = TextView(this).apply {
+            textSize = 14.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(textPrimary)
+        }
+        presTexts.addView(presenceTitle)
+        presenceDetail = TextView(this).apply {
+            textSize = 12f
+            setTextColor(textSecondary)
+            setPadding(0, dp(2), 0, 0)
+        }
+        presTexts.addView(presenceDetail)
+        presRow.addView(presTexts)
+        presenceDotV = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8))
+        }
+        presRow.addView(presenceDotV)
+        pres.addView(presRow)
 
         // Log.
         val logCard = card(root, "LOG")
@@ -451,6 +622,44 @@ class MainActivity : Activity() {
     private val heroDots = mutableListOf<View>()
 
     private fun buildDevicesPage(): ScrollView = page { root ->
+        pageTitle(root, "Devices")
+        // Pair a device (revamp): the proposal's top row card.
+        val pairCard = card(root, null)
+        val pairRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            setOnClickListener {
+                performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                showPairTypeSheet()
+            }
+        }
+        pairRow.addView(iconChip(R.drawable.ic_plus, violet, 38))
+        val pairTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        pairTexts.addView(TextView(this).apply {
+            text = "Pair a device"
+            textSize = 14.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(textPrimary)
+        })
+        pairTexts.addView(TextView(this).apply {
+            text = "TV, camera, Bluetooth or serial link"
+            textSize = 12f
+            setTextColor(textSecondary)
+            setPadding(0, dp(2), 0, 0)
+        })
+        pairRow.addView(pairTexts)
+        pairRow.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron)
+            setColorFilter(textSecondary)
+            rotation = -90f
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+        })
+        pairCard.addView(pairRow)
+
         val devicesCard = card(root, "LINKED DEVICES")
         phoneDot = dot()
         phoneDetail = deviceDetail()
@@ -472,6 +681,7 @@ class MainActivity : Activity() {
         devicesCard.addView(deviceBlock(
             icon = R.drawable.ic_nav_devices,
             dotView = phoneDot, name = "This phone", detail = phoneDetail,
+            tintColor = violet,
             editValue = phoneEditValue,
             powerView = phonePower,
             onHeaderTap = { v ->
@@ -509,6 +719,7 @@ class MainActivity : Activity() {
         devicesCard.addView(deviceBlock(
             icon = R.drawable.ic_tv,
             dotView = tvDot, name = "TV", detail = tvDetail,
+            tintColor = accent,
             editValue = tvEditValue,
             powerView = tvPower,
             onHeaderTap = { v ->
@@ -553,16 +764,8 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.TOP
         }
-        cameraHeader.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_camera)
-            setColorFilter(textSecondary)
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                marginEnd = dp(10)
-                topMargin = dp(1)
-            }
-        })
+        cameraHeader.addView(iconChip(R.drawable.ic_camera, pink))
         cameraDot = dot()
-        cameraHeader.addView(cameraDot)
         val cameraTexts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -575,7 +778,7 @@ class MainActivity : Activity() {
         cameraNameRow.addView(TextView(this).apply {
             text = "Camera"
             textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(textPrimary)
             setSingleLine(true)
             ellipsize = android.text.TextUtils.TruncateAt.END
@@ -587,6 +790,12 @@ class MainActivity : Activity() {
         cameraDetail = deviceDetail()
         cameraTexts.addView(cameraDetail)
         cameraHeader.addView(cameraTexts)
+        (cameraDot.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            topMargin = 0
+            marginEnd = 0
+            marginStart = dp(6)
+        }
+        cameraHeader.addView(cameraDot)
         cameraHeader.isClickable = true
         cameraHeader.setOnClickListener { v ->
             v.performHapticFeedback(
@@ -701,33 +910,67 @@ class MainActivity : Activity() {
         }
         devicesCard.addView(linkDevicesBox)
 
-        val pairCard = card(root, "PAIRING")
-        pairCard.addView(TextView(this).apply {
-            text = "Pairing is the one step that needs a human. An Android device or TV pairs with the six-digit code from its Wireless debugging screen; a camera pairs with its address and its local-access password; a Bluetooth device pairs from the scan list."
-            textSize = 13f
-            setTextColor(textSecondary)
-        })
-        pairCard.addView(buttonRow(
-            pillButton("Pair a device", primary = true) { showPairTypeSheet() }
-        ))
     }
 
     private fun buildRelayPage(): ScrollView = page { root ->
-        val relayCard = card(root, "CLOUD RELAY")
-        relayState = TextView(this).apply {
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
+        pageTitle(root, "Relay")
+        val relayCard = card(root, null)
+        val relayHeroRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        relayCard.addView(relayState)
+        relayHeroRow.addView(iconChip(R.drawable.ic_nav_relay, pink))
+        val relayHeroTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val relayTitleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        relayState = TextView(this).apply {
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        relayTitleRow.addView(relayState)
+        e2eChip = TextView(this).apply {
+            text = "E2E ENCRYPTED"
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.08f
+            setTextColor(pink)
+            background = GradientDrawable().apply {
+                setColor(tint(pink, 36))
+                cornerRadius = dp(999).toFloat()
+                setStroke(dp(1), tint(pink, 90))
+            }
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(10) }
+        }
+        relayTitleRow.addView(e2eChip)
+        relayHeroTexts.addView(relayTitleRow)
         // The address is display-only here (Luis, 2026-12-14): the
         // setup sheet is the one editor, so the tab and the form can
         // never disagree. No address yet reads as an empty state.
         relayAddress = TextView(this).apply {
-            textSize = 13f
-            typeface = Typeface.MONOSPACE
-            setPadding(dp(2), dp(8), 0, 0)
+            textSize = 12.5f
+            setPadding(0, dp(3), 0, 0)
         }
-        relayCard.addView(relayAddress)
+        relayHeroTexts.addView(relayAddress)
+        relayDetail = TextView(this).apply {
+            textSize = 12f
+            setTextColor(textSecondary)
+            setPadding(0, dp(2), 0, 0)
+        }
+        relayHeroTexts.addView(relayDetail)
+        relayHeroRow.addView(relayHeroTexts)
+        relayDotV = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8))
+        }
+        relayHeroRow.addView(relayDotV)
+        relayCard.addView(relayHeroRow)
         relayCard.addView(buttonRow(
             pillButton("Set up relay", primary = true) {
                 showRelaySetupSheet()
@@ -765,6 +1008,79 @@ class MainActivity : Activity() {
         }
         relayCard.addView(howTitle)
         relayCard.addView(howBody)
+
+        // Bridge token (revamp: moved from Status to Relay, where
+        // the proposal groups the credentials).
+        val tokenCard = card(root, "BRIDGE TOKEN")
+        val tokenRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        tokenView = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setTextColor(textSecondary)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        tokenRow.addView(tokenView)
+        tokenEye = iconButton(R.drawable.ic_eye, "Show or hide the token") {
+            tokenShown = !tokenShown
+            tokenEye?.setImageResource(
+                if (tokenShown) R.drawable.ic_eye_off else R.drawable.ic_eye
+            )
+            refreshStatus()
+        }
+        tokenRow.addView(tokenEye)
+        val tokenCopy = iconButton(R.drawable.ic_copy, "Copy the token") {
+            val cm = getSystemService(ClipboardManager::class.java)
+            cm.setPrimaryClip(ClipData.newPlainText("bifrost token", Connections.token(this@MainActivity)))
+            logOk("Token copied to clipboard.")
+        }
+        tokenCopy.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            .apply { marginStart = dp(8) }
+        tokenRow.addView(tokenCopy)
+        tokenCard.addView(tokenRow)
+        tokenCard.addView(TextView(this).apply {
+            text = "Anyone with this token can drive the bridge on a reachable network. Rotation lives under More \u2192 Security."
+            textSize = 12f
+            setTextColor(textSecondary)
+            setPadding(0, dp(10), 0, 0)
+        })
+
+        // Last command (revamp): the newest audit entry.
+        val lc = card(root, null)
+        lastCmdCard = lc
+        val lcRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        lcRow.addView(iconChip(R.drawable.ic_refresh, pink, 38))
+        val lcTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        lastCmdTitle = TextView(this).apply {
+            textSize = 14.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(textPrimary)
+        }
+        lcTexts.addView(lastCmdTitle)
+        lastCmdDetail = TextView(this).apply {
+            textSize = 12f
+            setTextColor(textSecondary)
+            setPadding(0, dp(2), 0, 0)
+        }
+        lcTexts.addView(lastCmdDetail)
+        lcRow.addView(lcTexts)
+        lastCmdState = TextView(this).apply {
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        lcRow.addView(lastCmdState)
+        lc.addView(lcRow)
+        lc.visibility = View.GONE
 
         val keyCard = card(root, "END-TO-END ENCRYPTION")
         keyCard.addView(TextView(this).apply {
@@ -1390,6 +1706,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildMorePage(): ScrollView = page { root ->
+        pageTitle(root, "More")
         val security = card(root, "SECURITY")
         security.addView(actionRow(
             icon = R.drawable.ic_refresh,
@@ -1755,28 +2072,39 @@ class MainActivity : Activity() {
 
     // --- view factories ------------------------------------------------------
 
+    /** The proposal's per-page title (Devices, Relay, More). */
+    private fun pageTitle(parent: LinearLayout, title: String) {
+        parent.addView(TextView(this).apply {
+            text = title
+            textSize = 26f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+            setPadding(0, dp(10), 0, dp(2))
+        })
+    }
+
     private fun card(parent: LinearLayout, title: String?): LinearLayout {
-        val c = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(cardFill)
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), cardStroke)
-            }
-            setPadding(dp(18), dp(18), dp(18), dp(20))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16) }
-        }
         if (title != null) {
-            c.addView(TextView(this).apply {
+            parent.addView(TextView(this).apply {
                 text = title
                 textSize = 11f
                 typeface = Typeface.DEFAULT_BOLD
                 letterSpacing = 0.18f
                 setTextColor(textSecondary)
-                setPadding(0, 0, 0, dp(14))
+                setPadding(dp(4), dp(22), 0, dp(8))
             })
+        }
+        val c = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(cardFill)
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), cardStroke)
+            }
+            setPadding(dp(18), dp(18), dp(18), dp(20))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = if (title != null) 0 else dp(16) }
         }
         parent.addView(c)
         return c
@@ -1891,9 +2219,27 @@ class MainActivity : Activity() {
     }
 
     private fun deviceDetail(): TextView = TextView(this).apply {
-        textSize = 12f
-        typeface = Typeface.MONOSPACE
+        textSize = 12.5f
         setTextColor(textSecondary)
+    }
+
+    /** A tinted circular chip holding a device icon (revamp). */
+    private fun iconChip(icon: Int, tintColor: Int, sizeDp: Int = 40): FrameLayout {
+        val chip = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(tint(tintColor, 36))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply {
+                marginEnd = dp(12)
+            }
+        }
+        chip.addView(ImageView(this).apply {
+            setImageResource(icon)
+            setColorFilter(tintColor)
+            layoutParams = FrameLayout.LayoutParams(dp(21), dp(21), Gravity.CENTER)
+        })
+        return chip
     }
 
     private fun deviceBlock(
@@ -1905,7 +2251,8 @@ class MainActivity : Activity() {
         powerView: ImageView,
         onHeaderTap: (View) -> Unit,
         onEdit: () -> Unit,
-        editLabel: String
+        editLabel: String,
+        tintColor: Int = accent
     ): LinearLayout {
         val block = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1913,17 +2260,9 @@ class MainActivity : Activity() {
         }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
+            gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(ImageView(this).apply {
-            setImageResource(icon)
-            setColorFilter(textSecondary)
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                marginEnd = dp(10)
-                topMargin = dp(1)
-            }
-        })
-        header.addView(dotView)
+        header.addView(iconChip(icon, tintColor))
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -1932,7 +2271,7 @@ class MainActivity : Activity() {
         nameRow.addView(TextView(this).apply {
             text = name
             textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(textPrimary)
             // The name gives way, never the state (Luis, 2026-12-14):
             // CONNECTED must not wrap under a long device name.
@@ -1943,9 +2282,15 @@ class MainActivity : Activity() {
             )
         })
         texts.addView(nameRow)
-        detail.setPadding(0, dp(4), 0, 0)
+        detail.setPadding(0, dp(3), 0, 0)
         texts.addView(detail)
         header.addView(texts)
+        (dotView.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            topMargin = 0
+            marginEnd = 0
+            marginStart = dp(6)
+        }
+        header.addView(dotView)
         // No Test button (UX audit finding 5): the status dot already
         // shows the passive truth, and tapping the header re-checks on
         // demand.
@@ -1963,7 +2308,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
-            setPadding(dp(30), dp(12), 0, dp(2))
+            setPadding(dp(52), dp(12), 0, dp(2))
             setOnClickListener { onEdit() }
         }
         editRow.addView(TextView(this).apply {
@@ -2277,19 +2622,10 @@ class MainActivity : Activity() {
             }
             val header = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.TOP
+                gravity = Gravity.CENTER_VERTICAL
             }
-            header.addView(ImageView(this).apply {
-                setImageResource(R.drawable.ic_bluetooth)
-                setColorFilter(textSecondary)
-                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
-                    .apply {
-                        marginEnd = dp(10)
-                        topMargin = dp(1)
-                    }
-            })
+            header.addView(iconChip(R.drawable.ic_bluetooth, accent))
             val dotView = dot()
-            header.addView(dotView)
             setDot(dotView, when {
                 isConnected -> green
                 BleClient.connectFailed(address) -> red
@@ -2320,6 +2656,12 @@ class MainActivity : Activity() {
             detailView.text = address
             texts.addView(detailView)
             header.addView(texts)
+            (dotView.layoutParams as? LinearLayout.LayoutParams)?.apply {
+                topMargin = 0
+                marginEnd = 0
+                marginStart = dp(6)
+            }
+            header.addView(dotView)
             header.isClickable = true
             header.setOnClickListener { v ->
                 v.performHapticFeedback(
@@ -2428,19 +2770,10 @@ class MainActivity : Activity() {
             }
             val header = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.TOP
+                gravity = Gravity.CENTER_VERTICAL
             }
-            header.addView(ImageView(this).apply {
-                setImageResource(R.drawable.ic_serial)
-                setColorFilter(textSecondary)
-                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
-                    .apply {
-                        marginEnd = dp(10)
-                        topMargin = dp(1)
-                    }
-            })
+            header.addView(iconChip(R.drawable.ic_serial, violet))
             val dotView = dot()
-            header.addView(dotView)
             setDot(dotView, when {
                 isOpen -> green
                 failed -> red
@@ -2471,6 +2804,12 @@ class MainActivity : Activity() {
             detailView.text = detail
             texts.addView(detailView)
             header.addView(texts)
+            (dotView.layoutParams as? LinearLayout.LayoutParams)?.apply {
+                topMargin = 0
+                marginEnd = 0
+                marginStart = dp(6)
+            }
+            header.addView(dotView)
             header.isClickable = true
             header.setOnClickListener { v ->
                 v.performHapticFeedback(
@@ -3694,7 +4033,7 @@ class MainActivity : Activity() {
         serverPill.text = if (running) "RUNNING · ${BridgeServer.PORT}" else "STOPPED"
         setDot(serverDot, if (running) green else gray)
         heroDots.forEach { setDot(it, if (running) green else gray) }
-        heroState.text = if (running) "Bridge running" else "Bridge stopped"
+        heroState.text = if (running) "Bridge active" else "Bridge stopped"
         heroDetail.text = if (running) {
             "Listening on port ${BridgeServer.PORT} · token-gated"
         } else {
@@ -3741,6 +4080,14 @@ class MainActivity : Activity() {
         if (::tvEditValue.isInitialized) {
             tvEditValue.text = Connections.tvEndpoint(this)
         }
+        if (running) {
+            heroDetail.text = when {
+                tvUp && phoneUp -> "Phone and TV linked"
+                tvUp -> "TV linked"
+                phoneUp -> "Phone linked"
+                else -> "No devices linked yet"
+            }
+        }
 
         if (::cameraDot.isInitialized) {
             val camHost = Connections.cameraHost(this)
@@ -3774,9 +4121,50 @@ class MainActivity : Activity() {
         refreshLinkRows()
 
         val relayOn = Connections.relayEnabled(this)
-        relayState.text = (if (relayOn) "ON · ${RelayClient.status}" else "OFF") +
-            if (RelayCrypto.hasKey(this)) " · E2E" else ""
-        relayState.setTextColor(if (relayOn) green else textSecondary)
+        val rStatus = RelayClient.status
+        relayState.text = when {
+            !relayOn -> "Off"
+            rStatus.startsWith("error") -> "Connection error"
+            else -> "Connected"
+        }
+        relayState.setTextColor(when {
+            !relayOn -> textSecondary
+            rStatus.startsWith("error") -> red
+            else -> textPrimary
+        })
+        if (::relayDotV.isInitialized) {
+            setDot(relayDotV, when {
+                !relayOn -> gray
+                rStatus.startsWith("error") -> red
+                else -> green
+            })
+        }
+        if (::relayDetail.isInitialized) {
+            relayDetail.text = if (relayOn) rStatus else "Local network only"
+        }
+        if (::e2eChip.isInitialized) {
+            e2eChip.visibility = if (RelayCrypto.hasKey(this)) View.VISIBLE else View.GONE
+        }
+        if (::lastCmdTitle.isInitialized) {
+            val entries = Audit.list(this, 1).optJSONArray("entries")
+            val last = if (entries != null && entries.length() > 0) entries.optJSONObject(0) else null
+            if (last == null) {
+                lastCmdCard?.visibility = View.GONE
+            } else {
+                lastCmdCard?.visibility = View.VISIBLE
+                lastCmdTitle.text = last.optString("label").ifBlank { "Command" }
+                val atMs = last.optLong("at", 0L)
+                val whenStr = if (atMs > 0L) java.text.SimpleDateFormat(
+                    "HH:mm:ss", java.util.Locale.getDefault()
+                ).format(java.util.Date(atMs)) else ""
+                lastCmdDetail.text = listOf(
+                    last.optString("transport"), whenStr
+                ).filter { it.isNotBlank() }.joinToString(" \u00b7 ")
+                val okCmd = last.optBoolean("ok", false)
+                lastCmdState.text = if (okCmd) "OK" else "Failed"
+                lastCmdState.setTextColor(if (okCmd) green else red)
+            }
+        }
         if (::relayAddress.isInitialized) {
             val url = Connections.relayUrl(this)
             if (url.isBlank()) {
@@ -3787,6 +4175,149 @@ class MainActivity : Activity() {
             } else {
                 relayAddress.text = url
                 relayAddress.setTextColor(textPrimary)
+            }
+        }
+
+        // Presence card (Status).
+        if (::presenceTitle.isInitialized) {
+            val st = Presence.status(this)
+            val pState = st.optString("state", "unknown")
+            val homeSet = st.optBoolean("home_set", false)
+            presenceTitle.text = when {
+                !homeSet -> "Presence not set"
+                pState == "home" -> "Home"
+                pState == "away" -> "Away"
+                else -> "Unknown"
+            }
+            val sinceMs = if (st.isNull("since")) 0L else st.optLong("since", 0L)
+            presenceDetail.text = when {
+                !homeSet -> "Mark this network as home"
+                sinceMs > 0L -> "Home network \u00b7 since " + java.text.SimpleDateFormat(
+                    "HH:mm", java.util.Locale.getDefault()
+                ).format(java.util.Date(sinceMs))
+                else -> "Home network"
+            }
+            setDot(presenceDotV, when {
+                !homeSet -> gray
+                pState == "home" -> green
+                pState == "away" -> amber
+                else -> gray
+            })
+        }
+        refreshActivityCards()
+    }
+
+    /**
+     * The Status activity stats and the Now Playing card read the
+     * activity sampler on a background thread (its snapshot runs
+     * live dumpsys reads), throttled so refreshStatus can call this
+     * freely.
+     */
+    private fun refreshActivityCards() {
+        val now = System.currentTimeMillis()
+        if (activityFetching || now - activityFetchAt < 20_000) return
+        if (!::statusTvText.isInitialized) return
+        activityFetching = true
+        activityFetchAt = now
+        thread {
+            val tv = try {
+                ActivityState.snapshot(this@MainActivity, "tv")
+            } catch (e: Exception) { null }
+            val ph = try {
+                ActivityState.snapshot(this@MainActivity, "phone")
+            } catch (e: Exception) { null }
+            runOnUiThread {
+                activityFetching = false
+                applyActivity(tv, statusTvDot, statusTvText, "TV")
+                applyActivity(ph, statusPhoneDot, statusPhoneText, "Phone")
+                val media = tv?.optJSONObject("media")
+                if (media == null) {
+                    npCardView?.visibility = View.GONE
+                } else {
+                    npCardView?.visibility = View.VISIBLE
+                    val rawTitle = media.optString("title")
+                    npTitle.text = if (rawTitle.isBlank()) {
+                        friendlyApp(media.optString("app"))
+                    } else {
+                        rawTitle
+                    }
+                    val artist = media.optString("artist")
+                    npSub.text = listOf(
+                        artist, friendlyApp(media.optString("app"))
+                    ).filter { it.isNotBlank() }.distinct().joinToString(" \u00b7 ")
+                    npPlayback.text = when (media.optString("state")) {
+                        "PLAYING" -> "Playing"
+                        "PAUSED" -> "Paused"
+                        "BUFFERING" -> "Buffering"
+                        else -> ""
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyActivity(
+        snap: org.json.JSONObject?, dotV: View, textV: TextView, name: String
+    ) {
+        if (snap == null || !snap.optBoolean("connected", false)) {
+            setDot(dotV, gray)
+            textV.text = "$name \u00b7 Not linked"
+            return
+        }
+        val screen = if (snap.isNull("screen")) {
+            null
+        } else {
+            snap.optString("screen").ifBlank { null }
+        }
+        textV.text = "$name \u00b7 " + (screen?.replaceFirstChar { it.uppercase() } ?: "Linked")
+        setDot(dotV, when (screen) {
+            "awake" -> green
+            "dreaming" -> amber
+            else -> gray
+        })
+    }
+
+    private fun friendlyApp(pkg: String): String = when {
+        pkg.contains("spotify") -> "Spotify"
+        pkg.contains("youtube") -> "YouTube"
+        pkg.isBlank() -> ""
+        else -> pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+    }
+
+    private fun showTvVolumeSheet() {
+        bottomSheet("TV volume") { sheet ->
+            if (!Connections.tvIsUp()) {
+                sheet.addView(TextView(this).apply {
+                    text = "The TV is not connected. Connect it from the Devices tab first."
+                    textSize = 13f
+                    setTextColor(textSecondary)
+                    setPadding(0, dp(6), 0, 0)
+                })
+            } else {
+                sheet.addView(TextView(this).apply {
+                    text = "Sent as remote key presses over the TV link."
+                    textSize = 13f
+                    setTextColor(textSecondary)
+                    setPadding(0, dp(6), 0, 0)
+                })
+                sheet.addView(buttonRow(
+                    pillButton("Volume \u2212") { tvKeyEvent(25) },
+                    pillButton("Volume +", primary = true) { tvKeyEvent(24) }
+                ))
+            }
+        }
+    }
+
+    private fun tvKeyEvent(code: Int) {
+        thread {
+            try {
+                Connections.exec(
+                    Connections.tv,
+                    listOf("shell", "input", "keyevent", code.toString()),
+                    false, 10
+                )
+            } catch (e: Exception) {
+                runOnUiThread { logError("Volume key failed: ${e.message}", "tv") }
             }
         }
     }
