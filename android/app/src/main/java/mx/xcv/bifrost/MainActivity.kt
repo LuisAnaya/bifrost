@@ -2644,15 +2644,6 @@ class MainActivity : Activity() {
                 cornerRadius = dp(18).toFloat()
                 setStroke(dp(1), cardStroke)
             })
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                dialog.window?.addFlags(
-                    android.view.WindowManager.LayoutParams
-                        .FLAG_BLUR_BEHIND
-                )
-                dialog.window?.attributes = dialog.window?.attributes?.apply {
-                    blurBehindRadius = dp(24)
-                }
-            }
             dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(textSecondary)
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)?.setTextColor(accent)
             val tick = View.OnTouchListener { v, e ->
@@ -2682,7 +2673,7 @@ class MainActivity : Activity() {
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.argb(232, 19, 25, 34))
+                setColor(Color.rgb(19, 25, 34))
                 cornerRadii = floatArrayOf(
                     dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(),
                     0f, 0f, 0f, 0f
@@ -2782,81 +2773,22 @@ class MainActivity : Activity() {
             }
             insets
         }
-        // Frosted backdrop, the CinePack lesson (Luis, 2026-12-16):
-        // CinePack's glass is CSS backdrop-filter inside a
-        // WebView, which Android supports natively there. A
-        // native window has no OEM-proof equivalent, so the sheet
-        // captures the activity behind it, downscales it and
-        // draws it back through a RenderEffect blur.
-        if (android.os.Build.VERSION.SDK_INT >= 31) {
-            try {
-                val decor = window.decorView
-                val full = android.graphics.Bitmap.createBitmap(
-                    decor.width, decor.height,
-                    android.graphics.Bitmap.Config.ARGB_8888
-                )
-                decor.draw(android.graphics.Canvas(full))
-                val small = android.graphics.Bitmap.createScaledBitmap(
-                    full,
-                    (decor.width * 0.2).toInt().coerceAtLeast(1),
-                    (decor.height * 0.2).toInt().coerceAtLeast(1),
-                    true
-                )
-                full.recycle()
-                val blurImg = ImageView(this).apply {
-                    setImageBitmap(small)
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    alpha = 0f
-                    setRenderEffect(
-                        android.graphics.RenderEffect.createBlurEffect(
-                            16f, 16f,
-                            android.graphics.Shader.TileMode.CLAMP
-                        )
-                    )
-                }
-                val scrim = View(this).apply {
-                    setBackgroundColor(Color.argb(105, 4, 7, 11))
-                    alpha = 0f
-                }
-                backdrop.addView(
-                    blurImg, 0,
-                    FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                )
-                backdrop.addView(
-                    scrim,
-                    1,
-                    FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                )
-                // Its own fade (Luis, 2026-12-16): the frost
-                // blooms from sharp to blurred with no vertical
-                // movement anywhere.
-                val bloom = android.animation.ValueAnimator
-                    .ofFloat(0f, 16f)
-                bloom.duration = 260
-                bloom.addUpdateListener { anim ->
-                    val r = (anim.animatedValue as Float)
-                        .coerceAtLeast(0.1f)
-                    blurImg.setRenderEffect(
-                        android.graphics.RenderEffect.createBlurEffect(
-                            r, r,
-                            android.graphics.Shader.TileMode.CLAMP
-                        )
-                    )
-                    val a = (r / 16f).coerceIn(0f, 1f)
-                    blurImg.alpha = a
-                    scrim.alpha = a
-                }
-                backdrop.post { bloom.start() }
-            } catch (e: Exception) {
-                // A protected surface can refuse the capture; the
-                // window dim alone remains.
-            }
+        // Animated dim (Luis, 2026-12-16): no blur at all; the
+        // backdrop is a plain dark scrim that fades in over the
+        // page, and the window fade carries it out on dismiss.
+        val scrim = View(this).apply {
+            setBackgroundColor(Color.argb(150, 3, 5, 8))
+            alpha = 0f
+        }
+        backdrop.addView(
+            scrim, 0,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        backdrop.post {
+            scrim.animate().alpha(1f).setDuration(220).start()
         }
         dialog.setContentView(backdrop)
         dialog.window?.apply {
@@ -2864,21 +2796,9 @@ class MainActivity : Activity() {
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             setGravity(Gravity.BOTTOM)
             setWindowAnimations(R.style.BifrostSheetWindow)
-            // Real blur behind the sheet (Luis, 2026-12-16): the
-            // system blurs what is behind this window on Android
-            // 12+; the sheet itself stays near-opaque so text
-            // keeps its contrast. Falls back to the dim alone
-            // where the device has cross-window blur off.
-            setDimAmount(0.35f)
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                addFlags(
-                    android.view.WindowManager.LayoutParams
-                        .FLAG_BLUR_BEHIND
-                )
-                attributes = attributes.apply {
-                    blurBehindRadius = dp(24)
-                }
-            }
+            // Dim only (Luis, 2026-12-16): no blur anywhere; the
+            // animated scrim inside the window darkens the page.
+            setDimAmount(0f)
         }
         // Sheets form a stack (Luis, 2026-12-16): closing the top
         // one returns to the sheet beneath instead of closing all.
