@@ -147,28 +147,18 @@ class StatusWidget : AppWidgetProvider() {
                 PendingIntent.FLAG_UPDATE_CURRENT or
                     PendingIntent.FLAG_IMMUTABLE
             )
+            // Everything travels in ONE update: a RemoteViews
+            // update replaces the widget's whole description, so
+            // a second partial update would wipe the texts and
+            // the click actions (learned live, 2026-12-16).
+            views.setImageViewBitmap(
+                R.id.widget_arcs, arcsBitmap(context, mode)
+            )
+            views.setImageViewBitmap(
+                R.id.widget_power, powerBitmap(context, running)
+            )
             views.setOnClickPendingIntent(R.id.widget_power, toggle)
             manager.updateAppWidget(id, views)
-            // The bitmaps land in a second update: if rendering one
-            // ever fails, the texts are already on the widget and
-            // the failure is in the audit, not on the home screen.
-            try {
-                val art = RemoteViews(
-                    context.packageName, R.layout.widget_status
-                )
-                art.setImageViewBitmap(
-                    R.id.widget_arcs, arcsBitmap(context, mode)
-                )
-                art.setImageViewBitmap(
-                    R.id.widget_power, powerBitmap(context, running)
-                )
-                manager.updateAppWidget(id, art)
-            } catch (e: Exception) {
-                Audit.record(
-                    context, "widget",
-                    "bitmaps failed: ${e.javaClass.simpleName}", false
-                )
-            }
         }
 
         private fun deviceLine(
