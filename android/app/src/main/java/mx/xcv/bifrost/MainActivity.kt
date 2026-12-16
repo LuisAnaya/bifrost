@@ -452,9 +452,9 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
         }
         heroCol.addView(BridgeArcsView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(220), dp(96)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(204), dp(80)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = dp(4)
+                topMargin = dp(2)
             }
         })
         heroState = TextView(this).apply {
@@ -462,7 +462,7 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(textPrimary)
             gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(8), 0, 0)
         }
         heroCol.addView(heroState)
         heroDetail = TextView(this).apply {
@@ -476,7 +476,7 @@ class MainActivity : Activity() {
             setBackgroundColor(solidTint(cardStroke, 180, bg))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
-            ).apply { topMargin = dp(14); bottomMargin = dp(12) }
+            ).apply { topMargin = dp(10); bottomMargin = dp(10) }
         })
         val statsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -551,7 +551,7 @@ class MainActivity : Activity() {
             textSize = 16f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(textPrimary)
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(6), 0, 0)
         }
         np.addView(npTitle)
         npSub = TextView(this).apply {
@@ -562,9 +562,18 @@ class MainActivity : Activity() {
         np.addView(npSub)
         val npControls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, 0)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, 0)
         }
+        npElapsed = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(textSecondary)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        npControls.addView(npElapsed)
         npControls.addView(iconButton(R.drawable.ic_prev, "Previous", 40) {
             tvMediaKey(88)
         })
@@ -585,14 +594,6 @@ class MainActivity : Activity() {
             tvMediaKey(87)
         })
         np.addView(npControls)
-        npElapsed = TextView(this).apply {
-            textSize = 12f
-            typeface = Typeface.MONOSPACE
-            setTextColor(textSecondary)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(6), 0, 0)
-        }
-        np.addView(npElapsed)
         np.visibility = View.GONE
 
         // Quick actions (revamp).
@@ -611,7 +612,7 @@ class MainActivity : Activity() {
                     cornerRadius = dp(20).toFloat()
                     setStroke(dp(1), cardStroke)
                 }
-                setPadding(0, dp(14), 0, dp(12))
+                setPadding(0, dp(11), 0, dp(10))
                 isClickable = true
                 setOnClickListener {
                     performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
@@ -648,6 +649,7 @@ class MainActivity : Activity() {
                         if (r.rc == 0) logOk("TV off.", "tv")
                         else logError("Power off failed.", "tv")
                         delayedRefresh()
+                        refreshActivityCards(force = true)
                     }
                 } else {
                     val (ok, msg) = Connections.wakeTv(this@MainActivity)
@@ -655,6 +657,7 @@ class MainActivity : Activity() {
                         if (ok) logOk("TV awake.", "tv")
                         else logError("Wake failed: $msg", "tv")
                         delayedRefresh()
+                        refreshActivityCards(force = true)
                     }
                 }
             }
@@ -1071,7 +1074,7 @@ class MainActivity : Activity() {
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, dp(2))
+            setPadding(0, dp(16), 0, dp(12))
         }
         headerRow.addView(TextView(this).apply {
             text = "Relay"
@@ -2271,7 +2274,7 @@ class MainActivity : Activity() {
             textSize = 26f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(textPrimary)
-            setPadding(0, dp(10), 0, dp(2))
+            setPadding(0, dp(16), 0, dp(12))
         })
     }
 
