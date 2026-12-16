@@ -325,6 +325,7 @@ class MainActivity : Activity() {
         refreshPermissions()
         Updater.maybeNotify(this)
         refreshStatus()
+        refreshActivityCards(force = true)
     }
 
     override fun onPause() {
@@ -394,6 +395,7 @@ class MainActivity : Activity() {
     }
 
     private fun selectTab(index: Int) {
+        val entering = index != currentTab
         currentTab = index
         pages.forEachIndexed { i, p -> p.visibility = if (i == index) View.VISIBLE else View.GONE }
         // One header per tab (Luis, 2026-12-16): the global header
@@ -417,6 +419,12 @@ class MainActivity : Activity() {
             navIcons[i].setColorFilter(if (active) tabColors[i] else textSecondary)
             navLabels[i].setTextColor(if (active) tabColors[i] else textSecondary)
             navLabels[i].typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+        // Landing on Status syncs it live (Luis, 2026-12-16):
+        // changes made on other tabs show here at once.
+        if (index == 0 && entering) {
+            refreshStatus()
+            refreshActivityCards(force = true)
         }
     }
 
@@ -516,12 +524,12 @@ class MainActivity : Activity() {
                 confirm("Stop the bridge server?", "The agent loses control of this phone and the TV until the server is started again.", "Stop") {
                     BridgeService.stop(this@MainActivity)
                     logOk("Server stopped.")
-                    delayedRefresh()
+                    refreshSettle()
                 }
             } else {
                 BridgeService.start(this@MainActivity)
                 log("Server start requested.")
-                delayedRefresh()
+                refreshSettle()
             }
         }
         serverPower?.layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END or Gravity.TOP)
@@ -886,7 +894,10 @@ class MainActivity : Activity() {
                     Connections.disconnectPhone(this@MainActivity)
                     phoneModel = null
                     logOk("Phone disconnected.", "phone")
-                    runOnUiThread { refreshStatus() }
+                    runOnUiThread {
+                        refreshStatus()
+                        refreshActivityCards(force = true)
+                    }
                 }
             }
         } else {
@@ -927,7 +938,10 @@ class MainActivity : Activity() {
                     Connections.disconnectTv(this@MainActivity)
                     tvModel = null
                     logOk("TV disconnected.", "tv")
-                    runOnUiThread { refreshStatus() }
+                    runOnUiThread {
+                        refreshStatus()
+                        refreshActivityCards(force = true)
+                    }
                 }
             }
         } else {
@@ -970,7 +984,10 @@ class MainActivity : Activity() {
                             Connections.forgetTv(this@MainActivity)
                             tvModel = null
                             logOk("TV forgotten on the app side.", "tv")
-                            runOnUiThread { refreshStatus() }
+                            runOnUiThread {
+                        refreshStatus()
+                        refreshActivityCards(force = true)
+                    }
                         }
                     }
                 }
@@ -2617,6 +2634,15 @@ class MainActivity : Activity() {
                 cornerRadius = dp(18).toFloat()
                 setStroke(dp(1), cardStroke)
             })
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                dialog.window?.addFlags(
+                    android.view.WindowManager.LayoutParams
+                        .FLAG_BLUR_BEHIND
+                )
+                dialog.window?.attributes = dialog.window?.attributes?.apply {
+                    blurBehindRadius = dp(24)
+                }
+            }
             dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(textSecondary)
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)?.setTextColor(accent)
             val tick = View.OnTouchListener { v, e ->
@@ -2646,7 +2672,7 @@ class MainActivity : Activity() {
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.rgb(19, 25, 34))
+                setColor(Color.argb(232, 19, 25, 34))
                 cornerRadii = floatArrayOf(
                     dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(),
                     0f, 0f, 0f, 0f
@@ -2715,6 +2741,21 @@ class MainActivity : Activity() {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setGravity(Gravity.BOTTOM)
+            // Real blur behind the sheet (Luis, 2026-12-16): the
+            // system blurs what is behind this window on Android
+            // 12+; the sheet itself stays near-opaque so text
+            // keeps its contrast. Falls back to the dim alone
+            // where the device has cross-window blur off.
+            setDimAmount(0.35f)
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                addFlags(
+                    android.view.WindowManager.LayoutParams
+                        .FLAG_BLUR_BEHIND
+                )
+                attributes = attributes.apply {
+                    blurBehindRadius = dp(24)
+                }
+            }
         }
         // Sheets form a stack (Luis, 2026-12-16): closing the top
         // one returns to the sheet beneath instead of closing all.
@@ -4795,6 +4836,21 @@ class MainActivity : Activity() {
         logView.postDelayed({ refreshStatus() }, 900)
     }
 
+    /**
+     * Service start/stop and device links land asynchronously:
+     * refresh on a short settle schedule so the hero, the pill,
+     * the arcs and the device states land without the user
+     * leaving the app (Luis, 2026-12-16).
+     */
+    private fun refreshSettle() {
+        for (d in longArrayOf(250, 700, 1500, 2600)) {
+            logView.postDelayed({
+                refreshStatus()
+                refreshActivityCards(force = true)
+            }, d)
+        }
+    }
+
     // --- actions ---------------------------------------------------------------
 
     private fun pair(isPhone: Boolean, port: Int, code: String, onDone: (Boolean) -> Unit) {
@@ -4841,7 +4897,10 @@ class MainActivity : Activity() {
                     phoneModel = lines.getOrNull(1)?.let { "$it · Android ${lines.getOrNull(2) ?: ""}" }
                     if (r.rc == 0) logOk("Phone shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}", "phone") else logError("Phone shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}", "phone")
                 }
-                runOnUiThread { refreshStatus() }
+                runOnUiThread {
+                    refreshStatus()
+                    refreshActivityCards(force = true)
+                }
             } catch (e: Exception) {
                 logError("Phone test failed: ${e.javaClass.simpleName}: ${e.message}", "phone")
             }
@@ -4864,7 +4923,10 @@ class MainActivity : Activity() {
                     tvModel = lines.getOrNull(1)?.let { "$it · Android ${lines.getOrNull(2) ?: ""}" }
                     if (r.rc == 0) logOk("TV shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}", "tv") else logError("TV shell rc=${r.rc}:\n${String(r.stdout, Charsets.UTF_8)}${r.stderr}", "tv")
                 }
-                runOnUiThread { refreshStatus() }
+                runOnUiThread {
+                    refreshStatus()
+                    refreshActivityCards(force = true)
+                }
             } catch (e: Exception) {
                 logError("TV test failed: ${e.javaClass.simpleName}: ${e.message}", "tv")
             }
