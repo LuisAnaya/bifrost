@@ -81,6 +81,7 @@ class MainActivity : Activity() {
     private lateinit var logScroll: ScrollView
     private lateinit var serverPill: TextView
     private lateinit var serverDot: View
+    private var heroArcs: BridgeArcsView? = null
     private lateinit var heroState: TextView
     private lateinit var heroDetail: TextView
     private var serverPower: ImageView? = null
@@ -451,12 +452,14 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
-        heroCol.addView(BridgeArcsView(this).apply {
+        val arcsView = BridgeArcsView(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(204), dp(80)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 topMargin = dp(2)
             }
-        })
+        }
+        heroArcs = arcsView
+        heroCol.addView(arcsView)
         heroState = TextView(this).apply {
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
@@ -2633,7 +2636,11 @@ class MainActivity : Activity() {
     }
 
     /** Bottom sheet with the glass card look; returns the dialog. */
-    private fun bottomSheet(title: String, build: (LinearLayout) -> Unit): Dialog {
+    private fun bottomSheet(
+        title: String,
+        onDismissExtra: (() -> Unit)? = null,
+        build: (LinearLayout) -> Unit
+    ): Dialog {
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val sheet = LinearLayout(this).apply {
@@ -2708,6 +2715,16 @@ class MainActivity : Activity() {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setGravity(Gravity.BOTTOM)
+        }
+        // Sheets form a stack (Luis, 2026-12-16): closing the top
+        // one returns to the sheet beneath instead of closing all.
+        sheetStack.addLast(dialog)
+        dialog.setOnDismissListener {
+            sheetStack.remove(dialog)
+            if (activeSheet === dialog) {
+                activeSheet = sheetStack.lastOrNull()
+            }
+            onDismissExtra?.invoke()
         }
         activeSheet = dialog
         dialog.show()
@@ -2785,46 +2802,61 @@ class MainActivity : Activity() {
     }
 
     private var activeSheet: Dialog? = null
+    private val sheetStack = ArrayDeque<Dialog>()
+    private var pairTypeSheet: Dialog? = null
     private var profilePickTargetId: String? = null
     private var profilePickName: String = ""
 
     private fun dismissSheetOf(view: View) {
+        // The stack listener restores activeSheet to the sheet
+        // beneath; nulling it here would lose the parent sheet.
         activeSheet?.dismiss()
-        activeSheet = null
     }
 
     /** Pairing entry point: pick the kind of device, then its form. */
     private fun showPairTypeSheet() {
-        bottomSheet("Pair a device") { sheet ->
-            sheet.addView(actionRow(
+        // Already-linked targets leave the pairing flow (Luis,
+        // 2026-12-16): with phone and TV both linked, the ADB
+        // pairing entry disables itself. Forms stack over this
+        // list now; closing a form returns here.
+        val phoneUp = Connections.phoneIsUp()
+        val tvUp = Connections.tvIsUp()
+        val dialog = bottomSheet("Pair a device") { sheet ->
+            val adbRow = actionRow(
                 R.drawable.ic_tv, "Android device or TV",
-                "Wireless debugging pairing code"
+                if (phoneUp && tvUp) {
+                    "Phone and TV already linked"
+                } else {
+                    "Wireless debugging pairing code"
+                }
             ) {
-                activeSheet?.dismiss()
                 showPairSheet()
-            })
+            }
+            if (phoneUp && tvUp) {
+                adbRow.isEnabled = false
+                adbRow.alpha = 0.45f
+            }
+            sheet.addView(adbRow)
             sheet.addView(actionRow(
                 R.drawable.ic_camera, "Camera",
                 "ONVIF camera: scan, address and password"
             ) {
-                activeSheet?.dismiss()
                 showCameraPairingSheet()
             })
             sheet.addView(actionRow(
                 R.drawable.ic_bluetooth, "Bluetooth device",
                 "BLE and classic serial: scan and pair"
             ) {
-                activeSheet?.dismiss()
                 showBlePairingSheet()
             })
             sheet.addView(actionRow(
                 R.drawable.ic_serial, "Serial link",
                 "OBD and serial devices over Wi-Fi TCP"
             ) {
-                activeSheet?.dismiss()
                 showLinkPairingSheet()
             })
         }
+        pairTypeSheet = dialog
     }
 
     /**
@@ -3531,7 +3563,16 @@ class MainActivity : Activity() {
                 }
             }
         }
-        val dialog = bottomSheet("Pair a Bluetooth device") { sheet ->
+        val dialog = bottomSheet(
+            "Pair a Bluetooth device",
+            onDismissExtra = {
+                try {
+                    scanner?.stopScan(callback)
+                } catch (e: Exception) {
+                    // Already stopped.
+                }
+            }
+        ) { sheet ->
             sheet.addView(TextView(this).apply {
                 text = "Pairing only stores the device's name and address. " +
                     "The bridge connects when your agent uses the device " +
@@ -3771,17 +3812,18 @@ class MainActivity : Activity() {
             scanBtn = btn
             sheet.addView(buttonRow(btn))
         }
-        dialog.setOnDismissListener {
-            try {
-                scanner?.stopScan(callback)
-            } catch (e: Exception) {
-                // Already stopped.
-            }
-        }
     }
 
     private fun showPairSheet() {
-        var target = 0
+        // Targets already linked are not offered again.
+        val targetIds = listOf(0, 1).filter {
+            if (it == 0) {
+                !Connections.phoneIsUp()
+            } else {
+                !Connections.tvIsUp()
+            }
+        }.ifEmpty { listOf(0, 1) }
+        var target = targetIds.first()
         lateinit var portField: EditText
         lateinit var codeField: EditText
         lateinit var statusRow: LinearLayout
@@ -3795,7 +3837,11 @@ class MainActivity : Activity() {
                 setTextColor(textSecondary)
                 setPadding(0, dp(6), 0, 0)
             })
-            selectRow(sheet, "Target", listOf("This phone", "TV"), 0) { target = it }
+            selectRow(
+                sheet, "Target",
+                targetIds.map { if (it == 0) "This phone" else "TV" },
+                0
+            ) { target = targetIds[it] }
             portField = sheetField("Pairing port", number = true)
             sheet.addView(portField)
             codeField = sheetField("6-digit pairing code", number = true)
@@ -3843,7 +3889,16 @@ class MainActivity : Activity() {
                             statusText.setTextColor(accent)
                             refreshStatus()
                             android.os.Handler(android.os.Looper.getMainLooper())
-                                .postDelayed({ activeSheet?.dismiss() }, 1200)
+                                .postDelayed({
+                                    activeSheet?.dismiss()
+                                    // A finished pairing closes the
+                                    // type list too; it would come
+                                    // back stale otherwise.
+                                    if (activeSheet === pairTypeSheet) {
+                                        activeSheet?.dismiss()
+                                        pairTypeSheet = null
+                                    }
+                                }, 1200)
                         } else {
                             statusIcon.visibility = View.GONE
                             statusText.text =
@@ -4361,6 +4416,13 @@ class MainActivity : Activity() {
         } else {
             "Start the server so the agent can reach this phone and the TV."
         }
+        heroArcs?.setMode(
+            when {
+                !running -> 0
+                Connections.tvIsUp() || Connections.phoneIsUp() -> 2
+                else -> 1
+            }
+        )
         serverPower?.setColorFilter(if (running) green else textSecondary)
         serverPower?.contentDescription =
             if (running) "Stop the server" else "Start the server"
