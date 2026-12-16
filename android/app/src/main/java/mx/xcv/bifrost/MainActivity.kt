@@ -227,30 +227,28 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        val stage = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-        }
-        stage.addView(frame)
-        root.addView(stage)
+        frame.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        )
+        root.addView(frame)
         frame.addView(buildStatusPage())
         frame.addView(buildDevicesPage())
         frame.addView(buildRelayPage())
         frame.addView(buildMorePage())
         pages.forEachIndexed { i, p -> p.visibility = if (i == 0) View.VISIBLE else View.GONE }
 
-        // Bottom navigation: a floating glass pill over the pages.
-        stage.addView(buildNav())
+        // Bottom navigation: a pill bar docked in the layout flow
+        // under the pages (never floating over content).
+        root.addView(buildNav())
         root.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
             v.setPadding(0, bars.top, 0, 0)
             insets
         }
-        // The floating nav lifts over the gesture bar.
+        // The docked nav lifts over the gesture bar.
         navBar.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
-            val lp = v.layoutParams as FrameLayout.LayoutParams
+            val lp = v.layoutParams as LinearLayout.LayoutParams
             lp.bottomMargin = bars.bottom + dp(12)
             v.layoutParams = lp
             insets
@@ -307,11 +305,12 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             background = pillDrawable(cardFill, cardStroke)
             setPadding(dp(8), dp(8), dp(8), dp(8))
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(70), Gravity.BOTTOM
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(70)
             ).apply {
                 marginStart = dp(16)
                 marginEnd = dp(16)
+                topMargin = dp(8)
                 bottomMargin = dp(12)
             }
         }
@@ -379,7 +378,7 @@ class MainActivity : Activity() {
     private fun page(build: (LinearLayout) -> Unit): ScrollView {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(4), dp(20), dp(118))
+            setPadding(dp(20), dp(4), dp(20), dp(20))
         }
         build(content)
         val scroll = ScrollView(this).apply {
@@ -695,7 +694,7 @@ class MainActivity : Activity() {
         cameraPaired = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(0, dp(12), 0, dp(12))
+            setPadding(0, dp(8), 0, dp(8))
             isClickable = true
             setOnClickListener { v ->
                 v.performHapticFeedback(
@@ -1479,7 +1478,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 isClickable = true
-                setPadding(0, dp(12), 0, dp(12))
+                setPadding(0, dp(8), 0, dp(8))
                 setOnClickListener {
                     it.performHapticFeedback(
                         android.view.HapticFeedbackConstants.VIRTUAL_KEY
@@ -1526,7 +1525,7 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     isClickable = true
-                    setPadding(0, dp(12), 0, dp(12))
+                    setPadding(0, dp(8), 0, dp(8))
                     setOnClickListener {
                         it.performHapticFeedback(
                             android.view.HapticFeedbackConstants.VIRTUAL_KEY
@@ -1561,7 +1560,7 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     isClickable = true
-                    setPadding(0, dp(12), 0, dp(12))
+                    setPadding(0, dp(8), 0, dp(8))
                     setOnClickListener {
                         Updater.setChannel(this@MainActivity, code)
                         dismissSheetOf(it)
@@ -2119,7 +2118,7 @@ class MainActivity : Activity() {
                 typeface = Typeface.DEFAULT_BOLD
                 letterSpacing = 0.18f
                 setTextColor(textSecondary)
-                setPadding(dp(4), dp(22), 0, dp(8))
+                setPadding(dp(4), dp(16), 0, dp(6))
             })
         }
         val c = LinearLayout(this).apply {
@@ -2129,7 +2128,7 @@ class MainActivity : Activity() {
                 cornerRadius = dp(24).toFloat()
                 setStroke(dp(1), cardStroke)
             }
-            setPadding(dp(18), dp(18), dp(18), dp(20))
+            setPadding(dp(15), dp(14), dp(15), dp(16))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = if (title != null) 0 else dp(16) }
@@ -2280,7 +2279,7 @@ class MainActivity : Activity() {
     ): LinearLayout {
         val block = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(12), 0, dp(12))
+            setPadding(0, dp(8), 0, dp(8))
             isClickable = true
             setOnClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
@@ -2336,7 +2335,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
-            setPadding(0, dp(11), 0, dp(11))
+            setPadding(0, dp(9), 0, dp(9))
             setOnClickListener {
                 performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 onClick()
@@ -2387,8 +2386,8 @@ class MainActivity : Activity() {
     private fun divider(): View = View(this).apply {
         setBackgroundColor(cardStroke)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
-            topMargin = dp(16)
-            bottomMargin = dp(16)
+            topMargin = dp(10)
+            bottomMargin = dp(10)
         }
     }
 
@@ -2623,7 +2622,7 @@ class MainActivity : Activity() {
             bleDevicesBox.addView(divider())
             val block = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(0, dp(12), 0, dp(12))
+                setPadding(0, dp(8), 0, dp(8))
                 isClickable = true
                 setOnClickListener { v ->
                     v.performHapticFeedback(
@@ -2773,7 +2772,7 @@ class MainActivity : Activity() {
             linkDevicesBox.addView(divider())
             val block = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(0, dp(12), 0, dp(12))
+                setPadding(0, dp(8), 0, dp(8))
                 isClickable = true
                 setOnClickListener { v ->
                     v.performHapticFeedback(
