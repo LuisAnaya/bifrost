@@ -47,7 +47,7 @@ import kotlin.concurrent.thread
 class MainActivity : Activity() {
 
     private val bg = Color.rgb(11, 14, 19)
-    private val cardFill = Color.argb(225, 22, 28, 38)
+    private val cardFill = Color.rgb(22, 28, 38)
     private val cardStroke = Color.rgb(42, 52, 68)
     private val fieldFill = Color.rgb(16, 21, 29)
     private val navFill = Color.rgb(15, 20, 27)
@@ -64,8 +64,18 @@ class MainActivity : Activity() {
     private val pink = Color.rgb(240, 107, 216)
     private val tabColors = listOf(accent, violet, pink, textPrimary)
 
-    private fun tint(color: Int, alpha: Int): Int =
-        Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+    /**
+     * A flat, opaque tint: [color] at [alpha] pre-blended over
+     * [base] (the card surface by default). No translucent fills:
+     * Android draws no real backdrop blur here, so washes are
+     * baked to solid colors instead of pretending to be glass.
+     */
+    private fun solidTint(color: Int, alpha: Int, base: Int = cardFill): Int {
+        val r = (Color.red(color) * alpha + Color.red(base) * (255 - alpha)) / 255
+        val g = (Color.green(color) * alpha + Color.green(base) * (255 - alpha)) / 255
+        val b = (Color.blue(color) * alpha + Color.blue(base) * (255 - alpha)) / 255
+        return Color.rgb(r, g, b)
+    }
 
     private lateinit var logView: TextView
     private lateinit var logScroll: ScrollView
@@ -295,7 +305,7 @@ class MainActivity : Activity() {
     private fun buildNav(): LinearLayout {
         navBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = pillDrawable(Color.argb(240, 22, 28, 38), cardStroke)
+            background = pillDrawable(cardFill, cardStroke)
             setPadding(dp(8), dp(8), dp(8), dp(8))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(70), Gravity.BOTTOM
@@ -356,7 +366,7 @@ class MainActivity : Activity() {
             val active = i == index
             item.background = if (active) {
                 GradientDrawable().apply {
-                    setColor(tint(tabColors[i], 38))
+                    setColor(solidTint(tabColors[i], 38))
                     cornerRadius = dp(26).toFloat()
                 }
             } else null
@@ -414,7 +424,7 @@ class MainActivity : Activity() {
         }
         heroCol.addView(heroDetail)
         heroCol.addView(View(this).apply {
-            setBackgroundColor(tint(cardStroke, 180))
+            setBackgroundColor(solidTint(cardStroke, 180, bg))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
             ).apply { topMargin = dp(14); bottomMargin = dp(12) }
@@ -964,9 +974,9 @@ class MainActivity : Activity() {
             letterSpacing = 0.08f
             setTextColor(pink)
             background = GradientDrawable().apply {
-                setColor(tint(pink, 36))
+                setColor(solidTint(pink, 36))
                 cornerRadius = dp(999).toFloat()
-                setStroke(dp(1), tint(pink, 90))
+                setStroke(dp(1), solidTint(pink, 90))
             }
             setPadding(dp(9), dp(4), dp(9), dp(4))
             layoutParams = LinearLayout.LayoutParams(
@@ -2189,7 +2199,7 @@ class MainActivity : Activity() {
                 }
             )
             background = pillDrawable(
-                if (primary) Color.argb(38, 56, 225, 255) else Color.rgb(30, 39, 53),
+                if (primary) solidTint(accent, 38) else Color.rgb(30, 39, 53),
                 if (primary) accent else cardStroke
             )
             setPadding(dp(14), dp(4), dp(14), dp(4))
@@ -2246,7 +2256,7 @@ class MainActivity : Activity() {
         val chip = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(tint(tintColor, 36))
+                setColor(solidTint(tintColor, 36))
             }
             layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply {
                 marginEnd = dp(12)
