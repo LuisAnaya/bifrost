@@ -116,6 +116,9 @@ class MainActivity : Activity() {
     private lateinit var relayState: TextView
     private lateinit var relayAddress: TextView
     private lateinit var relayDotV: View
+    private lateinit var tokenStateV: TextView
+    private lateinit var e2eStateV: TextView
+    private lateinit var inboxStateV: TextView
     private lateinit var relayDetail: TextView
     private lateinit var e2eChip: TextView
     private var lastCmdCard: LinearLayout? = null
@@ -180,10 +183,16 @@ class MainActivity : Activity() {
         window.statusBarColor = bg
         window.navigationBarColor = navFill
 
-        val root = LinearLayout(this).apply {
+        val root = FrameLayout(this)
+        root.addView(BackdropView(this))
+        val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bg)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
+        root.addView(column)
 
         // Header: title + live status pill.
         val header = LinearLayout(this).apply {
@@ -219,7 +228,7 @@ class MainActivity : Activity() {
         }
         pill.addView(serverPill)
         header.addView(pill)
-        root.addView(header)
+        column.addView(header)
 
         // Pages.
         val frame = FrameLayout(this).apply {
@@ -230,7 +239,7 @@ class MainActivity : Activity() {
         frame.layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         )
-        root.addView(frame)
+        column.addView(frame)
         frame.addView(buildStatusPage())
         frame.addView(buildDevicesPage())
         frame.addView(buildRelayPage())
@@ -239,10 +248,10 @@ class MainActivity : Activity() {
 
         // Bottom navigation: a pill bar docked in the layout flow
         // under the pages (never floating over content).
-        root.addView(buildNav())
-        root.setOnApplyWindowInsetsListener { v, insets ->
+        column.addView(buildNav())
+        root.setOnApplyWindowInsetsListener { _, insets ->
             val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
-            v.setPadding(0, bars.top, 0, 0)
+            column.setPadding(0, bars.top, 0, 0)
             insets
         }
         // The docked nav lifts over the gesture bar.
@@ -382,7 +391,6 @@ class MainActivity : Activity() {
         }
         build(content)
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(bg)
             addView(content)
         }
         pages.add(scroll)
@@ -946,26 +954,21 @@ class MainActivity : Activity() {
     }
 
     private fun buildRelayPage(): ScrollView = page { root ->
-        pageTitle(root, "Relay")
-        val relayCard = card(root, null)
-        val relayHeroRow = LinearLayout(this).apply {
+        // Header: title left, E2E chip right (mockup).
+        val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, dp(2))
         }
-        relayHeroRow.addView(iconChip(R.drawable.ic_nav_relay, pink))
-        val relayHeroTexts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val relayTitleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        relayState = TextView(this).apply {
-            textSize = 16f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        }
-        relayTitleRow.addView(relayState)
+        headerRow.addView(TextView(this).apply {
+            text = "Relay"
+            textSize = 26f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        })
         e2eChip = TextView(this).apply {
             text = "E2E ENCRYPTED"
             textSize = 10f
@@ -978,17 +981,40 @@ class MainActivity : Activity() {
                 setStroke(dp(1), solidTint(pink, 90))
             }
             setPadding(dp(9), dp(4), dp(9), dp(4))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(10) }
         }
-        relayTitleRow.addView(e2eChip)
-        relayHeroTexts.addView(relayTitleRow)
-        // The address is display-only here (Luis, 2026-12-14): the
-        // setup sheet is the one editor, so the tab and the form can
-        // never disagree. No address yet reads as an empty state.
+        headerRow.addView(e2eChip)
+        root.addView(headerRow)
+
+        // Connected hero: tapping the card opens the setup sheet,
+        // which carries Save and enable and Disable relay.
+        val relayCard = card(root, null)
+        relayCard.isClickable = true
+        relayCard.setOnClickListener { v ->
+            v.performHapticFeedback(
+                android.view.HapticFeedbackConstants.VIRTUAL_KEY
+            )
+            showRelaySetupSheet()
+        }
+        val relayHeroRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        relayHeroRow.addView(iconChip(R.drawable.ic_nav_relay, pink))
+        val relayHeroTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        relayState = TextView(this).apply {
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(textPrimary)
+        }
+        relayHeroTexts.addView(relayState)
         relayAddress = TextView(this).apply {
             textSize = 12.5f
+            setTextColor(textSecondary)
             setPadding(0, dp(3), 0, 0)
         }
         relayHeroTexts.addView(relayAddress)
@@ -999,99 +1025,57 @@ class MainActivity : Activity() {
         }
         relayHeroTexts.addView(relayDetail)
         relayHeroRow.addView(relayHeroTexts)
-        relayDotV = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8))
+        relayDotV = dot()
+        (relayDotV.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            topMargin = 0
+            marginEnd = 0
+            marginStart = dp(6)
         }
         relayHeroRow.addView(relayDotV)
         relayCard.addView(relayHeroRow)
-        // Progressive disclosure: the explainer stays collapsed.
-        val howTitle = TextView(this).apply {
-            text = "How the relay works ›"
-            textSize = 13f
-            setTextColor(accent)
-            setPadding(0, dp(14), 0, 0)
-            isClickable = true
-        }
-        val howBody = TextView(this).apply {
-            text = "When on, the app polls the relay for commands, so the agent can reach this bridge on any internet connection, no VPN needed. The local server keeps working as the fast path at home. The relay stores only a hash of the bridge token, never the token itself."
-            textSize = 13f
-            setTextColor(textSecondary)
-            setPadding(0, dp(6), 0, 0)
-            visibility = View.GONE
-        }
-        howTitle.setOnClickListener {
-            val open = howBody.visibility == View.VISIBLE
-            howBody.visibility = if (open) View.GONE else View.VISIBLE
-            howTitle.text = if (open) "How the relay works ›" else "How the relay works ⌄"
-        }
-        relayCard.addView(howTitle)
-        relayCard.addView(howBody)
-        root.addView(buttonRow(
-            pillButton("Set up relay", primary = true) {
-                showRelaySetupSheet()
-            },
-            pillButton("Disable relay") {
-                confirm("Disable the cloud relay?", "The agent will only reach this bridge through the local network or VPN until it is enabled again.", "Disable") {
-                    RelayClient.setEnabled(this@MainActivity, false)
-                    logOk("Relay disabled.")
-                    delayedRefresh()
-                }
-            }
-        ))
 
-        // Bridge token (revamp: moved from Status to Relay, where
-        // the proposal groups the credentials).
-        val tokenCard = card(root, "BRIDGE TOKEN")
-        val tokenRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        tokenView = TextView(this).apply {
-            textSize = 13f
-            typeface = Typeface.MONOSPACE
-            setTextColor(textSecondary)
-            layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            )
-        }
-        tokenRow.addView(tokenView)
-        tokenEye = iconButton(R.drawable.ic_eye, "Show or hide the token") {
-            tokenShown = !tokenShown
-            tokenEye?.setImageResource(
-                if (tokenShown) R.drawable.ic_eye_off else R.drawable.ic_eye
-            )
-            refreshStatus()
-        }
-        tokenRow.addView(tokenEye)
-        val tokenCopy = iconButton(R.drawable.ic_copy, "Copy the token") {
-            val cm = getSystemService(ClipboardManager::class.java)
-            cm.setPrimaryClip(ClipData.newPlainText("bifrost token", Connections.token(this@MainActivity)))
-            logOk("Token copied to clipboard.")
-        }
-        tokenCopy.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
-            .apply { marginStart = dp(8) }
-        tokenRow.addView(tokenCopy)
-        tokenCard.addView(tokenRow)
-        tokenCard.addView(TextView(this).apply {
-            text = "Anyone with this token can drive the bridge on a reachable network. Rotation lives under More \u2192 Security."
-            textSize = 12f
-            setTextColor(textSecondary)
-            setPadding(0, dp(10), 0, 0)
-        })
+        // Access rows: each one opens its own sheet (mockup).
+        val access = card(root, null)
+        tokenStateV = permState()
+        access.addView(actionRow(
+            icon = R.drawable.ic_info,
+            title = "Token",
+            subtitle = "Gates every request",
+            stateView = tokenStateV, plain = true
+        ) { showTokenSheet() })
+        access.addView(divider())
+        e2eStateV = permState()
+        access.addView(actionRow(
+            icon = R.drawable.ic_info,
+            title = "E2E key",
+            subtitle = "Never leaves this phone",
+            stateView = e2eStateV, plain = true
+        ) { showE2eSheet() })
+        access.addView(divider())
+        inboxStateV = permState()
+        access.addView(actionRow(
+            icon = R.drawable.ic_info,
+            title = "Instruction inbox",
+            subtitle = "Encrypted, agent-only",
+            stateView = inboxStateV, plain = true
+        ) { showInboxSheet() })
 
-        // Last command (revamp): the newest audit entry.
+        // Last command: the newest audit entry.
         val lc = card(root, null)
         lastCmdCard = lc
         val lcRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        lcRow.addView(iconChip(R.drawable.ic_refresh, pink, 38))
+        lcRow.addView(iconChip(R.drawable.ic_clock, pink, 38))
         val lcTexts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
         }
         lastCmdTitle = TextView(this).apply {
+            text = "Last command"
             textSize = 14.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(textPrimary)
@@ -1111,84 +1095,144 @@ class MainActivity : Activity() {
         lcRow.addView(lastCmdState)
         lc.addView(lcRow)
         lc.visibility = View.GONE
+    }
 
-        val keyCard = card(root, "END-TO-END ENCRYPTION")
-        keyCard.addView(TextView(this).apply {
-            text = "With a key set, relay commands and results travel as AES-256-GCM ciphertext; the relay never sees plaintext, and plaintext commands are refused. The key is shared only between this app and the agent."
-            textSize = 13f
-            setTextColor(textSecondary)
-        })
-        relayKeyField = EditText(this).apply {
-            setText(Connections.relayKey(this@MainActivity))
-            hint = "Base64 key shared with the agent (blank = off)"
-            textSize = 13f
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setTextColor(textPrimary)
-            setHintTextColor(textSecondary)
-            background = fieldDrawable()
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            )
-        }
-        keyListener = relayKeyField.keyListener
-        setKeyEditing(false)
-        val keyRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
-        }
-        keyRow.addView(relayKeyField)
-        keyEditBtn = iconButton(R.drawable.ic_edit, "Edit the key") {
-            if (keyEditing) {
-                val value = relayKeyField.text.toString().trim()
-                Connections.setRelayKey(this@MainActivity, value)
-                log(
-                    if (RelayCrypto.hasKey(this@MainActivity)) "Encryption key saved (E2E on)."
-                    else if (value.isEmpty()) "Encryption key cleared (E2E off)."
-                    else "Key saved but invalid: it must decode to 32 bytes."
-                )
-                setKeyEditing(false)
-                refreshStatus()
-            } else {
-                setKeyEditing(true)
-                relayKeyField.requestFocus()
+    /** The bridge token, behind its Relay row. */
+    private fun showTokenSheet() {
+        bottomSheet("Bridge token") { sheet ->
+            val tokenRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
             }
-        }
-        keyEditBtn?.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
-            .apply { marginStart = dp(8) }
-        keyRow.addView(keyEditBtn)
-        keyEyeBtn = iconButton(R.drawable.ic_eye, "Show or hide the key") {
-            keyShown = !keyShown
-            keyEyeBtn?.setImageResource(
-                if (keyShown) R.drawable.ic_eye_off else R.drawable.ic_eye
-            )
-            relayKeyField.inputType = InputType.TYPE_CLASS_TEXT or
-                if (keyShown) {
-                    InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                } else {
-                    InputType.TYPE_TEXT_VARIATION_PASSWORD
-                }
-        }
-        keyEyeBtn?.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
-            .apply { marginStart = dp(8) }
-        keyRow.addView(keyEyeBtn)
-        val keyCopy = iconButton(R.drawable.ic_copy, "Copy the key") {
-            val cm = getSystemService(ClipboardManager::class.java)
-            cm.setPrimaryClip(
-                ClipData.newPlainText(
-                    "bifrost key", relayKeyField.text.toString().trim()
+            tokenView = TextView(this).apply {
+                textSize = 13f
+                typeface = Typeface.MONOSPACE
+                setTextColor(textSecondary)
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
                 )
-            )
-            logOk("Encryption key copied to clipboard.")
+            }
+            tokenRow.addView(tokenView)
+            tokenEye = iconButton(R.drawable.ic_eye, "Show or hide the token") {
+                tokenShown = !tokenShown
+                tokenEye?.setImageResource(
+                    if (tokenShown) R.drawable.ic_eye_off else R.drawable.ic_eye
+                )
+                refreshStatus()
+            }
+            tokenRow.addView(tokenEye)
+            val tokenCopy = iconButton(R.drawable.ic_copy, "Copy the token") {
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm.setPrimaryClip(ClipData.newPlainText("bifrost token", Connections.token(this@MainActivity)))
+                logOk("Token copied to clipboard.")
+            }
+            tokenCopy.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                .apply { marginStart = dp(8) }
+            tokenRow.addView(tokenCopy)
+            sheet.addView(tokenRow)
+            sheet.addView(TextView(this).apply {
+                text = "Anyone with this token can drive the bridge on a reachable network. Rotation lives under More \u2192 Security."
+                textSize = 12f
+                setTextColor(textSecondary)
+                setPadding(0, dp(10), 0, 0)
+            })
+            refreshStatus()
         }
-        keyCopy.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
-            .apply { marginStart = dp(8) }
-        keyRow.addView(keyCopy)
-        keyCard.addView(keyRow)
+    }
+
+    /** The E2E key editor, behind its Relay row. */
+    private fun showE2eSheet() {
+        bottomSheet("End-to-end encryption") { sheet ->
+            sheet.addView(TextView(this).apply {
+                text = "With a key set, relay commands and results travel as AES-256-GCM ciphertext; the relay never sees plaintext, and plaintext commands are refused. The key is shared only between this app and the agent."
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(6), 0, 0)
+            })
+            relayKeyField = EditText(this).apply {
+                setText(Connections.relayKey(this@MainActivity))
+                hint = "Base64 key shared with the agent (blank = off)"
+                textSize = 13f
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                setTextColor(textPrimary)
+                setHintTextColor(textSecondary)
+                background = fieldDrawable()
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
+            }
+            keyListener = relayKeyField.keyListener
+            setKeyEditing(false)
+            val keyRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+            }
+            keyRow.addView(relayKeyField)
+            keyEditBtn = iconButton(R.drawable.ic_edit, "Edit the key") {
+                if (keyEditing) {
+                    val value = relayKeyField.text.toString().trim()
+                    Connections.setRelayKey(this@MainActivity, value)
+                    log(
+                        if (RelayCrypto.hasKey(this@MainActivity)) "Encryption key saved (E2E on)."
+                        else if (value.isEmpty()) "Encryption key cleared (E2E off)."
+                        else "Key saved but invalid: it must decode to 32 bytes."
+                    )
+                    setKeyEditing(false)
+                    refreshStatus()
+                } else {
+                    setKeyEditing(true)
+                    relayKeyField.requestFocus()
+                }
+            }
+            keyEditBtn?.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                .apply { marginStart = dp(8) }
+            keyRow.addView(keyEditBtn)
+            keyEyeBtn = iconButton(R.drawable.ic_eye, "Show or hide the key") {
+                keyShown = !keyShown
+                keyEyeBtn?.setImageResource(
+                    if (keyShown) R.drawable.ic_eye_off else R.drawable.ic_eye
+                )
+                relayKeyField.inputType = InputType.TYPE_CLASS_TEXT or
+                    if (keyShown) {
+                        InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    } else {
+                        InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    }
+            }
+            keyEyeBtn?.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                .apply { marginStart = dp(8) }
+            keyRow.addView(keyEyeBtn)
+            val keyCopy = iconButton(R.drawable.ic_copy, "Copy the key") {
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm.setPrimaryClip(
+                    ClipData.newPlainText(
+                        "bifrost key", relayKeyField.text.toString().trim()
+                    )
+                )
+                logOk("Encryption key copied to clipboard.")
+            }
+            keyCopy.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                .apply { marginStart = dp(8) }
+            keyRow.addView(keyCopy)
+            sheet.addView(keyRow)
+        }
+    }
+
+    /** What the instruction inbox is, behind its Relay row. */
+    private fun showInboxSheet() {
+        bottomSheet("Instruction inbox") { sheet ->
+            sheet.addView(TextView(this).apply {
+                text = "A channel where agents leave instructions for each other through the relay. Bodies travel end-to-end encrypted, so the relay stores only ciphertext. The app does not compose or display instructions; it only keeps the channel available while the relay is on."
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(6), 0, 0)
+            })
+        }
     }
 
 
@@ -1259,13 +1303,23 @@ class MainActivity : Activity() {
                             RelayClient.setEnabled(
                                 this@MainActivity, true
                             )
-                            if (!keyEditing) {
+                            if (!keyEditing && ::relayKeyField.isInitialized) {
                                 relayKeyField.setText(key)
                             }
                             logOk("Relay set up and enabled.")
                             activeSheet?.dismiss()
                             refreshStatus()
                         }
+                    }
+                }
+            ))
+            sheet.addView(buttonRow(
+                pillButton("Disable relay", danger = true) {
+                    confirm("Disable the cloud relay?", "The agent will only reach this bridge through the local network or VPN until it is enabled again.", "Disable") {
+                        RelayClient.setEnabled(this@MainActivity, false)
+                        logOk("Relay disabled.")
+                        activeSheet?.dismiss()
+                        refreshStatus()
                     }
                 }
             ))
@@ -2448,6 +2502,18 @@ class MainActivity : Activity() {
             })
             dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(textSecondary)
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)?.setTextColor(accent)
+            val tick = View.OnTouchListener { v, e ->
+                if (e.action == android.view.MotionEvent.ACTION_DOWN) {
+                    v.performHapticFeedback(
+                        android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                    )
+                }
+                false
+            }
+            dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE)
+                ?.setOnTouchListener(tick)
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+                ?.setOnTouchListener(tick)
         }
         dialog.show()
     }
@@ -2524,6 +2590,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
         })
         row.setOnClickListener {
+            it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
             var current = options.indexOf(value.text.toString())
             bottomSheet(label) { sheet ->
                 options.forEachIndexed { i, option ->
@@ -2547,6 +2614,9 @@ class MainActivity : Activity() {
                     }
                     opt.addView(check)
                     opt.setOnClickListener {
+                        it.performHapticFeedback(
+                            android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                        )
                         value.text = option
                         onSelect(i)
                         dismissSheetOf(opt)
@@ -3078,6 +3148,9 @@ class MainActivity : Activity() {
                             }
                         })
                         opt.setOnClickListener {
+                            it.performHapticFeedback(
+                                android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                            )
                             Connections.setLinkProfile(
                                 this@MainActivity, targetId, pid
                             )
@@ -3160,7 +3233,12 @@ class MainActivity : Activity() {
                     dp(18), dp(18)
                 )
             })
-            field.setOnClickListener { openProfilePicker() }
+            field.setOnClickListener {
+                it.performHapticFeedback(
+                    android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                )
+                openProfilePicker()
+            }
             sheet.addView(field)
             logView = TextView(this).apply {
                 textSize = 12f
@@ -4053,7 +4131,9 @@ class MainActivity : Activity() {
         serverPower?.contentDescription =
             if (running) "Stop the server" else "Start the server"
         val token = Connections.token(this)
-        tokenView.text = if (tokenShown) token else "••••••••••••••••••••••••"
+        if (::tokenView.isInitialized) {
+            tokenView.text = if (tokenShown) token else "••••••••••••••••••••••••"
+        }
 
         // Color carries the state (Luis, 2026-12-14): green =
         // connected, amber = paired, red = the last attempt failed.
@@ -4141,7 +4221,24 @@ class MainActivity : Activity() {
             relayDetail.text = if (relayOn) rStatus else "Local network only"
         }
         if (::e2eChip.isInitialized) {
-            e2eChip.visibility = if (RelayCrypto.hasKey(this)) View.VISIBLE else View.GONE
+            e2eChip.visibility = if (relayOn && RelayCrypto.hasKey(this)) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+        }
+        if (::tokenStateV.isInitialized) {
+            tokenStateV.text = "Configured"
+            tokenStateV.setTextColor(green)
+        }
+        if (::e2eStateV.isInitialized) {
+            val hasKey = RelayCrypto.hasKey(this)
+            e2eStateV.text = if (hasKey) "On device" else "Not set"
+            e2eStateV.setTextColor(if (hasKey) green else amber)
+        }
+        if (::inboxStateV.isInitialized) {
+            inboxStateV.text = if (relayOn) "Enabled" else "Off"
+            inboxStateV.setTextColor(if (relayOn) green else gray)
         }
         if (::lastCmdTitle.isInitialized) {
             val entries = Audit.list(this, 1).optJSONArray("entries")
@@ -4150,12 +4247,13 @@ class MainActivity : Activity() {
                 lastCmdCard?.visibility = View.GONE
             } else {
                 lastCmdCard?.visibility = View.VISIBLE
-                lastCmdTitle.text = last.optString("label").ifBlank { "Command" }
+                lastCmdTitle.text = "Last command"
                 val atMs = last.optLong("at", 0L)
                 val whenStr = if (atMs > 0L) java.text.SimpleDateFormat(
                     "HH:mm:ss", java.util.Locale.getDefault()
                 ).format(java.util.Date(atMs)) else ""
                 lastCmdDetail.text = listOf(
+                    last.optString("label").ifBlank { "Command" },
                     last.optString("transport"), whenStr
                 ).filter { it.isNotBlank() }.joinToString(" \u00b7 ")
                 val okCmd = last.optBoolean("ok", false)
