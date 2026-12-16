@@ -88,6 +88,7 @@ class MainActivity : Activity() {
     private lateinit var tokenView: TextView
     // Revamp Status widgets (now playing, activity stats, presence).
     private var npCardView: LinearLayout? = null
+    private var npControlsRow: LinearLayout? = null
     private lateinit var npTitle: TextView
     private lateinit var npSub: TextView
     private lateinit var npPlayback: TextView
@@ -608,6 +609,7 @@ class MainActivity : Activity() {
         npControls.addView(iconButton(R.drawable.ic_next, "Next", 40) {
             tvMediaKey(87)
         })
+        npControlsRow = npControls
         np.addView(npControls)
         np.visibility = View.GONE
 
@@ -4747,11 +4749,20 @@ class MainActivity : Activity() {
                 applyActivity(ph, statusPhoneDot, statusPhoneText, "Phone")
                 val media = tv?.optJSONObject("media")
                 if (media == null) {
-                    npCardView?.visibility = View.GONE
+                    // No media (Luis, 2026-12-16): the card stays
+                    // and says so instead of disappearing.
+                    npCardView?.visibility = View.VISIBLE
+                    npTitle.text = "No media is playing"
+                    npSub.text = ""
+                    npSub.visibility = View.GONE
+                    npPlayback.text = ""
+                    npControlsRow?.visibility = View.GONE
                     npPlaying = false
                     npPosMs = -1
                 } else {
                     npCardView?.visibility = View.VISIBLE
+                    npSub.visibility = View.VISIBLE
+                    npControlsRow?.visibility = View.VISIBLE
                     val rawTitle = media.optString("title")
                     npTitle.text = if (rawTitle.isBlank()) {
                         friendlyApp(media.optString("app"))
