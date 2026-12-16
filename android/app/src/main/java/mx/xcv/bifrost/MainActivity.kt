@@ -114,6 +114,9 @@ class MainActivity : Activity() {
     private var tvPowerOn = false
     private var powerTileLabel: TextView? = null
     private var powerTileIcon: ImageView? = null
+    private var powerTile: LinearLayout? = null
+    private var volumeTile: LinearLayout? = null
+    private var castTile: LinearLayout? = null
     private var activityFetchAt = 0L
     private var activityFetching = false
     private var tokenEye: ImageView? = null
@@ -677,12 +680,15 @@ class MainActivity : Activity() {
         powerTileLabel = qaWake.getChildAt(1) as? TextView
         powerTileIcon = qaWake.getChildAt(0) as? ImageView
         paintPowerTile()
+        powerTile = qaWake
         qaWake.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         qaRow.addView(qaWake)
         val qaVol = qaTile(R.drawable.ic_speaker, "Volume") { showTvVolumeSheet() }
+        volumeTile = qaVol
         qaVol.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) }
         qaRow.addView(qaVol)
         val qaCast = qaTile(R.drawable.ic_cast, "Cast") { showCastSheet() }
+        castTile = qaCast
         qaCast.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) }
         qaRow.addView(qaCast)
         root.addView(qaRow)
@@ -2755,6 +2761,79 @@ class MainActivity : Activity() {
             )
         )
         backdrop.setOnClickListener { dialog.dismiss() }
+        // Keep the panel clear of the navigation bar: the
+        // full-screen window no longer gets that inset for free
+        // (Luis's clipped buttons, 2026-12-16).
+        backdrop.setOnApplyWindowInsetsListener { _, insets ->
+            val navBottom = if (
+                android.os.Build.VERSION.SDK_INT >= 30
+            ) {
+                insets.getInsets(
+                    android.view.WindowInsets.Type.navigationBars()
+                ).bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetBottom
+            }
+            (sheet.layoutParams as? FrameLayout.LayoutParams)?.let {
+                it.bottomMargin = navBottom
+                sheet.layoutParams = it
+            }
+            insets
+        }
+        // Frosted backdrop, the CinePack lesson (Luis, 2026-12-16):
+        // CinePack's glass is CSS backdrop-filter inside a
+        // WebView, which Android supports natively there. A
+        // native window has no OEM-proof equivalent, so the sheet
+        // captures the activity behind it, downscales it and
+        // draws it back through a RenderEffect blur.
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            try {
+                val decor = window.decorView
+                val full = android.graphics.Bitmap.createBitmap(
+                    decor.width, decor.height,
+                    android.graphics.Bitmap.Config.ARGB_8888
+                )
+                decor.draw(android.graphics.Canvas(full))
+                val small = android.graphics.Bitmap.createScaledBitmap(
+                    full,
+                    (decor.width * 0.2).toInt().coerceAtLeast(1),
+                    (decor.height * 0.2).toInt().coerceAtLeast(1),
+                    true
+                )
+                full.recycle()
+                val blurImg = ImageView(this).apply {
+                    setImageBitmap(small)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setRenderEffect(
+                        android.graphics.RenderEffect.createBlurEffect(
+                            16f, 16f,
+                            android.graphics.Shader.TileMode.CLAMP
+                        )
+                    )
+                }
+                backdrop.addView(
+                    blurImg, 0,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                backdrop.addView(
+                    View(this).apply {
+                        setBackgroundColor(Color.argb(105, 4, 7, 11))
+                    },
+                    1,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+            } catch (e: Exception) {
+                // A protected surface can refuse the capture; the
+                // window dim alone remains.
+            }
+        }
         dialog.setContentView(backdrop)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -4359,16 +4438,35 @@ class MainActivity : Activity() {
 
     /** Cast step 1: what to cast (Luis, 2026-12-16). */
     private fun showCastSheet() {
+        val tvUp = Connections.tvIsUp()
         bottomSheet("Cast") { sheet ->
-            sheet.addView(actionRow(
+            val fileRow = actionRow(
                 R.drawable.ic_file, "File",
-                "A video or audio file from this phone"
-            ) { pickCastFile() })
+                if (tvUp) {
+                    "A video or audio file from this phone"
+                } else {
+                    "Needs a linked TV"
+                }
+            ) { pickCastFile() }
+            if (!tvUp) {
+                fileRow.isEnabled = false
+                fileRow.alpha = 0.45f
+            }
+            sheet.addView(fileRow)
             sheet.addView(divider())
-            sheet.addView(actionRow(
+            val urlRow = actionRow(
                 R.drawable.ic_link, "URL",
-                "A media link or a YouTube video"
-            ) { showCastUrlSheet() })
+                if (tvUp) {
+                    "A media link or a YouTube video"
+                } else {
+                    "Needs a linked TV"
+                }
+            ) { showCastUrlSheet() }
+            if (!tvUp) {
+                urlRow.isEnabled = false
+                urlRow.alpha = 0.45f
+            }
+            sheet.addView(urlRow)
             sheet.addView(divider())
             sheet.addView(actionRow(
                 R.drawable.ic_camera, "Camera",
@@ -4408,13 +4506,20 @@ class MainActivity : Activity() {
 
     /** Cast step 2: the destination. Media goes to the paired TV. */
     private fun showCastDestinationSheet(onCast: () -> Unit) {
+        val tvUp = Connections.tvIsUp()
         bottomSheet("Cast to") { sheet ->
-            sheet.addView(actionRow(
-                R.drawable.ic_tv, "TV", "The paired TV, via Cast"
+            val tvRow = actionRow(
+                R.drawable.ic_tv, "TV",
+                if (tvUp) "The paired TV, via Cast" else "TV not linked"
             ) {
                 activeSheet?.dismiss()
                 onCast()
-            })
+            }
+            if (!tvUp) {
+                tvRow.isEnabled = false
+                tvRow.alpha = 0.45f
+            }
+            sheet.addView(tvRow)
         }
     }
 
@@ -4438,20 +4543,32 @@ class MainActivity : Activity() {
 
     private fun showCameraTargetsSheet() {
         val dialog = bottomSheet("Show camera on") { sheet ->
-            sheet.addView(actionRow(
+            val tvUp = Connections.tvIsUp()
+            val phoneUp = Connections.phoneIsUp()
+            val tvRow = actionRow(
                 R.drawable.ic_tv, "TV",
-                "Live, on the paired TV"
+                if (tvUp) "Live, on the paired TV" else "TV not linked"
             ) {
                 activeSheet?.dismiss()
                 runCameraTarget("tv")
-            })
-            sheet.addView(actionRow(
+            }
+            if (!tvUp) {
+                tvRow.isEnabled = false
+                tvRow.alpha = 0.45f
+            }
+            sheet.addView(tvRow)
+            val phoneRow = actionRow(
                 R.drawable.ic_nav_devices, "This phone",
-                "The in-app viewer"
+                if (phoneUp) "The in-app viewer" else "Phone not linked"
             ) {
                 activeSheet?.dismiss()
                 runCameraTarget("phone")
-            })
+            }
+            if (!phoneUp) {
+                phoneRow.isEnabled = false
+                phoneRow.alpha = 0.45f
+            }
+            sheet.addView(phoneRow)
             sheet.addView(actionRow(
                 R.drawable.ic_camera, "A PC",
                 "A stream address for this network"
@@ -4483,6 +4600,7 @@ class MainActivity : Activity() {
                 else -> 1
             }
         )
+        paintTiles()
         serverPower?.setColorFilter(if (running) green else textSecondary)
         serverPower?.contentDescription =
             if (running) "Stop the server" else "Start the server"
@@ -4858,6 +4976,27 @@ class MainActivity : Activity() {
         powerTileLabel?.text = if (tvPowerOn) "Turn off" else "Turn on"
         powerTileLabel?.setTextColor(color)
         powerTileIcon?.setColorFilter(color)
+    }
+
+    /** Actions follow their devices (Luis, 2026-12-16): no TV,
+     * no power or volume tile; no linked device at all, no Cast
+     * tile either. */
+    private fun paintTiles() {
+        val tv = Connections.tvIsUp()
+        val phone = Connections.phoneIsUp()
+        powerTile?.let {
+            it.isEnabled = tv
+            it.alpha = if (tv) 1f else 0.45f
+        }
+        volumeTile?.let {
+            it.isEnabled = tv
+            it.alpha = if (tv) 1f else 0.45f
+        }
+        castTile?.let {
+            val on = tv || phone
+            it.isEnabled = on
+            it.alpha = if (on) 1f else 0.45f
+        }
     }
 
     private fun delayedRefresh() {
