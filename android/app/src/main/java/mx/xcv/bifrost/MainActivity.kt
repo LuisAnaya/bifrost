@@ -244,6 +244,7 @@ class MainActivity : Activity() {
         }
         pill.addView(serverPill)
         header.addView(pill)
+        headerView = header
         column.addView(header)
 
         // Pages.
@@ -331,6 +332,7 @@ class MainActivity : Activity() {
     }
 
     private lateinit var navBar: LinearLayout
+    private lateinit var headerView: LinearLayout
 
     private fun buildNav(): LinearLayout {
         navBar = LinearLayout(this).apply {
@@ -393,6 +395,16 @@ class MainActivity : Activity() {
     private fun selectTab(index: Int) {
         currentTab = index
         pages.forEachIndexed { i, p -> p.visibility = if (i == index) View.VISIBLE else View.GONE }
+        // One header per tab (Luis, 2026-12-16): the global header
+        // (Bifröst + status pill) belongs to Status; every other tab
+        // shows only its own title.
+        if (::headerView.isInitialized) {
+            headerView.visibility = if (index == 0) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+        }
         navItems.forEachIndexed { i, item ->
             val active = i == index
             item.background = if (active) {
@@ -2633,13 +2645,54 @@ class MainActivity : Activity() {
             }
             setPadding(dp(20), dp(10), dp(20), dp(24))
         }
-        sheet.addView(View(this).apply {
+        // The handle is a grab strip (Luis, 2026-12-16): drag the
+        // sheet down past the threshold to dismiss it, with a tick
+        // on the grab and another on the release.
+        val grab = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(24)
+            ).apply { bottomMargin = dp(8) }
+        }
+        grab.addView(View(this).apply {
             background = pillDrawable(Color.rgb(52, 64, 82), Color.TRANSPARENT)
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = dp(14)
+            layoutParams = FrameLayout.LayoutParams(dp(40), dp(4)).apply {
+                gravity = Gravity.CENTER
             }
         })
+        var grabY = 0f
+        var dragged = 0f
+        grab.setOnTouchListener { v, e ->
+            when (e.action) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    grabY = e.rawY
+                    dragged = 0f
+                    v.performHapticFeedback(
+                        android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                    )
+                    true
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    dragged = (e.rawY - grabY).coerceAtLeast(0f)
+                    sheet.translationY = dragged
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (dragged > dp(72)) {
+                        v.performHapticFeedback(
+                            android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                        )
+                        dialog.dismiss()
+                    } else {
+                        sheet.animate().translationY(0f)
+                            .setDuration(160).start()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+        sheet.addView(grab)
         sheet.addView(TextView(this).apply {
             text = title
             textSize = 18f
