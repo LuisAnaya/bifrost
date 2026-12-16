@@ -113,6 +113,7 @@ class MainActivity : Activity() {
     private lateinit var presenceDotV: View
     private var tvPowerOn = false
     private var powerTileLabel: TextView? = null
+    private var powerTileIcon: ImageView? = null
     private var activityFetchAt = 0L
     private var activityFetching = false
     private var tokenEye: ImageView? = null
@@ -674,6 +675,8 @@ class MainActivity : Activity() {
             }
         }
         powerTileLabel = qaWake.getChildAt(1) as? TextView
+        powerTileIcon = qaWake.getChildAt(0) as? ImageView
+        paintPowerTile()
         qaWake.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         qaRow.addView(qaWake)
         val qaVol = qaTile(R.drawable.ic_speaker, "Volume") { showTvVolumeSheet() }
@@ -2736,10 +2739,26 @@ class MainActivity : Activity() {
             setTextColor(textPrimary)
         })
         build(sheet)
-        dialog.setContentView(sheet)
+        // The window spans the full screen (Luis, 2026-12-16): a
+        // wrap-content window has no backdrop area, so the system
+        // blur had nothing to show through. The panel rides at
+        // the bottom of a transparent root; a tap on the backdrop
+        // dismisses, and the swipe handle still drags the panel.
+        val backdrop = FrameLayout(this)
+        sheet.isClickable = true
+        backdrop.addView(
+            sheet,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        )
+        backdrop.setOnClickListener { dialog.dismiss() }
+        dialog.setContentView(backdrop)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             setGravity(Gravity.BOTTOM)
             // Real blur behind the sheet (Luis, 2026-12-16): the
             // system blurs what is behind this window on Android
@@ -4751,7 +4770,7 @@ class MainActivity : Activity() {
             textV.text = "$name \u00b7 Not linked"
             if (name == "TV") {
                 tvPowerOn = false
-                powerTileLabel?.text = "Turn on"
+                paintPowerTile()
             }
             return
         }
@@ -4768,7 +4787,7 @@ class MainActivity : Activity() {
         })
         if (name == "TV") {
             tvPowerOn = screen == "awake" || screen == "dreaming"
-            powerTileLabel?.text = if (tvPowerOn) "Turn off" else "Turn on"
+            paintPowerTile()
         }
     }
 
@@ -4832,8 +4851,21 @@ class MainActivity : Activity() {
             if (on) "Save the key" else "Edit the key"
     }
 
+    /** The power tile reads as its action (Luis, 2026-12-16):
+     * green to turn on, red to turn off, icon and label alike. */
+    private fun paintPowerTile() {
+        val color = if (tvPowerOn) red else green
+        powerTileLabel?.text = if (tvPowerOn) "Turn off" else "Turn on"
+        powerTileLabel?.setTextColor(color)
+        powerTileIcon?.setColorFilter(color)
+    }
+
     private fun delayedRefresh() {
-        logView.postDelayed({ refreshStatus() }, 900)
+        // Posted to a real handler: logView is detached since the
+        // log left the Status page, and a detached view's posted
+        // runnables only run if it ever attaches (Luis's stale
+        // states, 2026-12-16).
+        npHandler.postDelayed({ refreshStatus() }, 900)
     }
 
     /**
@@ -4844,7 +4876,7 @@ class MainActivity : Activity() {
      */
     private fun refreshSettle() {
         for (d in longArrayOf(250, 700, 1500, 2600)) {
-            logView.postDelayed({
+            npHandler.postDelayed({
                 refreshStatus()
                 refreshActivityCards(force = true)
             }, d)
