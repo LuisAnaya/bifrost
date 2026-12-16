@@ -97,6 +97,8 @@ class MainActivity : Activity() {
     private lateinit var presenceTitle: TextView
     private lateinit var presenceDetail: TextView
     private lateinit var presenceDotV: View
+    private var tvPowerOn = false
+    private var powerTileLabel: TextView? = null
     private var activityFetchAt = 0L
     private var activityFetching = false
     private var tokenEye: ImageView? = null
@@ -160,6 +162,7 @@ class MainActivity : Activity() {
     private val REQ_NEARBY_WIFI = 4104
     private val REQ_LOCATION = 4105
     private val REQ_PROFILE_FILE = 4106
+    private val REQ_CAST_FILE = 4107
     private var blePermRetry: (() -> Unit)? = null
     private var wifiPermRetry: (() -> Unit)? = null
     private var permSnapshot: Map<String, Boolean>? = null
@@ -404,6 +407,13 @@ class MainActivity : Activity() {
         // power action riding the corner, activity stats under a
         // hairline.
         val hero = card(root, null)
+        hero.isClickable = true
+        hero.setOnClickListener { v ->
+            v.performHapticFeedback(
+                android.view.HapticFeedbackConstants.VIRTUAL_KEY
+            )
+            showLogSheet()
+        }
         val heroWrap = FrameLayout(this)
         val heroCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -561,21 +571,36 @@ class MainActivity : Activity() {
             })
             return tile
         }
-        val qaWake = qaTile(R.drawable.ic_power, "Wake TV") {
+        val qaWake = qaTile(R.drawable.ic_power, "Turn on") {
             thread {
-                val (ok, msg) = Connections.wakeTv(this@MainActivity)
-                runOnUiThread {
-                    if (ok) logOk("TV awake.", "tv") else logError("Wake failed: $msg", "tv")
-                    delayedRefresh()
+                if (tvPowerOn) {
+                    val r = Connections.exec(
+                        Connections.tv,
+                        listOf("shell", "input", "keyevent", "26"),
+                        false, 10
+                    )
+                    runOnUiThread {
+                        if (r.rc == 0) logOk("TV off.", "tv")
+                        else logError("Power off failed.", "tv")
+                        delayedRefresh()
+                    }
+                } else {
+                    val (ok, msg) = Connections.wakeTv(this@MainActivity)
+                    runOnUiThread {
+                        if (ok) logOk("TV awake.", "tv")
+                        else logError("Wake failed: $msg", "tv")
+                        delayedRefresh()
+                    }
                 }
             }
         }
+        powerTileLabel = qaWake.getChildAt(1) as? TextView
         qaWake.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         qaRow.addView(qaWake)
         val qaVol = qaTile(R.drawable.ic_speaker, "Volume") { showTvVolumeSheet() }
         qaVol.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) }
         qaRow.addView(qaVol)
-        val qaCast = qaTile(R.drawable.ic_cast, "Cast") { showCameraTargetsSheet() }
+        val qaCast = qaTile(R.drawable.ic_cast, "Cast") { showCastSheet() }
         qaCast.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) }
         qaRow.addView(qaCast)
         root.addView(qaRow)
@@ -615,8 +640,9 @@ class MainActivity : Activity() {
         presRow.addView(presenceDotV)
         pres.addView(presRow)
 
-        // Log.
-        val logCard = card(root, "LOG")
+        // Log: no card on the page (Luis, 2026-12-16). The views
+        // live detached as the canonical buffer; the hero tap opens
+        // the log sheet, which adopts them.
         logView = TextView(this).apply {
             textSize = 12f
             typeface = Typeface.MONOSPACE
@@ -633,7 +659,29 @@ class MainActivity : Activity() {
                 false
             }
         }
-        logCard.addView(logScroll)
+    }
+
+    /** The console, behind the hero card, with a copy action. */
+    private fun showLogSheet() {
+        bottomSheet("Log") { sheet ->
+            val headRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+            }
+            headRow.addView(iconButton(R.drawable.ic_copy, "Copy the log") {
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm.setPrimaryClip(
+                    ClipData.newPlainText(
+                        "bifrost log", logView.text.toString()
+                    )
+                )
+                logOk("Log copied to clipboard.")
+            })
+            sheet.addView(headRow)
+            (logScroll.parent as? ViewGroup)?.removeView(logScroll)
+            sheet.addView(logScroll)
+            logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+        }
     }
 
     private val heroDots = mutableListOf<View>()
@@ -1375,6 +1423,36 @@ class MainActivity : Activity() {
         requestCode: Int, resultCode: Int, data: Intent?
     ) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_CAST_FILE) {
+            if (resultCode == RESULT_OK) {
+                val uri = data?.data
+                if (uri != null) {
+                    try {
+                        contentResolver.takePersistableUriPermission(
+                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (e: Exception) {
+                    }
+                    showCastDestinationSheet {
+                        thread {
+                            val url = try {
+                                MediaServer.serve(this@MainActivity, uri)
+                            } catch (e: Exception) {
+                                null
+                            }
+                            if (url == null) {
+                                runOnUiThread {
+                                    logError("Could not serve that file.")
+                                }
+                            } else {
+                                castLoad(url)
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (requestCode != REQ_PROFILE_FILE) return
         val targetId = profilePickTargetId ?: return
         val targetName = profilePickName
@@ -1528,77 +1606,45 @@ class MainActivity : Activity() {
                 setPadding(0, dp(6), 0, dp(6))
             })
             val (ssid, _) = Presence.currentWifi(this@MainActivity)
-            val markRow = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                isClickable = true
-                setPadding(0, dp(8), 0, dp(8))
-                setOnClickListener {
-                    it.performHapticFeedback(
-                        android.view.HapticFeedbackConstants.VIRTUAL_KEY
+            val buttons = mutableListOf<Button>()
+            buttons.add(pillButton(
+                if (ssid != null) "Mark \"$ssid\" as home"
+                else "Mark current network as home",
+                primary = true
+            ) {
+                if (!Presence.locationGranted(this@MainActivity)) {
+                    requestPermissions(
+                        arrayOf(
+                            android.Manifest.permission
+                                .ACCESS_FINE_LOCATION
+                        ),
+                        REQ_LOCATION
                     )
-                    if (!Presence.locationGranted(this@MainActivity)) {
-                        requestPermissions(
-                            arrayOf(
-                                android.Manifest.permission
-                                    .ACCESS_FINE_LOCATION
-                            ),
-                            REQ_LOCATION
-                        )
-                        logError(
-                            "Location permission is needed to read the " +
-                                "network name. Grant it and tap again."
-                        )
-                    } else {
-                        val marked = Presence.markHome(this@MainActivity)
-                        if (marked != null) {
-                            logOk("Home network marked: $marked")
-                            refreshPermissions()
-                            activeSheet?.dismiss()
-                        } else {
-                            logError("Connect to your home Wi-Fi first.")
-                        }
-                    }
-                }
-            }
-            markRow.addView(TextView(this@MainActivity).apply {
-                text = if (ssid != null) {
-                    "Mark \"$ssid\" as home"
+                    logError(
+                        "Location permission is needed to read the " +
+                            "network name. Grant it and tap again."
+                    )
                 } else {
-                    "Mark current network as home"
-                }
-                textSize = 15f
-                setTextColor(textPrimary)
-                layoutParams = LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-                )
-            })
-            sheet.addView(markRow)
-            if (label != null) {
-                val clearRow = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    isClickable = true
-                    setPadding(0, dp(8), 0, dp(8))
-                    setOnClickListener {
-                        it.performHapticFeedback(
-                            android.view.HapticFeedbackConstants.VIRTUAL_KEY
-                        )
-                        Presence.clearHome(this@MainActivity)
+                    val marked = Presence.markHome(this@MainActivity)
+                    if (marked != null) {
+                        logOk("Home network marked: $marked")
                         refreshPermissions()
                         activeSheet?.dismiss()
+                    } else {
+                        logError("Connect to your home Wi-Fi first.")
                     }
                 }
-                clearRow.addView(TextView(this@MainActivity).apply {
-                    text = "Clear home network"
-                    textSize = 15f
-                    setTextColor(textPrimary)
-                    layoutParams = LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-                    )
+            })
+            if (label != null) {
+                buttons.add(pillButton(
+                    "Clear home network", danger = true
+                ) {
+                    Presence.clearHome(this@MainActivity)
+                    refreshPermissions()
+                    activeSheet?.dismiss()
                 })
-                sheet.addView(clearRow)
             }
+            sheet.addView(buttonRow(*buttons.toTypedArray()))
         }
     }
 
@@ -4087,6 +4133,85 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Cast step 1: what to cast (Luis, 2026-12-16). */
+    private fun showCastSheet() {
+        bottomSheet("Cast") { sheet ->
+            sheet.addView(actionRow(
+                R.drawable.ic_file, "File",
+                "A video or audio file from this phone"
+            ) { pickCastFile() })
+            sheet.addView(divider())
+            sheet.addView(actionRow(
+                R.drawable.ic_link, "URL",
+                "A media link or a YouTube video"
+            ) { showCastUrlSheet() })
+            sheet.addView(divider())
+            sheet.addView(actionRow(
+                R.drawable.ic_camera, "Camera",
+                "The paired camera, live or stills"
+            ) { showCameraTargetsSheet() })
+        }
+    }
+
+    private fun pickCastFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES, arrayOf("video/*", "audio/*")
+            )
+        }
+        startActivityForResult(intent, REQ_CAST_FILE)
+    }
+
+    private fun showCastUrlSheet() {
+        lateinit var urlField: EditText
+        bottomSheet("Cast a URL") { sheet ->
+            urlField = sheetField("Media or YouTube URL (https://...)")
+            sheet.addView(urlField)
+            sheet.addView(buttonRow(
+                pillButton("Continue", primary = true) {
+                    val url = urlField.text.toString().trim()
+                    if (url.isNotBlank()) {
+                        showCastDestinationSheet {
+                            thread { castLoad(url) }
+                        }
+                    }
+                }
+            ))
+        }
+    }
+
+    /** Cast step 2: the destination. Media goes to the paired TV. */
+    private fun showCastDestinationSheet(onCast: () -> Unit) {
+        bottomSheet("Cast to") { sheet ->
+            sheet.addView(actionRow(
+                R.drawable.ic_tv, "TV", "The paired TV, via Cast"
+            ) {
+                activeSheet?.dismiss()
+                onCast()
+            })
+        }
+    }
+
+    /** Load media on the TV's Cast receiver. Call off the UI thread. */
+    private fun castLoad(contentId: String) {
+        val res = CastClient.execute(this, org.json.JSONObject().apply {
+            put("action", "load")
+            put("content_id", contentId)
+        })
+        runOnUiThread {
+            if (res.optBoolean("ok")) {
+                logOk("Casting to the TV.")
+            } else {
+                val msg = res.optJSONObject("error")
+                    ?.optString("message")
+                    ?: res.optString("error").ifBlank { "unknown error" }
+                logError("Cast failed: $msg")
+            }
+        }
+    }
+
     private fun showCameraTargetsSheet() {
         val dialog = bottomSheet("Show camera on") { sheet ->
             sheet.addView(actionRow(
@@ -4358,6 +4483,10 @@ class MainActivity : Activity() {
         if (snap == null || !snap.optBoolean("connected", false)) {
             setDot(dotV, gray)
             textV.text = "$name \u00b7 Not linked"
+            if (name == "TV") {
+                tvPowerOn = false
+                powerTileLabel?.text = "Turn on"
+            }
             return
         }
         val screen = if (snap.isNull("screen")) {
@@ -4371,6 +4500,10 @@ class MainActivity : Activity() {
             "dreaming" -> amber
             else -> gray
         })
+        if (name == "TV") {
+            tvPowerOn = screen == "awake" || screen == "dreaming"
+            powerTileLabel?.text = if (tvPowerOn) "Turn off" else "Turn on"
+        }
     }
 
     private fun friendlyApp(pkg: String): String = when {
