@@ -51,6 +51,7 @@ class MainActivity : Activity() {
     private val cardStroke = Color.rgb(42, 52, 68)
     private val fieldFill = Color.rgb(16, 21, 29)
     private val navFill = Color.rgb(15, 20, 27)
+    private val sheetFill = Color.rgb(19, 25, 34)
     private val textPrimary = Color.rgb(234, 242, 250)
     private val textSecondary = Color.rgb(147, 164, 184)
     private val accent = Color.rgb(56, 225, 255)
@@ -554,9 +555,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(6), 0, 0)
         }
         np.addView(npTitle)
-        npSub = TextView(this).apply {
-            textSize = 12.5f
-            setTextColor(textSecondary)
+        npSub = deviceDetail().apply {
             setPadding(0, dp(3), 0, 0)
         }
         np.addView(npSub)
@@ -1129,9 +1128,7 @@ class MainActivity : Activity() {
             setTextColor(textPrimary)
         }
         relayHeroTexts.addView(relayState)
-        relayAddress = TextView(this).apply {
-            textSize = 12.5f
-            setTextColor(textSecondary)
+        relayAddress = deviceDetail().apply {
             setPadding(0, dp(3), 0, 0)
         }
         relayHeroTexts.addView(relayAddress)
@@ -1266,19 +1263,11 @@ class MainActivity : Activity() {
                 setTextColor(textSecondary)
                 setPadding(0, dp(6), 0, 0)
             })
-            relayKeyField = EditText(this).apply {
-                setText(Connections.relayKey(this@MainActivity))
-                hint = "Base64 key shared with the agent (blank = off)"
-                textSize = 13f
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                setTextColor(textPrimary)
-                setHintTextColor(textSecondary)
-                background = fieldDrawable()
-                setPadding(dp(12), dp(12), dp(12), dp(12))
-                layoutParams = LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-                )
-            }
+            relayKeyField = sheetField(
+                "Base64 key shared with the agent (blank = off)",
+                password = true, inRow = true
+            )
+            relayKeyField.setText(Connections.relayKey(this))
             keyListener = relayKeyField.keyListener
             setKeyEditing(false)
             val keyRow = LinearLayout(this).apply {
@@ -1733,34 +1722,14 @@ class MainActivity : Activity() {
                 Triple(Updater.CHANNEL_TESTS, "Tests", "Per-PR test builds")
             )
             for ((code, label, _) in options) {
-                val row = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    isClickable = true
-                    setPadding(0, dp(8), 0, dp(8))
-                    setOnClickListener {
+                sheet.addView(
+                    optionRow(label, null, code == current) { v ->
                         Updater.setChannel(this@MainActivity, code)
-                        dismissSheetOf(it)
+                        dismissSheetOf(v)
                         updateChannelValue?.text = label
                         fetchUpdates()
                     }
-                }
-                row.addView(TextView(this@MainActivity).apply {
-                    text = label
-                    textSize = 15f
-                    setTextColor(textPrimary)
-                    layoutParams = LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-                    )
-                })
-                if (code == current) {
-                    row.addView(ImageView(this@MainActivity).apply {
-                        setImageResource(R.drawable.ic_check)
-                        setColorFilter(accent)
-                        layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
-                    })
-                }
-                sheet.addView(row)
+                )
             }
         }
     }
@@ -2615,7 +2584,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun sheetField(hint: String, number: Boolean = false, password: Boolean = false): EditText = EditText(this).apply {
+    private fun sheetField(
+        hint: String, number: Boolean = false,
+        password: Boolean = false, inRow: Boolean = false
+    ): EditText = EditText(this).apply {
         this.hint = hint
         if (number) inputType = InputType.TYPE_CLASS_NUMBER
         if (password) {
@@ -2627,9 +2599,16 @@ class MainActivity : Activity() {
         setHintTextColor(textSecondary)
         background = fieldDrawable()
         setPadding(dp(12), dp(12), dp(12), dp(12))
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(10) }
+        layoutParams = if (inRow) {
+            LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        } else {
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
     }
 
     private fun simpleWatcher(after: () -> Unit): android.text.TextWatcher =
@@ -2667,7 +2646,7 @@ class MainActivity : Activity() {
         dialog.window?.setWindowAnimations(R.style.BifrostSheetWindow)
         dialog.setOnShowListener {
             dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
-                setColor(Color.rgb(22, 28, 38))
+                setColor(cardFill)
                 cornerRadius = dp(18).toFloat()
                 setStroke(dp(1), cardStroke)
             })
@@ -2701,7 +2680,7 @@ class MainActivity : Activity() {
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.rgb(19, 25, 34))
+                setColor(sheetFill)
                 cornerRadii = floatArrayOf(
                     dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(),
                     0f, 0f, 0f, 0f
@@ -2864,6 +2843,62 @@ class MainActivity : Activity() {
     }
 
     /** Custom select: a field-styled row that opens an option sheet. */
+    // One option row for selection sheets: a label (plus an
+    // optional sub-line), an accent check on the selected entry
+    // and an optional trailing action. Shared by selectRow, the
+    // update channel picker and the profile picker (audit
+    // cleanup, 2026-12-16).
+    private fun optionRow(
+        label: String, sublabel: String?, checked: Boolean,
+        trailing: View? = null, onClick: (View) -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(12))
+            isClickable = true
+        }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        column.addView(TextView(this).apply {
+            text = label
+            textSize = 15f
+            setTextColor(textPrimary)
+        })
+        if (sublabel != null) {
+            column.addView(TextView(this).apply {
+                text = sublabel
+                textSize = 11.5f
+                setTextColor(textSecondary)
+            })
+        }
+        row.addView(column)
+        if (trailing != null) row.addView(trailing)
+        row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_check)
+            setColorFilter(accent)
+            layoutParams = LinearLayout.LayoutParams(
+                dp(20), dp(20)
+            ).apply { marginStart = dp(8) }
+            visibility = if (checked) {
+                View.VISIBLE
+            } else {
+                View.INVISIBLE
+            }
+        })
+        row.setOnClickListener {
+            it.performHapticFeedback(
+                android.view.HapticFeedbackConstants.VIRTUAL_KEY
+            )
+            onClick(row)
+        }
+        return row
+    }
+
     private fun selectRow(
         parent: LinearLayout,
         label: String,
@@ -2898,32 +2933,10 @@ class MainActivity : Activity() {
             var current = options.indexOf(value.text.toString())
             bottomSheet(label) { sheet ->
                 options.forEachIndexed { i, option ->
-                    val opt = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(0, dp(13), 0, dp(13))
-                        isClickable = true
-                    }
-                    opt.addView(TextView(this).apply {
-                        text = option
-                        textSize = 15f
-                        setTextColor(textPrimary)
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    })
-                    val check = ImageView(this).apply {
-                        setImageResource(R.drawable.ic_check)
-                        setColorFilter(accent)
-                        layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
-                        visibility = if (i == current) View.VISIBLE else View.INVISIBLE
-                    }
-                    opt.addView(check)
-                    opt.setOnClickListener {
-                        it.performHapticFeedback(
-                            android.view.HapticFeedbackConstants.VIRTUAL_KEY
-                        )
+                    val opt = optionRow(option, null, i == current) { v ->
                         value.text = option
                         onSelect(i)
-                        dismissSheetOf(opt)
+                        dismissSheetOf(v)
                     }
                     sheet.addView(opt)
                     if (i < options.size - 1) sheet.addView(divider())
@@ -3379,35 +3392,8 @@ class MainActivity : Activity() {
                         val pid = p.optString("id")
                         val pname = p.optString("name").ifBlank { pid }
                         val isAssigned = pid == assigned
-                        val opt = LinearLayout(this).apply {
-                            orientation = LinearLayout.HORIZONTAL
-                            gravity = Gravity.CENTER_VERTICAL
-                            setPadding(0, dp(10), 0, dp(10))
-                            isClickable = true
-                        }
-                        val column = LinearLayout(this).apply {
-                            orientation = LinearLayout.VERTICAL
-                            layoutParams =
-                                LinearLayout.LayoutParams(
-                                    0,
-                                    ViewGroup.LayoutParams
-                                        .WRAP_CONTENT,
-                                    1f
-                                )
-                        }
-                        column.addView(TextView(this).apply {
-                            text = pname
-                            textSize = 15f
-                            setTextColor(textPrimary)
-                        })
-                        column.addView(TextView(this).apply {
-                            text = pid
-                            textSize = 11.5f
-                            setTextColor(textSecondary)
-                        })
-                        opt.addView(column)
-                        if (pid in stored) {
-                            opt.addView(ImageView(this).apply {
+                        val deleteBtn: View? = if (pid in stored) {
+ImageView(this).apply {
                                 setImageResource(
                                     R.drawable.ic_close
                                 )
@@ -3451,30 +3437,18 @@ class MainActivity : Activity() {
                                         }
                                     }
                                 }
-                            })
-                        }
-                        opt.addView(ImageView(this).apply {
-                            setImageResource(R.drawable.ic_check)
-                            setColorFilter(accent)
-                            layoutParams =
-                                LinearLayout.LayoutParams(
-                                    dp(20), dp(20)
-                                ).apply { marginStart = dp(8) }
-                            visibility = if (isAssigned) {
-                                View.VISIBLE
-                            } else {
-                                View.INVISIBLE
                             }
-                        })
-                        opt.setOnClickListener {
-                            it.performHapticFeedback(
-                                android.view.HapticFeedbackConstants.VIRTUAL_KEY
-                            )
+                        } else {
+                            null
+                        }
+                        val opt = optionRow(
+                            pname, pid, isAssigned, deleteBtn
+                        ) { v ->
                             Connections.setLinkProfile(
                                 this@MainActivity, targetId, pid
                             )
                             refreshField()
-                            dismissSheetOf(opt)
+                            dismissSheetOf(v)
                         }
                         box.addView(opt)
                     }
@@ -5163,10 +5137,8 @@ class MainActivity : Activity() {
         build: (LinearLayout) -> Unit
     ) {
         bottomSheet(title) { sheet ->
-            sheet.addView(TextView(this).apply {
+            sheet.addView(deviceDetail().apply {
                 text = stateLine
-                textSize = 12.5f
-                setTextColor(textSecondary)
                 setPadding(0, dp(4), 0, dp(10))
             })
             val logBody = deviceLogBody(device)
