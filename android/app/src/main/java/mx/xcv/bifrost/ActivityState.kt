@@ -203,6 +203,10 @@ object ActivityState {
                         // One device never blocks the other.
                     }
                 }
+                // The widget refreshes on every tick, not only on
+                // changes, so it never sits more than one cycle
+                // behind the tracker (Luis, 2026-12-16).
+                StatusWidget.refresh(appContext)
             } finally {
                 ticking.set(false)
             }

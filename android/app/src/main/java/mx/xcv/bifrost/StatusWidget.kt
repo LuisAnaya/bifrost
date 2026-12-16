@@ -179,10 +179,12 @@ class StatusWidget : AppWidgetProvider() {
                 "dozing" -> "Dozing"
                 else -> "Linked"
             }
+            // A linked device always wears a color (Luis,
+            // 2026-12-16): green awake, amber in any sleep state
+            // or before the first reading; gray means not linked.
             val dot = when (screen) {
                 "awake" -> R.drawable.widget_dot_green
-                "dreaming" -> R.drawable.widget_dot_amber
-                else -> R.drawable.widget_dot_gray
+                else -> R.drawable.widget_dot_amber
             }
             views.setTextViewText(textId, "$name · $label")
             views.setImageViewResource(dotId, dot)
