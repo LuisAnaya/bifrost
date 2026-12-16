@@ -753,21 +753,16 @@ class MainActivity : Activity() {
 
     /** The console, behind the hero card, with a copy action. */
     private fun showLogSheet() {
-        bottomSheet("Log") { sheet ->
-            val headRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
-            }
-            headRow.addView(iconButton(R.drawable.ic_copy, "Copy the log") {
-                val cm = getSystemService(ClipboardManager::class.java)
-                cm.setPrimaryClip(
-                    ClipData.newPlainText(
-                        "bifrost log", logView.text.toString()
-                    )
+        val copyBtn = iconButton(R.drawable.ic_copy, "Copy the log") {
+            val cm = getSystemService(ClipboardManager::class.java)
+            cm.setPrimaryClip(
+                ClipData.newPlainText(
+                    "bifrost log", logView.text.toString()
                 )
-                logOk("Log copied to clipboard.")
-            })
-            sheet.addView(headRow)
+            )
+            logOk("Log copied to clipboard.")
+        }
+        bottomSheet("Log", headerAction = copyBtn) { sheet ->
             (logScroll.parent as? ViewGroup)?.removeView(logScroll)
             sheet.addView(logScroll)
             logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
@@ -2676,6 +2671,7 @@ class MainActivity : Activity() {
     private fun bottomSheet(
         title: String,
         onDismissExtra: (() -> Unit)? = null,
+        headerAction: View? = null,
         build: (LinearLayout) -> Unit
     ): Dialog {
         val dialog = Dialog(this)
@@ -2740,12 +2736,32 @@ class MainActivity : Activity() {
             }
         }
         sheet.addView(grab)
-        sheet.addView(TextView(this).apply {
-            text = title
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(textPrimary)
-        })
+        if (headerAction != null) {
+            // The action rides on the title's own line, at its
+            // right end (Luis, 2026-12-16).
+            val titleRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            titleRow.addView(TextView(this).apply {
+                text = title
+                textSize = 18f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(textPrimary)
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
+            })
+            titleRow.addView(headerAction)
+            sheet.addView(titleRow)
+        } else {
+            sheet.addView(TextView(this).apply {
+                text = title
+                textSize = 18f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(textPrimary)
+            })
+        }
         build(sheet)
         // The window spans the full screen (Luis, 2026-12-16): a
         // wrap-content window has no backdrop area, so the system
