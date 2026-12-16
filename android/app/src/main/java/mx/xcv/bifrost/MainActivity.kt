@@ -80,7 +80,6 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var logScroll: ScrollView
     private lateinit var serverPill: TextView
-    private lateinit var serverDot: View
     private var heroArcs: BridgeArcsView? = null
     private lateinit var heroState: TextView
     private lateinit var heroDetail: TextView
@@ -220,7 +219,7 @@ class MainActivity : Activity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(12))
+            setPadding(dp(20), dp(20), dp(20), dp(12))
         }
         val titles = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -233,24 +232,8 @@ class MainActivity : Activity() {
             setTextColor(textPrimary)
         })
         header.addView(titles)
-        val pill = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = pillDrawable(cardFill, cardStroke)
-            setPadding(dp(9), dp(4), dp(9), dp(4))
-        }
-        serverDot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(6) }
-        }
-        pill.addView(serverDot)
-        serverPill = TextView(this).apply {
-            textSize = 10f
-            typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.08f
-            setTextColor(textPrimary)
-        }
-        pill.addView(serverPill)
-        header.addView(pill)
+        serverPill = headerChip("", textPrimary, cardFill, cardStroke)
+        header.addView(serverPill)
         headerView = header
         column.addView(header)
 
@@ -1112,19 +1095,10 @@ class MainActivity : Activity() {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             )
         })
-        e2eChip = TextView(this).apply {
-            text = "E2E ENCRYPTED"
-            textSize = 10f
-            typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.08f
-            setTextColor(pink)
-            background = GradientDrawable().apply {
-                setColor(solidTint(pink, 36))
-                cornerRadius = dp(999).toFloat()
-                setStroke(dp(1), solidTint(pink, 90))
-            }
-            setPadding(dp(9), dp(4), dp(9), dp(4))
-        }
+        e2eChip = headerChip(
+            "E2E ENCRYPTED", pink,
+            solidTint(pink, 36), solidTint(pink, 90)
+        )
         headerRow.addView(e2eChip)
         root.addView(headerRow)
 
@@ -2383,6 +2357,42 @@ class MainActivity : Activity() {
             }
         }
         return btn
+    }
+
+    // One construction for the header tags (Luis, 2026-12-16):
+    // the RUNNING tag and the E2E chip are the same view built by
+    // the same code, so their size can never drift apart again.
+    private fun headerChip(
+        text: String, color: Int, fill: Int, stroke: Int
+    ): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.08f
+            setTextColor(color)
+            background = GradientDrawable().apply {
+                setColor(fill)
+                cornerRadius = dp(999).toFloat()
+                setStroke(dp(1), stroke)
+            }
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+        }
+    }
+
+    private fun paintServerChip(running: Boolean) {
+        serverPill.text = if (running) {
+            "RUNNING · ${BridgeServer.PORT}"
+        } else {
+            "STOPPED"
+        }
+        val dot = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (running) green else gray)
+            setSize(dp(7), dp(7))
+        }
+        serverPill.setCompoundDrawablesRelative(dot, null, null, null)
+        serverPill.compoundDrawablePadding = dp(6)
     }
 
     private fun pillButton(label: String, primary: Boolean = false, danger: Boolean = false, onClick: (View) -> Unit): Button {
@@ -4556,8 +4566,7 @@ class MainActivity : Activity() {
 
     private fun refreshStatus() {
         val running = BridgeService.isRunning()
-        serverPill.text = if (running) "RUNNING · ${BridgeServer.PORT}" else "STOPPED"
-        setDot(serverDot, if (running) green else gray)
+        paintServerChip(running)
         heroDots.forEach { setDot(it, if (running) green else gray) }
         heroState.text = if (running) "Bridge active" else "Bridge stopped"
         heroDetail.text = if (running) {

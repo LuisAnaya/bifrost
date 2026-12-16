@@ -36,6 +36,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:gravity="center"
+            android:text="Bridge"
             android:textColor="#EAF2FA"
             android:textSize="17sp"
             android:textStyle="bold" />
@@ -45,6 +46,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center"
+            android:text="Open Bifröst to refresh"
             android:textColor="#93A4B8"
             android:textSize="12.5sp" />
 
@@ -72,12 +74,14 @@
                     android:layout_width="9dp"
                     android:layout_height="9dp"
                     android:layout_marginEnd="7dp"
-                    android:contentDescription="TV status" />
+                    android:contentDescription="TV status"
+                    android:src="@drawable/widget_dot_gray" />
 
                 <TextView
                     android:id="@+id/widget_tv"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:text="TV · Not linked"
                     android:textColor="#EAF2FA"
                     android:textSize="13sp" />
             </LinearLayout>
@@ -94,12 +98,14 @@
                     android:layout_width="9dp"
                     android:layout_height="9dp"
                     android:layout_marginEnd="7dp"
-                    android:contentDescription="Phone status" />
+                    android:contentDescription="Phone status"
+                    android:src="@drawable/widget_dot_gray" />
 
                 <TextView
                     android:id="@+id/widget_phone"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:text="Phone · Not linked"
                     android:textColor="#EAF2FA"
                     android:textSize="13sp" />
             </LinearLayout>

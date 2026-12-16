@@ -30,7 +30,16 @@ class StatusWidget : AppWidgetProvider() {
         manager: AppWidgetManager,
         ids: IntArray
     ) {
-        ids.forEach { updateOne(context, manager, it) }
+        ids.forEach { id ->
+            try {
+                updateOne(context, manager, id)
+            } catch (e: Exception) {
+                Audit.record(
+                    context, "widget",
+                    "update failed: ${e.javaClass.simpleName}", false
+                )
+            }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -61,7 +70,17 @@ class StatusWidget : AppWidgetProvider() {
                 )
                 ids.forEach { updateOne(context, manager, it) }
             } catch (e: Exception) {
-                // A widget refresh never breaks its caller.
+                // A widget refresh never breaks its caller; the
+                // failure lands in the audit instead.
+                try {
+                    Audit.record(
+                        context, "widget",
+                        "refresh failed: ${e.javaClass.simpleName}",
+                        false
+                    )
+                } catch (e2: Exception) {
+                    // Nothing sensible left to do.
+                }
             }
         }
 
@@ -79,12 +98,6 @@ class StatusWidget : AppWidgetProvider() {
                 tvUp || phoneUp -> 2
                 else -> 1
             }
-            views.setImageViewBitmap(
-                R.id.widget_arcs, arcsBitmap(context, mode)
-            )
-            views.setImageViewBitmap(
-                R.id.widget_power, powerBitmap(context, running)
-            )
             views.setTextViewText(
                 R.id.widget_state,
                 if (running) "Bridge active" else "Bridge stopped"
@@ -127,6 +140,26 @@ class StatusWidget : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_power, toggle)
             manager.updateAppWidget(id, views)
+            // The bitmaps land in a second update: if rendering one
+            // ever fails, the texts are already on the widget and
+            // the failure is in the audit, not on the home screen.
+            try {
+                val art = RemoteViews(
+                    context.packageName, R.layout.widget_status
+                )
+                art.setImageViewBitmap(
+                    R.id.widget_arcs, arcsBitmap(context, mode)
+                )
+                art.setImageViewBitmap(
+                    R.id.widget_power, powerBitmap(context, running)
+                )
+                manager.updateAppWidget(id, art)
+            } catch (e: Exception) {
+                Audit.record(
+                    context, "widget",
+                    "bitmaps failed: ${e.javaClass.simpleName}", false
+                )
+            }
         }
 
         private fun deviceLine(
