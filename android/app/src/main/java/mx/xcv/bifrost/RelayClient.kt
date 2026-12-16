@@ -11,6 +11,9 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -31,6 +34,18 @@ object RelayClient {
 
     private val running = AtomicBoolean(false)
     private var worker: Thread? = null
+    private var execWorker: Thread? = null
+
+    /** Commands claimed from the relay, waiting for the executor. */
+    private val execQueue = LinkedBlockingQueue<JSONObject>()
+
+    /**
+     * Row ids claimed and not yet answered. The relay claims a
+     * command when it hands it out, so it should never offer the
+     * same one twice; if that ever changes (a claim lease, say),
+     * this set is what keeps a re-offer from executing twice.
+     */
+    private val inFlight = ConcurrentHashMap.newKeySet<String>()
     private var idleCycles = 0
 
     /** The loop's sleeps wait on this so a kick can cut them short. */
@@ -133,6 +148,9 @@ object RelayClient {
         if (running.getAndSet(true)) return
         val appContext = context.applicationContext
         worker = thread(name = "bifrost-relay") { loop(appContext) }
+        execWorker = thread(name = "bifrost-relay-exec") {
+            execLoop(appContext)
+        }
         watchNetwork(appContext)
     }
 
@@ -141,6 +159,9 @@ object RelayClient {
         unwatchNetwork()
         worker?.interrupt()
         worker = null
+        execWorker?.interrupt()
+        execWorker = null
+        inFlight.clear()
         status = "off"
     }
 
@@ -148,7 +169,7 @@ object RelayClient {
         status = "polling"
         while (running.get()) {
             try {
-                var command = poll(context)
+                val command = poll(context)
                 lastPollOkAt = System.currentTimeMillis()
                 if (command == null) {
                     // Idle cycle: flush queued events on EVERY cycle
@@ -163,54 +184,15 @@ object RelayClient {
                     sleep(3000)
                     continue
                 }
-                val id = command.getString("id")
-                val enc = command.optJSONObject("enc")
-                if (enc == null && RelayCrypto.hasKey(context) &&
-                    command.optString("kind") != "panic"
-                ) {
-                    // With an E2E key configured, plaintext relay commands
-                    // are refused: a database-level injection must not be
-                    // able to make the phone execute anything. Panic is the
-                    // single exception: it carries no payload and a forged
-                    // one can only cost availability.
-                    postResult(
-                        context, id,
-                        JSONObject().put("ok", false)
-                            .put("error", "plaintext relay command refused (E2E key configured)")
-                    )
-                    status = "polling"
+                val rowId = command.getString("id")
+                if (!inFlight.add(rowId)) {
+                    // Already queued or executing: never run a
+                    // command twice. Wait for the executor to answer
+                    // it instead of spinning on the re-offer.
+                    sleep(1000)
                     continue
                 }
-                if (enc != null) {
-                    val plain = RelayCrypto.decrypt(context, enc)
-                    if (plain == null) {
-                        postResult(
-                            context, id,
-                            JSONObject().put("ok", false)
-                                .put("error", "e2e decrypt failed (key missing or wrong)")
-                        )
-                        status = "polling"
-                        continue
-                    }
-                    val parsed = JSONObject(plain)
-                    // The relay row id is metadata, not payload: only
-                    // expose it when the payload carries no id of its
-                    // own. Payload ids (an automation schedule id, for
-                    // example) belong to the command and must survive
-                    // the trip intact; overwriting them broke every
-                    // id-addressed command over the relay.
-                    command = if (parsed.has("id")) parsed
-                        else parsed.put("id", id)
-                }
-                status = "executing ${command.optString("kind")}"
-                val result = execute(context, command)
-                postResult(context, id, result)
-                if (command.optString("kind") == "panic") {
-                    // Result is posted first so the agent gets confirmation;
-                    // then the bridge destroys itself.
-                    Panic.execute(context)
-                }
-                status = "polling"
+                execQueue.put(command)
             } catch (e: InterruptedException) {
                 break
             } catch (e: Exception) {
@@ -219,6 +201,94 @@ object RelayClient {
             }
         }
         status = "off"
+    }
+
+    /**
+     * Command executor: runs claimed commands one at a time, in
+     * claim order, on its own thread. Execution used to run inline
+     * on the poll thread, so a slow command (waking a sleeping TV
+     * takes minutes: reconnect plus a confirm loop) stopped polling
+     * entirely, and the stall watchdog read the silence as a dead
+     * loop and restarted it mid-command (incident 2026-12-15: a wake
+     * claimed at 18:59 was still executing when the loop was
+     * restarted at 19:00, and its answer reached the relay at 19:03,
+     * after the caller had given up). The poll thread now only polls
+     * and enqueues; this thread does the slow work, so polling, and
+     * the health signal it feeds, stay truthful while a command runs.
+     */
+    private fun execLoop(context: Context) {
+        while (running.get()) {
+            // Poll with a timeout, not take(): an interrupt swallowed
+            // inside a command's network work must not leave this
+            // thread blocked on the queue forever after stop().
+            val command = try {
+                execQueue.poll(1, TimeUnit.SECONDS)
+            } catch (e: InterruptedException) {
+                break
+            } ?: continue
+            val rowId = command.optString("id")
+            try {
+                processCommand(context, command)
+            } catch (e: InterruptedException) {
+                break
+            } catch (e: Exception) {
+                status = "error: ${e.message?.take(60)}"
+            } finally {
+                if (rowId.isNotEmpty()) inFlight.remove(rowId)
+            }
+        }
+    }
+
+    private fun processCommand(context: Context, commandIn: JSONObject) {
+        var command = commandIn
+        val id = command.getString("id")
+        val enc = command.optJSONObject("enc")
+        if (enc == null && RelayCrypto.hasKey(context) &&
+            command.optString("kind") != "panic"
+        ) {
+            // With an E2E key configured, plaintext relay commands
+            // are refused: a database-level injection must not be
+            // able to make the phone execute anything. Panic is the
+            // single exception: it carries no payload and a forged
+            // one can only cost availability.
+            postResult(
+                context, id,
+                JSONObject().put("ok", false)
+                    .put("error", "plaintext relay command refused (E2E key configured)")
+            )
+            status = "polling"
+            return
+        }
+        if (enc != null) {
+            val plain = RelayCrypto.decrypt(context, enc)
+            if (plain == null) {
+                postResult(
+                    context, id,
+                    JSONObject().put("ok", false)
+                        .put("error", "e2e decrypt failed (key missing or wrong)")
+                )
+                status = "polling"
+                return
+            }
+            val parsed = JSONObject(plain)
+            // The relay row id is metadata, not payload: only
+            // expose it when the payload carries no id of its
+            // own. Payload ids (an automation schedule id, for
+            // example) belong to the command and must survive
+            // the trip intact; overwriting them broke every
+            // id-addressed command over the relay.
+            command = if (parsed.has("id")) parsed
+                else parsed.put("id", id)
+        }
+        status = "executing ${command.optString("kind")}"
+        val result = execute(context, command)
+        postResult(context, id, result)
+        if (command.optString("kind") == "panic") {
+            // Result is posted first so the agent gets confirmation;
+            // then the bridge destroys itself.
+            Panic.execute(context)
+        }
+        status = "polling"
     }
 
     private fun sleep(ms: Long) {
