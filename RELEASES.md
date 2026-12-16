@@ -3,7 +3,28 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.33.0 — 2026-12-15 (current)
+## 1.33.1 — 2026-12-15 (current)
+
+Relay commands run on a dedicated executor thread (PR #24).
+
+Until now the relay poll loop also executed each command
+inline, so a slow command stopped polling for its entire
+duration and the stall watchdog read the silence as a dead
+loop, restarting it mid-command. A wake against a sleeping
+TV (reconnect plus its confirm loop) takes minutes: on
+2026-12-15 a wake claimed at 18:59 was still executing when
+the loop was restarted at 19:00 and only answered at 19:03,
+after the caller had already timed out. The poll thread now
+only polls and enqueues; one executor thread runs claimed
+commands in order, so polling and the health signal it feeds
+stay truthful while a command runs, and an in-flight guard
+keeps a re-offered command from ever executing twice.
+
+**Download:** [bifrost-1.33.1.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.33.1/bifrost-1.33.1.apk) (GitHub Releases)
+**SHA-256:** `2de5b7e1499b35bfe544aeb28dbe3cdac75e87a56cff12e582c78d4e67ab87a1`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+## 1.33.0 — 2026-12-15
 
 The in-app agent surface is retired (PR #22).
 
