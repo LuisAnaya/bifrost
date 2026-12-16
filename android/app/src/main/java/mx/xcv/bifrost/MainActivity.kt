@@ -1693,22 +1693,30 @@ class MainActivity : Activity() {
     private fun showPresenceSheet() {
         bottomSheet("Home network") { sheet ->
             val label = Presence.homeLabel(this@MainActivity)
+            val (ssid, _) = Presence.currentWifi(this@MainActivity)
             sheet.addView(TextView(this@MainActivity).apply {
-                text = if (label != null) {
-                    "Home: $label"
-                } else {
-                    "Presence is derived from the Wi-Fi network you mark " +
-                        "as home. Only the home or away state is reported."
+                text = buildString {
+                    if (label != null) {
+                        append("Home: $label")
+                    } else {
+                        append(
+                            "Presence is derived from the Wi-Fi " +
+                                "network you mark as home. Only the " +
+                                "home or away state is reported."
+                        )
+                    }
+                    if (ssid != null) {
+                        if (isNotEmpty()) append("\n")
+                        append("Current network: $ssid")
+                    }
                 }
                 textSize = 13f
                 setTextColor(textSecondary)
                 setPadding(0, dp(6), 0, dp(6))
             })
-            val (ssid, _) = Presence.currentWifi(this@MainActivity)
             val buttons = mutableListOf<Button>()
             buttons.add(pillButton(
-                if (ssid != null) "Mark \"$ssid\" as home"
-                else "Mark current network as home",
+                "Mark as home",
                 primary = true
             ) {
                 if (!Presence.locationGranted(this@MainActivity)) {
@@ -1736,7 +1744,7 @@ class MainActivity : Activity() {
             })
             if (label != null) {
                 buttons.add(pillButton(
-                    "Clear home network", danger = true
+                    "Clear", danger = true
                 ) {
                     Presence.clearHome(this@MainActivity)
                     refreshPermissions()
@@ -2418,7 +2426,7 @@ class MainActivity : Activity() {
         }
         buttons.forEachIndexed { i, b ->
             b.layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                0, dp(44), 1f
             ).apply { if (i > 0) marginStart = dp(8) }
             row.addView(b)
         }
