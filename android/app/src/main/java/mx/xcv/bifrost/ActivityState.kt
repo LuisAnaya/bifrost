@@ -83,7 +83,9 @@ object ActivityState {
             val active: Boolean,
             val state: String?,
             val title: String?,
-            val artist: String?
+            val artist: String?,
+            val positionMs: Long?,
+            val speed: Float?
         )
 
         val sessions = mutableListOf<Session>()
@@ -92,12 +94,19 @@ object ActivityState {
         var state: String? = null
         var title: String? = null
         var artist: String? = null
+        var positionMs: Long? = null
+        var speed: Float? = null
         var inBlock = false
 
         fun flush() {
-            if (inBlock) sessions.add(Session(pkg, active, state, title, artist))
+            if (inBlock) {
+                sessions.add(
+                    Session(pkg, active, state, title, artist, positionMs, speed)
+                )
+            }
             pkg = null; active = false; state = null
             title = null; artist = null; inBlock = false
+            positionMs = null; speed = null
         }
 
         for (line in dump.lines()) {
@@ -118,6 +127,10 @@ object ActivityState {
                 trimmed.startsWith("state=PlaybackState") -> {
                     val m = Regex("""state=([A-Z_]+)\(""").find(trimmed)
                     state = m?.let { mapPlaybackState(it.groupValues[1]) }
+                    positionMs = Regex("""position=(-?\d+)""").find(trimmed)
+                        ?.groupValues?.get(1)?.toLongOrNull()
+                    speed = Regex("""speed=([0-9.]+)""").find(trimmed)
+                        ?.groupValues?.get(1)?.toFloatOrNull()
                 }
                 trimmed.startsWith("metadata:") &&
                     trimmed.contains("description=") -> {
@@ -142,6 +155,8 @@ object ActivityState {
             .put("state", chosen.state)
         chosen.title?.let { media.put("title", it) }
         chosen.artist?.let { media.put("artist", it) }
+        chosen.positionMs?.let { media.put("position_ms", it) }
+        chosen.speed?.let { media.put("speed", it.toDouble()) }
         return media
     }
 

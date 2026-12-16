@@ -90,6 +90,19 @@ class MainActivity : Activity() {
     private lateinit var npTitle: TextView
     private lateinit var npSub: TextView
     private lateinit var npPlayback: TextView
+    private lateinit var npElapsed: TextView
+    private var npPlayBtn: ImageView? = null
+    private var npPosMs = -1L
+    private var npPosAt = 0L
+    private var npSpeed = 0f
+    private var npPlaying = false
+    private val npHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val npTicker = object : Runnable {
+        override fun run() {
+            updateNpElapsed()
+            npHandler.postDelayed(this, 1000)
+        }
+    }
     private lateinit var statusTvDot: View
     private lateinit var statusPhoneDot: View
     private lateinit var statusTvText: TextView
@@ -305,9 +318,16 @@ class MainActivity : Activity() {
             }
         }
         permSnapshot = statesNow
+        npHandler.removeCallbacks(npTicker)
+        npHandler.post(npTicker)
         refreshPermissions()
         Updater.maybeNotify(this)
         refreshStatus()
+    }
+
+    override fun onPause() {
+        npHandler.removeCallbacks(npTicker)
+        super.onPause()
     }
 
     private lateinit var navBar: LinearLayout
@@ -528,6 +548,39 @@ class MainActivity : Activity() {
             setPadding(0, dp(3), 0, 0)
         }
         np.addView(npSub)
+        val npControls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, 0)
+        }
+        npControls.addView(iconButton(R.drawable.ic_prev, "Previous", 40) {
+            tvMediaKey(88)
+        })
+        npPlayBtn = iconButton(R.drawable.ic_play, "Play or pause", 48) {
+            npPlaying = !npPlaying
+            npPosAt = android.os.SystemClock.elapsedRealtime()
+            npPlayBtn?.setImageResource(
+                if (npPlaying) R.drawable.ic_pause else R.drawable.ic_play
+            )
+            tvMediaKey(85)
+        }
+        (npPlayBtn?.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            marginStart = dp(10)
+            marginEnd = dp(10)
+        }
+        npControls.addView(npPlayBtn)
+        npControls.addView(iconButton(R.drawable.ic_next, "Next", 40) {
+            tvMediaKey(87)
+        })
+        np.addView(npControls)
+        npElapsed = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(textSecondary)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, 0)
+        }
+        np.addView(npElapsed)
         np.visibility = View.GONE
 
         // Quick actions (revamp).
@@ -4434,9 +4487,9 @@ class MainActivity : Activity() {
      * live dumpsys reads), throttled so refreshStatus can call this
      * freely.
      */
-    private fun refreshActivityCards() {
+    private fun refreshActivityCards(force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (activityFetching || now - activityFetchAt < 20_000) return
+        if (activityFetching || (!force && now - activityFetchAt < 20_000)) return
         if (!::statusTvText.isInitialized) return
         activityFetching = true
         activityFetchAt = now
@@ -4454,6 +4507,8 @@ class MainActivity : Activity() {
                 val media = tv?.optJSONObject("media")
                 if (media == null) {
                     npCardView?.visibility = View.GONE
+                    npPlaying = false
+                    npPosMs = -1
                 } else {
                     npCardView?.visibility = View.VISIBLE
                     val rawTitle = media.optString("title")
@@ -4467,13 +4522,65 @@ class MainActivity : Activity() {
                         artist, friendlyApp(media.optString("app"))
                     ).filter { it.isNotBlank() }.distinct().joinToString(" \u00b7 ")
                     npPlayback.text = when (media.optString("state")) {
-                        "PLAYING" -> "Playing"
-                        "PAUSED" -> "Paused"
-                        "BUFFERING" -> "Buffering"
+                        "playing" -> "Playing"
+                        "paused" -> "Paused"
+                        "buffering" -> "Buffering"
                         else -> ""
                     }
+                    npPosMs = if (media.has("position_ms")) {
+                        media.optLong("position_ms")
+                    } else {
+                        -1L
+                    }
+                    npSpeed = media.optDouble("speed", 0.0).toFloat()
+                    npPlaying = media.optString("state") == "playing"
+                    npPosAt = android.os.SystemClock.elapsedRealtime()
+                    npPlayBtn?.setImageResource(
+                        if (npPlaying) R.drawable.ic_pause
+                        else R.drawable.ic_play
+                    )
+                    npElapsed.visibility = if (npPosMs >= 0) {
+                        View.VISIBLE
+                    } else {
+                        View.GONE
+                    }
+                    updateNpElapsed()
                 }
             }
+        }
+    }
+
+    /** The elapsed clock under the On TV controls. */
+    private fun updateNpElapsed() {
+        if (!::npElapsed.isInitialized) return
+        if (npCardView?.visibility != View.VISIBLE || npPosMs < 0) return
+        var pos = npPosMs
+        if (npPlaying && npSpeed > 0f) {
+            pos += ((android.os.SystemClock.elapsedRealtime() - npPosAt) *
+                npSpeed).toLong()
+        }
+        npElapsed.text = fmtElapsed(pos)
+    }
+
+    private fun fmtElapsed(ms: Long): String {
+        val s = (ms / 1000).coerceAtLeast(0)
+        val h = s / 3600
+        val m = (s % 3600) / 60
+        val sec = s % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, sec)
+        else "%d:%02d".format(m, sec)
+    }
+
+    /** Media keys to the TV, then a forced activity refresh. */
+    private fun tvMediaKey(code: Int) {
+        thread {
+            Connections.exec(
+                Connections.tv,
+                listOf("shell", "input", "keyevent", code.toString()),
+                false, 10
+            )
+            Thread.sleep(700)
+            runOnUiThread { refreshActivityCards(force = true) }
         }
     }
 
