@@ -160,6 +160,26 @@ object ActivityState {
         return media
     }
 
+    /** Packages currently holding audio focus (the focus stack
+     * section of dumpsys audio). */
+    private fun focusHolders(dump: String): Set<String> {
+        val out = mutableSetOf<String>()
+        var inStack = false
+        for (line in dump.lines()) {
+            if (line.contains("Audio Focus stack entries")) {
+                inStack = true
+                continue
+            }
+            if (!inStack) continue
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            if (!trimmed.startsWith("source:")) break
+            val m = Regex("""pack: (\S+)""").find(line)
+            if (m != null) out.add(m.groupValues[1])
+        }
+        return out
+    }
+
     /** A live snapshot of one device ("tv" or "phone"). */
     fun snapshot(context: Context, which: String): JSONObject {
         val up = if (which == "tv") {
@@ -177,7 +197,24 @@ object ActivityState {
         val foreground = activities?.let { parseForeground(it) }
         out.put("foreground_app", foreground ?: JSONObject.NULL)
         val mediaDump = execText(conn, "dumpsys media_session")
-        val media = mediaDump?.let { parseMedia(it) }
+        var media = mediaDump?.let { parseMedia(it) }
+        if (media != null) {
+            // A media session can be a remote mirror: Spotify
+            // Connect keeps a synced ghost session on every
+            // signed-in device, claiming "playing" while the
+            // sound comes out of another device entirely. The
+            // session only counts as playing on THIS device when
+            // its app holds audio focus here (A/B-verified on
+            // the TV, 2026-12-16: a mirror leaves the focus
+            // stack empty, local playback holds its package).
+            // Fail-open: without an audio dump, keep the media.
+            val audioDump = execText(conn, "dumpsys audio")
+            if (audioDump != null &&
+                media.optString("app") !in focusHolders(audioDump)
+            ) {
+                media = null
+            }
+        }
         out.put("media", media ?: JSONObject.NULL)
         return out
     }
