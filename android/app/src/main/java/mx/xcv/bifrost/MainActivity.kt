@@ -2637,6 +2637,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel", null)
             .setPositiveButton(confirmLabel) { _, _ -> onConfirm() }
             .create()
+        dialog.window?.setWindowAnimations(R.style.BifrostSheetWindow)
         dialog.setOnShowListener {
             dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
                 setColor(Color.rgb(22, 28, 38))
@@ -2805,12 +2806,17 @@ class MainActivity : Activity() {
                 val blurImg = ImageView(this).apply {
                     setImageBitmap(small)
                     scaleType = ImageView.ScaleType.CENTER_CROP
+                    alpha = 0f
                     setRenderEffect(
                         android.graphics.RenderEffect.createBlurEffect(
                             16f, 16f,
                             android.graphics.Shader.TileMode.CLAMP
                         )
                     )
+                }
+                val scrim = View(this).apply {
+                    setBackgroundColor(Color.argb(105, 4, 7, 11))
+                    alpha = 0f
                 }
                 backdrop.addView(
                     blurImg, 0,
@@ -2820,15 +2826,33 @@ class MainActivity : Activity() {
                     )
                 )
                 backdrop.addView(
-                    View(this).apply {
-                        setBackgroundColor(Color.argb(105, 4, 7, 11))
-                    },
+                    scrim,
                     1,
                     FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 )
+                // Its own fade (Luis, 2026-12-16): the frost
+                // blooms from sharp to blurred with no vertical
+                // movement anywhere.
+                val bloom = android.animation.ValueAnimator
+                    .ofFloat(0f, 16f)
+                bloom.duration = 260
+                bloom.addUpdateListener { anim ->
+                    val r = (anim.animatedValue as Float)
+                        .coerceAtLeast(0.1f)
+                    blurImg.setRenderEffect(
+                        android.graphics.RenderEffect.createBlurEffect(
+                            r, r,
+                            android.graphics.Shader.TileMode.CLAMP
+                        )
+                    )
+                    val a = (r / 16f).coerceIn(0f, 1f)
+                    blurImg.alpha = a
+                    scrim.alpha = a
+                }
+                backdrop.post { bloom.start() }
             } catch (e: Exception) {
                 // A protected surface can refuse the capture; the
                 // window dim alone remains.
@@ -2839,6 +2863,7 @@ class MainActivity : Activity() {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             setGravity(Gravity.BOTTOM)
+            setWindowAnimations(R.style.BifrostSheetWindow)
             // Real blur behind the sheet (Luis, 2026-12-16): the
             // system blurs what is behind this window on Android
             // 12+; the sheet itself stays near-opaque so text
