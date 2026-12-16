@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Sheets and dialogs fade only, no vertical travel
+         (Luis, 2026-12-16): the frosted backdrop blooms on its
+         own, so the window must not slide. -->
+    <style name="BifrostSheetWindow" parent="@android:style/Animation.Dialog">
+        <item name="android:windowEnterAnimation">@anim/bifrost_fade_in</item>
+        <item name="android:windowExitAnimation">@anim/bifrost_fade_out</item>
+    </style>
+</resources>

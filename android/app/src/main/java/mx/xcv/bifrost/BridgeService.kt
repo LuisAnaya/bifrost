@@ -81,6 +81,7 @@ class BridgeService : Service() {
         Notifier.batteryHealthCheck(applicationContext)
         watchdogHandler.removeCallbacks(watchdog)
         watchdogHandler.post(watchdog)
+        StatusWidget.refresh(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -107,6 +108,7 @@ class BridgeService : Service() {
         EventOutbox.emit(
             applicationContext, "bridge.service_stopped", "bridge"
         )
+        StatusWidget.refresh(applicationContext)
         super.onDestroy()
     }
 

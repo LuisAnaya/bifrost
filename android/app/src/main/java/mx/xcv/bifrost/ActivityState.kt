@@ -83,7 +83,9 @@ object ActivityState {
             val active: Boolean,
             val state: String?,
             val title: String?,
-            val artist: String?
+            val artist: String?,
+            val positionMs: Long?,
+            val speed: Float?
         )
 
         val sessions = mutableListOf<Session>()
@@ -92,12 +94,19 @@ object ActivityState {
         var state: String? = null
         var title: String? = null
         var artist: String? = null
+        var positionMs: Long? = null
+        var speed: Float? = null
         var inBlock = false
 
         fun flush() {
-            if (inBlock) sessions.add(Session(pkg, active, state, title, artist))
+            if (inBlock) {
+                sessions.add(
+                    Session(pkg, active, state, title, artist, positionMs, speed)
+                )
+            }
             pkg = null; active = false; state = null
             title = null; artist = null; inBlock = false
+            positionMs = null; speed = null
         }
 
         for (line in dump.lines()) {
@@ -118,6 +127,10 @@ object ActivityState {
                 trimmed.startsWith("state=PlaybackState") -> {
                     val m = Regex("""state=([A-Z_]+)\(""").find(trimmed)
                     state = m?.let { mapPlaybackState(it.groupValues[1]) }
+                    positionMs = Regex("""position=(-?\d+)""").find(trimmed)
+                        ?.groupValues?.get(1)?.toLongOrNull()
+                    speed = Regex("""speed=([0-9.]+)""").find(trimmed)
+                        ?.groupValues?.get(1)?.toFloatOrNull()
                 }
                 trimmed.startsWith("metadata:") &&
                     trimmed.contains("description=") -> {
@@ -142,7 +155,29 @@ object ActivityState {
             .put("state", chosen.state)
         chosen.title?.let { media.put("title", it) }
         chosen.artist?.let { media.put("artist", it) }
+        chosen.positionMs?.let { media.put("position_ms", it) }
+        chosen.speed?.let { media.put("speed", it.toDouble()) }
         return media
+    }
+
+    /** Packages currently holding audio focus (the focus stack
+     * section of dumpsys audio). */
+    private fun focusHolders(dump: String): Set<String> {
+        val out = mutableSetOf<String>()
+        var inStack = false
+        for (line in dump.lines()) {
+            if (line.contains("Audio Focus stack entries")) {
+                inStack = true
+                continue
+            }
+            if (!inStack) continue
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            if (!trimmed.startsWith("source:")) break
+            val m = Regex("""pack: (\S+)""").find(line)
+            if (m != null) out.add(m.groupValues[1])
+        }
+        return out
     }
 
     /** A live snapshot of one device ("tv" or "phone"). */
@@ -162,7 +197,24 @@ object ActivityState {
         val foreground = activities?.let { parseForeground(it) }
         out.put("foreground_app", foreground ?: JSONObject.NULL)
         val mediaDump = execText(conn, "dumpsys media_session")
-        val media = mediaDump?.let { parseMedia(it) }
+        var media = mediaDump?.let { parseMedia(it) }
+        if (media != null) {
+            // A media session can be a remote mirror: Spotify
+            // Connect keeps a synced ghost session on every
+            // signed-in device, claiming "playing" while the
+            // sound comes out of another device entirely. The
+            // session only counts as playing on THIS device when
+            // its app holds audio focus here (A/B-verified on
+            // the TV, 2026-12-16: a mirror leaves the focus
+            // stack empty, local playback holds its package).
+            // Fail-open: without an audio dump, keep the media.
+            val audioDump = execText(conn, "dumpsys audio")
+            if (audioDump != null &&
+                media.optString("app") !in focusHolders(audioDump)
+            ) {
+                media = null
+            }
+        }
         out.put("media", media ?: JSONObject.NULL)
         return out
     }
@@ -188,6 +240,10 @@ object ActivityState {
                         // One device never blocks the other.
                     }
                 }
+                // The widget refreshes on every tick, not only on
+                // changes, so it never sits more than one cycle
+                // behind the tracker (Luis, 2026-12-16).
+                StatusWidget.refresh(appContext)
             } finally {
                 ticking.set(false)
             }
@@ -207,6 +263,7 @@ object ActivityState {
                 .remove("media_$which")
                 .remove("screen_$which")
                 .apply()
+            StatusWidget.refresh(context)
             return
         }
         val snap = snapshot(context, which)
@@ -224,6 +281,7 @@ object ActivityState {
                     JSONObject().put("screen", screen)
                 )
             }
+            StatusWidget.refresh(context)
         }
         val media = snap.optJSONObject("media")
         val key = if (media == null) {
