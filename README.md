@@ -160,7 +160,7 @@ Fields to fill in with real values (all of them live in the app):
 | `<BRIDGE_TOKEN>` | The bridge token (required) | Status tab, Bridge token: tap Show, then Copy token |
 | `<PHONE_HOST>` | The phone's IP address or hostname on your LAN or mesh VPN, no scheme, no port (required for the direct connection) | Your VPN app (e.g. the phone's Tailscale address) or your router's client list |
 | `<RELAY_URL>` | Your relay's base URL (only if you deployed the cloud relay) | Relay tab, the saved Relay URL field |
-| `<E2E_KEY_BASE64>` | The end-to-end encryption key (only if one is configured; **required** if the agent will use the voice instruction inbox, whose payloads are always encrypted) | Relay tab, the Encryption (E2E) key field |
+| `<E2E_KEY_BASE64>` | The end-to-end encryption key (only if one is configured; **required** if the agent will use the instruction inbox, whose payloads are always encrypted) | Relay tab, the Encryption (E2E) key field |
 
 If you do not use the relay, delete `<RELAY_URL>` and the whole CLOUD
 RELAY section; if no E2E key is configured, delete `<E2E_KEY_BASE64>` and
@@ -228,7 +228,11 @@ Every request carries the header: X-Bridge-Token: <BRIDGE_TOKEN>
 - POST /describe -> body {} ; the bridge's live registry (version,
                    transports, and one entry per managed device with its
                    connection state and its typed actions with parameter
-                   declarations; no secrets).
+                   declarations; no secrets). It also reports each
+                   Android device's activity (screen state, foreground
+                   app, current media session) and the phone's presence
+                   (home or away, from the Wi-Fi network the owner marked
+                   as home; the network's identity is never included).
 - POST /act     -> body {"device":"tv","action":"cast.volume_set",
                    "params":{"level":0.4}} ; one typed action from the
                    registry. Android devices take the input primitives
@@ -253,7 +257,10 @@ Every request carries the header: X-Bridge-Token: <BRIDGE_TOKEN>
                    queue actions. A stored command is any command
                    object (act, cast, camera, adb, batch, ui, files,
                    ble, wake). Watchers run when a bridge event fires;
-                   commands for a sleeping device queue until it returns.
+                   a watcher may carry a "match" object of key/value
+                   pairs the event's data must equal (for example,
+                   presence.changed only when the state becomes home).
+                   Commands for a sleeping device queue until it returns.
 - POST /audit   -> body {"action":"list"} ; every executed command is
                    logged on-device (time, transport, command, outcome).
                    Actions marked destructive (app_stop, the camera's
@@ -287,6 +294,8 @@ Base URL: <RELAY_URL>   Headers: X-Relay-Token: <BRIDGE_TOKEN>
     {"kind":"automation","action":"queue_list"}
     {"kind":"audit","action":"list"}
     {"kind":"ble","action":"scan"}
+    {"kind":"camera","action":"snapshot"}
+    {"kind":"stream","action":"targets"}
     {"kind":"describe"}
     {"kind":"wake"}   {"kind":"ping"}   {"kind":"panic"}
   Returns {"id":"<command id>"}.
@@ -301,8 +310,9 @@ Base URL: <RELAY_URL>   Headers: X-Relay-Token: <BRIDGE_TOKEN>
   The plaintext inside is the command JSON (for commands) or the result
   JSON (for results).
 
-VOICE INSTRUCTION INBOX (the user dictates instructions in the app; if
-you are set up as their agent, poll for them and carry them out):
+INSTRUCTION INBOX (a client posts an instruction to the relay; an
+agent set up for the user polls for instructions, claims them and
+carries them out):
 All inbox payloads are ALWAYS E2E envelopes as defined above; the relay
 stores only ciphertext. A decrypted instruction or reply is JSON of the
 form {"text":"..."}.
@@ -315,8 +325,7 @@ form {"text":"..."}.
   "outcome":"done"|"failed"}
 Rules: claim before executing; the user's instruction is the
 authorization for exactly what it asks; always finish with a reply,
-even on failure (say what happened, briefly, in words the user can hear
-read aloud).
+even on failure (say what happened, briefly).
 
 Notes: TV commands only work while the phone is on the home network;
 phone commands work from anywhere through the relay. ADB connect ports
@@ -386,5 +395,31 @@ elects **Apache-2.0**.
   - `BridgeService.kt` / `BootReceiver.kt` — foreground service and boot
     autostart.
   - `MainActivity.kt` — the control screen.
-- `SPEC.md` — design notes and decisions.
+  - `RelayClient.kt` / `RelayCrypto.kt` — the cloud relay poll loop and
+    the end-to-end encryption.
+  - `Describe.kt` / `Actions.kt` / `UiTree.kt` — the live registry, the
+    typed action surface and the UI hierarchy reader.
+  - `EventOutbox.kt` — the on-device event queue toward the agent.
+  - `Automation.kt` / `ScheduleAlarms.kt` — schedules, watchers, the
+    device queue and the exact alarms behind them.
+  - `Senses.kt` — notification and sensor facts.
+  - `ActivityState.kt` / `Presence.kt` — per-device activity (screen,
+    foreground app, media) and Wi-Fi presence.
+  - `ApprovalGate.kt` / `Audit.kt` / `Notifier.kt` — destructive-action
+    approvals, the audit log and the app's notifications.
+  - `CastClient.kt` / `MediaServer.kt` / `ShareCastActivity.kt` — the
+    Cast V2 client, the one-file LAN media server and the share-sheet
+    casting entry point.
+  - `CameraClient.kt` / `RtspClient.kt` / `HlsLive.kt` /
+    `WsDiscovery.kt` / `CameraEvents.kt` — the ONVIF camera surface,
+    RTSP, the live view and camera events.
+  - `BleClient.kt` — the generic BLE GATT surface.
+  - `StreamLinks.kt` / `LinkDiagnostic.kt` — serial link sessions
+    (Wi-Fi TCP and classic Bluetooth) and the on-device diagnostic
+    profiles.
+  - `Transfers.kt` — the chunked file data plane.
+  - `Updater.kt` / `UpdateProvider.kt` — in-app updates from this
+    repo's releases.
+  - `Panic.kt` — the self-destruct path.
+- `AGENT-FIRST-SPEC.md` — the agent-first design layers and their state.
 - `RELEASES.md` — version history and downloads.
