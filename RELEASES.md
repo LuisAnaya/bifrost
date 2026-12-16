@@ -28,6 +28,38 @@ locally.
 **SHA-256:** `213c48182e57e161c9387fbae6ae206218c4a015ab65371c4564a679b85a6c50`
 **Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
 
+versionCode: 134
+
+versionName: 1.35.26
+
+commit: 372e926
+
+## 1.34.1 — 2026-12-15
+
+Diagnostic profiles are data now, and the app bundles none
+(PR #25).
+
+The app is a general tool, so the one device-specific artifact
+it shipped, a bundled ELM327 diagnostic profile, is removed.
+Profiles are JSON data files the user installs from the
+Diagnostic dialog or an agent delivers through the stream
+profile_store action; they live on the device, outside the
+app package. The dialog for a paired serial link is now the
+profile manager: a selector field in the style of the pairing
+sheet shows the link's profile, tapping it opens the list to
+choose another, stored profiles can be deleted (with a
+confirmation), and Install profile imports a file with schema
+validation. There is no automatic profile selection: each
+link stores the profile its user chose on its own record,
+and the diagnostic runs exactly that one. Run stays disabled
+until an assigned profile is installed.
+
+versionCode: 107
+
+versionName: 1.34.1
+
+commit: 61acd56
+
 ## 1.33.1 — 2026-12-15
 
 Relay commands run on a dedicated executor thread (PR #24).
