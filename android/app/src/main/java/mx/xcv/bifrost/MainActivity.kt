@@ -90,14 +90,10 @@ class MainActivity : Activity() {
     private var activityFetchAt = 0L
     private var activityFetching = false
     private var tokenEye: ImageView? = null
-    private lateinit var phonePower: ImageView
-    private lateinit var tvPower: ImageView
     private lateinit var phoneDot: View
     private lateinit var phoneDetail: TextView
-    private lateinit var phoneEditValue: TextView
     private lateinit var tvDot: View
     private lateinit var tvDetail: TextView
-    private lateinit var tvEditValue: TextView
     private lateinit var cameraDot: View
     private lateinit var cameraDetail: TextView
     private lateinit var cameraMotionDetail: TextView
@@ -299,7 +295,7 @@ class MainActivity : Activity() {
     private fun buildNav(): LinearLayout {
         navBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = pillDrawable(Color.argb(208, 22, 28, 38), cardStroke)
+            background = pillDrawable(Color.argb(240, 22, 28, 38), cardStroke)
             setPadding(dp(8), dp(8), dp(8), dp(8))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(70), Gravity.BOTTOM
@@ -540,6 +536,10 @@ class MainActivity : Activity() {
                 textSize = 12f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(textPrimary)
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { gravity = Gravity.CENTER_HORIZONTAL }
                 setPadding(0, dp(7), 0, 0)
             })
             return tile
@@ -663,94 +663,20 @@ class MainActivity : Activity() {
         val devicesCard = card(root, "LINKED DEVICES")
         phoneDot = dot()
         phoneDetail = deviceDetail()
-        phoneEditValue = TextView(this)
-        phonePower = iconButton(R.drawable.ic_power, "Connect or disconnect this phone") {
-            if (Connections.phoneIsUp()) {
-                confirm("Disconnect phone?", "Drops the live ADB connection to this phone. The bridge server keeps running and can reconnect.", "Disconnect") {
-                    thread {
-                        Connections.disconnectPhone(this@MainActivity)
-                        phoneModel = null
-                        logOk("Phone disconnected.", "phone")
-                        runOnUiThread { refreshStatus() }
-                    }
-                }
-            } else {
-                testPhone()
-            }
-        }
         devicesCard.addView(deviceBlock(
             icon = R.drawable.ic_nav_devices,
             dotView = phoneDot, name = "This phone", detail = phoneDetail,
             tintColor = violet,
-            editValue = phoneEditValue,
-            powerView = phonePower,
-            onHeaderTap = { v ->
-                showDeviceLog(
-                    v, "This phone", "phone",
-                    linkStateLine(
-                        Connections.phoneIsUp(),
-                        Connections.phoneHadError(),
-                        Connections.phoneEndpoint ?: "127.0.0.1 (auto)",
-                        phoneModel
-                    )
-                )
-            },
-            onEdit = { showPhonePortDialog() },
-            editLabel = "Connect port"
+            onTap = { showPhoneSheet() }
         ))
         devicesCard.addView(divider())
         tvDot = dot()
         tvDetail = deviceDetail()
-        tvEditValue = TextView(this)
-        tvPower = iconButton(R.drawable.ic_power, "Connect or disconnect the TV") {
-            if (Connections.tvIsUp()) {
-                confirm("Disconnect TV?", "Drops the live ADB connection to the TV. The bridge server keeps running and can reconnect.", "Disconnect") {
-                    thread {
-                        Connections.disconnectTv(this@MainActivity)
-                        tvModel = null
-                        logOk("TV disconnected.", "tv")
-                        runOnUiThread { refreshStatus() }
-                    }
-                }
-            } else {
-                testTv()
-            }
-        }
         devicesCard.addView(deviceBlock(
             icon = R.drawable.ic_tv,
             dotView = tvDot, name = "TV", detail = tvDetail,
             tintColor = accent,
-            editValue = tvEditValue,
-            powerView = tvPower,
-            onHeaderTap = { v ->
-                showDeviceLog(
-                    v, "TV", "tv",
-                    linkStateLine(
-                        Connections.tvIsUp(),
-                        Connections.tvHadError(),
-                        Connections.tvEndpoint(this@MainActivity),
-                        tvModel
-                    )
-                )
-            },
-            onEdit = { showTvEndpointDialog() },
-            editLabel = "Endpoint"
-        ))
-        devicesCard.addView(buttonRow(
-            pillButton("Forget TV", danger = true) {
-                confirm(
-                    "Forget TV?",
-                    "Disconnects the TV and resets its endpoint to the default. To fully revoke this app, also forget Bifröst on the TV itself: Wireless debugging → Paired devices.",
-                    "Forget"
-                ) {
-                    thread {
-                        Connections.forgetTv(this@MainActivity)
-                        tvModel = null
-                        logOk("TV forgotten on the app side.", "tv")
-                        runOnUiThread { refreshStatus() }
-                    }
-                }
-            }
+            onTap = { showTvSheet() }
         ))
 
         cameraDivider = divider()
@@ -759,10 +685,18 @@ class MainActivity : Activity() {
         cameraPaired = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            setPadding(0, dp(12), 0, dp(12))
+            isClickable = true
+            setOnClickListener { v ->
+                v.performHapticFeedback(
+                    android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                )
+                showCameraSheet()
+            }
         }
         val cameraHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
+            gravity = Gravity.CENTER_VERTICAL
         }
         cameraHeader.addView(iconChip(R.drawable.ic_camera, pink))
         cameraDot = dot()
@@ -796,110 +730,7 @@ class MainActivity : Activity() {
             marginStart = dp(6)
         }
         cameraHeader.addView(cameraDot)
-        cameraHeader.isClickable = true
-        cameraHeader.setOnClickListener { v ->
-            v.performHapticFeedback(
-                android.view.HapticFeedbackConstants.VIRTUAL_KEY
-            )
-            val label = getSharedPreferences(
-                "bifrost_camera", MODE_PRIVATE
-            ).getString("label", null)
-            val word = if (HlsLive.isRunning()) "Live now" else "Paired"
-            showDeviceLog(
-                v, "Camera", "camera",
-                listOfNotNull(
-                    word, Connections.cameraHost(this@MainActivity), label
-                ).joinToString(" \u00b7 ")
-            )
-        }
         cameraPaired.addView(cameraHeader)
-        // One Show button, and it opens the target list, as
-        // before (Luis, 2026-12-14): the remembered target is the
-        // list's first entry, not a separate silent button. The
-        // standalone Test is gone too: saving a pairing probes
-        // first now, and the header state is the standing answer.
-        // Change camera is gone as well (Luis, 2026-12-14):
-        // replacing the camera goes through Pair a device.
-        cameraPaired.addView(buttonRow(
-            pillButton("Show on device", primary = true) {
-                showCameraTargetsSheet()
-            }
-        ))
-        // Motion alerts as a toggle, not a button (Luis,
-        // 2026-12-14): the switch IS the state.
-        val motionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(16), 0, dp(6))
-        }
-        val motionTexts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            )
-        }
-        motionTexts.addView(TextView(this).apply {
-            text = "Motion alerts"
-            textSize = 15f
-            setTextColor(textPrimary)
-        })
-        cameraMotionDetail = deviceDetail()
-        motionTexts.addView(cameraMotionDetail)
-        motionRow.addView(motionTexts)
-        cameraMotionSwitch = Switch(this).apply {
-            setOnCheckedChangeListener { v, on ->
-                if (motionSyncing) return@setOnCheckedChangeListener
-                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-                thread {
-                    val result = CameraClient.execute(
-                        this@MainActivity,
-                        org.json.JSONObject().put(
-                            "action",
-                            if (on) "events_start" else "events_stop"
-                        )
-                    )
-                    runOnUiThread {
-                        if (result.optBoolean("ok")) {
-                            logOk(
-                                if (on) {
-                                    "Camera motion alerts on."
-                                } else {
-                                    "Camera motion alerts off."
-                                },
-                                "camera"
-                            )
-                        } else {
-                            logError(
-                                "Motion alerts failed: " +
-                                    result.optString("error", ""),
-                                "camera"
-                            )
-                        }
-                        refreshStatus()
-                    }
-                }
-            }
-        }
-        motionRow.addView(cameraMotionSwitch)
-        cameraPaired.addView(motionRow)
-        cameraPaired.addView(buttonRow(
-            pillButton("Forget camera", danger = true) {
-                confirm(
-                    "Forget camera?",
-                    "Removes the camera's address and password from this phone. The camera itself is unchanged.",
-                    "Forget"
-                ) {
-                    HlsLive.stop(this@MainActivity)
-                    CameraEvents.stop(this@MainActivity)
-                    Connections.setCameraHost(this@MainActivity, "")
-                    Connections.setCameraPassword(this@MainActivity, "")
-                    getSharedPreferences("bifrost_camera", MODE_PRIVATE)
-                        .edit().clear().apply()
-                    logOk("Camera forgotten.", "camera")
-                    refreshStatus()
-                }
-            }
-        ))
         devicesCard.addView(cameraPaired)
         bleDevicesBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -910,6 +741,199 @@ class MainActivity : Activity() {
         }
         devicesCard.addView(linkDevicesBox)
 
+    }
+
+    private fun togglePhone() {
+        if (Connections.phoneIsUp()) {
+            confirm("Disconnect phone?", "Drops the live ADB connection to this phone. The bridge server keeps running and can reconnect.", "Disconnect") {
+                thread {
+                    Connections.disconnectPhone(this@MainActivity)
+                    phoneModel = null
+                    logOk("Phone disconnected.", "phone")
+                    runOnUiThread { refreshStatus() }
+                }
+            }
+        } else {
+            testPhone()
+        }
+    }
+
+    private fun showPhoneSheet() {
+        showDeviceSheet(
+            "This phone", "phone",
+            linkStateLine(
+                Connections.phoneIsUp(),
+                Connections.phoneHadError(),
+                Connections.phoneEndpoint ?: "127.0.0.1 (auto)",
+                phoneModel
+            )
+        ) { sheet ->
+            sheet.addView(buttonRow(
+                pillButton(
+                    if (Connections.phoneIsUp()) "Disconnect" else "Connect",
+                    primary = !Connections.phoneIsUp()
+                ) {
+                    activeSheet?.dismiss()
+                    togglePhone()
+                },
+                pillButton("Connect port") {
+                    activeSheet?.dismiss()
+                    showPhonePortDialog()
+                }
+            ))
+        }
+    }
+
+    private fun toggleTv() {
+        if (Connections.tvIsUp()) {
+            confirm("Disconnect TV?", "Drops the live ADB connection to the TV. The bridge server keeps running and can reconnect.", "Disconnect") {
+                thread {
+                    Connections.disconnectTv(this@MainActivity)
+                    tvModel = null
+                    logOk("TV disconnected.", "tv")
+                    runOnUiThread { refreshStatus() }
+                }
+            }
+        } else {
+            testTv()
+        }
+    }
+
+    private fun showTvSheet() {
+        showDeviceSheet(
+            "TV", "tv",
+            linkStateLine(
+                Connections.tvIsUp(),
+                Connections.tvHadError(),
+                Connections.tvEndpoint(this@MainActivity),
+                tvModel
+            )
+        ) { sheet ->
+            sheet.addView(buttonRow(
+                pillButton(
+                    if (Connections.tvIsUp()) "Disconnect" else "Connect",
+                    primary = !Connections.tvIsUp()
+                ) {
+                    activeSheet?.dismiss()
+                    toggleTv()
+                },
+                pillButton("Endpoint") {
+                    activeSheet?.dismiss()
+                    showTvEndpointDialog()
+                }
+            ))
+            sheet.addView(buttonRow(
+                pillButton("Forget TV", danger = true) {
+                    activeSheet?.dismiss()
+                    confirm(
+                        "Forget TV?",
+                        "Disconnects the TV and resets its endpoint to the default. To fully revoke this app, also forget Bifröst on the TV itself: Wireless debugging \u2192 Paired devices.",
+                        "Forget"
+                    ) {
+                        thread {
+                            Connections.forgetTv(this@MainActivity)
+                            tvModel = null
+                            logOk("TV forgotten on the app side.", "tv")
+                            runOnUiThread { refreshStatus() }
+                        }
+                    }
+                }
+            ))
+        }
+    }
+
+    private fun showCameraSheet() {
+        val label = getSharedPreferences(
+            "bifrost_camera", MODE_PRIVATE
+        ).getString("label", null)
+        val word = if (HlsLive.isRunning()) "Live now" else "Paired"
+        val state = listOfNotNull(
+            word, Connections.cameraHost(this@MainActivity), label
+        ).joinToString(" \u00b7 ")
+        showDeviceSheet("Camera", "camera", state) { sheet ->
+            sheet.addView(buttonRow(
+                pillButton("Show on device", primary = true) {
+                    activeSheet?.dismiss()
+                    showCameraTargetsSheet()
+                }
+            ))
+            val motionRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(14), 0, dp(2))
+            }
+            val motionTexts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
+            }
+            motionTexts.addView(TextView(this).apply {
+                text = "Motion alerts"
+                textSize = 15f
+                setTextColor(textPrimary)
+            })
+            cameraMotionDetail = deviceDetail()
+            motionTexts.addView(cameraMotionDetail)
+            cameraMotionDetail.text = CameraEvents.statusSummary()
+            motionRow.addView(motionTexts)
+            cameraMotionSwitch = Switch(this).apply {
+                isChecked = CameraEvents.isRunning()
+                setOnCheckedChangeListener { v, on ->
+                    if (motionSyncing) return@setOnCheckedChangeListener
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    thread {
+                        val result = CameraClient.execute(
+                            this@MainActivity,
+                            org.json.JSONObject().put(
+                                "action",
+                                if (on) "events_start" else "events_stop"
+                            )
+                        )
+                        runOnUiThread {
+                            if (result.optBoolean("ok")) {
+                                logOk(
+                                    if (on) {
+                                        "Camera motion alerts on."
+                                    } else {
+                                        "Camera motion alerts off."
+                                    },
+                                    "camera"
+                                )
+                            } else {
+                                logError(
+                                    "Motion alerts failed: " +
+                                        result.optString("error", ""),
+                                    "camera"
+                                )
+                            }
+                            refreshStatus()
+                        }
+                    }
+                }
+            }
+            motionRow.addView(cameraMotionSwitch)
+            sheet.addView(motionRow)
+            sheet.addView(buttonRow(
+                pillButton("Forget camera", danger = true) {
+                    activeSheet?.dismiss()
+                    confirm(
+                        "Forget camera?",
+                        "Removes the camera's address and password from this phone. The camera itself is unchanged.",
+                        "Forget"
+                    ) {
+                        HlsLive.stop(this@MainActivity)
+                        CameraEvents.stop(this@MainActivity)
+                        Connections.setCameraHost(this@MainActivity, "")
+                        Connections.setCameraPassword(this@MainActivity, "")
+                        getSharedPreferences("bifrost_camera", MODE_PRIVATE)
+                            .edit().clear().apply()
+                        logOk("Camera forgotten.", "camera")
+                        refreshStatus()
+                    }
+                }
+            ))
+        }
     }
 
     private fun buildRelayPage(): ScrollView = page { root ->
@@ -971,21 +995,6 @@ class MainActivity : Activity() {
         }
         relayHeroRow.addView(relayDotV)
         relayCard.addView(relayHeroRow)
-        relayCard.addView(buttonRow(
-            pillButton("Set up relay", primary = true) {
-                showRelaySetupSheet()
-            }
-        ))
-        relayCard.addView(buttonRow(
-            pillButton("Disable relay") {
-                confirm("Disable the cloud relay?", "The agent will only reach this bridge through the local network or VPN until it is enabled again.", "Disable") {
-                    RelayClient.setEnabled(this@MainActivity, false)
-                    logOk("Relay disabled.")
-                    delayedRefresh()
-                }
-            }
-        ))
-
         // Progressive disclosure: the explainer stays collapsed.
         val howTitle = TextView(this).apply {
             text = "How the relay works ›"
@@ -1008,6 +1017,18 @@ class MainActivity : Activity() {
         }
         relayCard.addView(howTitle)
         relayCard.addView(howBody)
+        root.addView(buttonRow(
+            pillButton("Set up relay", primary = true) {
+                showRelaySetupSheet()
+            },
+            pillButton("Disable relay") {
+                confirm("Disable the cloud relay?", "The agent will only reach this bridge through the local network or VPN until it is enabled again.", "Disable") {
+                    RelayClient.setEnabled(this@MainActivity, false)
+                    logOk("Relay disabled.")
+                    delayedRefresh()
+                }
+            }
+        ))
 
         // Bridge token (revamp: moved from Status to Relay, where
         // the proposal groups the credentials).
@@ -1374,7 +1395,8 @@ class MainActivity : Activity() {
 
 
     private fun permState(): TextView = TextView(this).apply {
-        textSize = 12f
+        textSize = 13f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(textSecondary)
     }
 
@@ -1745,7 +1767,7 @@ class MainActivity : Activity() {
         permissionsCard.addView(actionRow(
             icon = R.drawable.ic_info,
             title = "Notifications",
-            subtitleView = notifPermState,
+            stateView = notifPermState, plain = true,
             onClick = {
                 if (android.os.Build.VERSION.SDK_INT >= 33 &&
                     checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -1780,7 +1802,7 @@ class MainActivity : Activity() {
         permissionsCard.addView(actionRow(
             icon = R.drawable.ic_serial,
             title = "Nearby Wi-Fi",
-            subtitleView = wifiPermState,
+            stateView = wifiPermState, plain = true,
             onClick = {
                 if (android.os.Build.VERSION.SDK_INT >= 33 &&
                     checkSelfPermission(
@@ -1803,7 +1825,7 @@ class MainActivity : Activity() {
         permissionsCard.addView(actionRow(
             icon = R.drawable.ic_power,
             title = "Battery unrestricted",
-            subtitleView = batteryPermState,
+            stateView = batteryPermState, plain = true,
             onClick = {
                 val pm = getSystemService(android.os.PowerManager::class.java)
                 if (pm?.isIgnoringBatteryOptimizations(packageName) == true) {
@@ -1837,7 +1859,7 @@ class MainActivity : Activity() {
         permissionsCard.addView(actionRow(
             icon = R.drawable.ic_refresh,
             title = "Exact alarms",
-            subtitleView = alarmPermState,
+            stateView = alarmPermState, plain = true,
             onClick = {
                 if (ScheduleAlarms.canScheduleExact(this@MainActivity)) {
                     logOk("Exact alarms already granted.")
@@ -1861,7 +1883,7 @@ class MainActivity : Activity() {
         permissionsCard.addView(actionRow(
             icon = R.drawable.ic_info,
             title = "Install updates",
-            subtitleView = installPermState,
+            stateView = installPermState, plain = true,
             onClick = {
                 if (Updater.canInstall(this@MainActivity)) {
                     logOk("Update installs already allowed.")
@@ -1875,7 +1897,7 @@ class MainActivity : Activity() {
         permissionsCard.addView(actionRow(
             icon = R.drawable.ic_eye,
             title = "Notification access",
-            subtitleView = listenerPermState,
+            stateView = listenerPermState, plain = true,
             onClick = {
                 if (Senses.listenerGranted(this@MainActivity)) {
                     logOk("Notification access already granted.")
@@ -1898,7 +1920,7 @@ class MainActivity : Activity() {
         permissionsCard.addView(actionRow(
             icon = R.drawable.ic_info,
             title = "Bluetooth",
-            subtitleView = blePermState,
+            stateView = blePermState, plain = true,
             onClick = {
                 if (BleClient.hasPermissions(this@MainActivity)) {
                     logOk("Bluetooth already granted.")
@@ -1928,7 +1950,7 @@ class MainActivity : Activity() {
         permissionsCard.addView(actionRow(
             icon = R.drawable.ic_info,
             title = "Notification events",
-            subtitleView = notifEventsState,
+            stateView = notifEventsState, plain = true,
             onClick = {
                 if (!Senses.listenerGranted(this@MainActivity)) {
                     try {
@@ -1955,7 +1977,7 @@ class MainActivity : Activity() {
         permissionsCard.addView(actionRow(
             icon = R.drawable.ic_shield,
             title = "Destructive approvals",
-            subtitleView = approvalsState,
+            stateView = approvalsState, plain = true,
             onClick = {
                 ApprovalGate.setEnabled(
                     this@MainActivity,
@@ -1969,7 +1991,7 @@ class MainActivity : Activity() {
         permissionsCard.addView(actionRow(
             icon = R.drawable.ic_info,
             title = "Home network",
-            subtitleView = presenceState,
+            stateView = presenceState, plain = true,
             onClick = { showPresenceSheet() }
         ))
 
@@ -2005,16 +2027,12 @@ class MainActivity : Activity() {
             } else {
                 "Stable"
             }
-            textSize = 12f
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(textSecondary)
         }
-        channelTexts.addView(updateChannelValue)
         channelRow.addView(channelTexts)
-        channelRow.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_edit)
-            setColorFilter(textSecondary)
-            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
-        })
+        channelRow.addView(updateChannelValue)
         updates.addView(channelRow)
         updatesBody = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2247,16 +2265,17 @@ class MainActivity : Activity() {
         dotView: View,
         name: String,
         detail: TextView,
-        editValue: TextView,
-        powerView: ImageView,
-        onHeaderTap: (View) -> Unit,
-        onEdit: () -> Unit,
-        editLabel: String,
-        tintColor: Int = accent
+        tintColor: Int = accent,
+        onTap: () -> Unit
     ): LinearLayout {
         val block = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(10), 0, dp(14))
+            setPadding(0, dp(12), 0, dp(12))
+            isClickable = true
+            setOnClickListener {
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                onTap()
+            }
         }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2273,8 +2292,6 @@ class MainActivity : Activity() {
             textSize = 15f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(textPrimary)
-            // The name gives way, never the state (Luis, 2026-12-14):
-            // CONNECTED must not wrap under a long device name.
             setSingleLine(true)
             ellipsize = android.text.TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(
@@ -2291,41 +2308,7 @@ class MainActivity : Activity() {
             marginStart = dp(6)
         }
         header.addView(dotView)
-        // No Test button (UX audit finding 5): the status dot already
-        // shows the passive truth, and tapping the header re-checks on
-        // demand.
-        header.isClickable = true
-        header.setOnClickListener {
-            it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-            onHeaderTap(it)
-        }
-        header.addView(powerView)
         block.addView(header)
-        // The editable value is a tappable line of its own (pencil icon),
-        // not a third button crowding the action row: the value is visible
-        // at a glance and its editor opens on tap.
-        val editRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            setPadding(dp(52), dp(12), 0, dp(2))
-            setOnClickListener { onEdit() }
-        }
-        editRow.addView(TextView(this).apply {
-            text = "$editLabel: "
-            textSize = 12f
-            setTextColor(textSecondary)
-        })
-        editValue.textSize = 12f
-        editValue.typeface = Typeface.MONOSPACE
-        editValue.setTextColor(textPrimary)
-        editRow.addView(editValue)
-        editRow.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_edit)
-            setColorFilter(textSecondary)
-            layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginStart = dp(6) }
-        })
-        block.addView(editRow)
         return block
     }
 
@@ -2335,6 +2318,8 @@ class MainActivity : Activity() {
         title: String,
         subtitle: String? = null,
         subtitleView: TextView? = null,
+        stateView: TextView? = null,
+        plain: Boolean = false,
         onClick: () -> Unit
     ): LinearLayout {
         val row = LinearLayout(this).apply {
@@ -2347,18 +2332,23 @@ class MainActivity : Activity() {
                 onClick()
             }
         }
-        row.addView(ImageView(this).apply {
-            setImageResource(icon)
-            setColorFilter(accent)
-            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(14) }
-        })
+        if (!plain) {
+            row.addView(ImageView(this).apply {
+                setImageResource(icon)
+                setColorFilter(accent)
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(14) }
+            })
+        }
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         texts.addView(TextView(this).apply {
             text = title
-            textSize = 15f
+            textSize = if (plain) 14.5f else 15f
+            if (plain) {
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
             setTextColor(textPrimary)
         })
         if (subtitleView != null) {
@@ -2371,12 +2361,16 @@ class MainActivity : Activity() {
             })
         }
         row.addView(texts)
-        row.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_chevron)
-            setColorFilter(textSecondary)
-            rotation = -90f
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
-        })
+        if (stateView != null) {
+            row.addView(stateView)
+        } else if (!plain) {
+            row.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_chevron)
+                setColorFilter(textSecondary)
+                rotation = -90f
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+            })
+        }
         return row
     }
 
@@ -2619,18 +2613,86 @@ class MainActivity : Activity() {
             bleDevicesBox.addView(divider())
             val block = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(12), 0, dp(12))
+                isClickable = true
+                setOnClickListener { v ->
+                    v.performHapticFeedback(
+                        android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                    )
+                    val word = when {
+                        isConnected -> "Connected"
+                        BleClient.connectFailed(address) ->
+                            "Last attempt failed"
+                        else -> "Paired, not connected"
+                    }
+                    showDeviceSheet(name, "ble:$address", "$word \u00b7 $address") { sheet ->
+                        sheet.addView(buttonRow(
+                            pillButton(
+                                if (isConnected) "Disconnect" else "Connect",
+                                primary = !isConnected
+                            ) {
+                                activeSheet?.dismiss()
+                                thread {
+                                    val r = BleClient.command(
+                                        this@MainActivity,
+                                        org.json.JSONObject()
+                                            .put(
+                                                "action",
+                                                if (isConnected) "disconnect" else "connect"
+                                            )
+                                            .put("address", address)
+                                    )
+                                    runOnUiThread {
+                                        if (isConnected) {
+                                            logOk("Disconnected.", "ble:$address")
+                                        } else if (r.optBoolean("ok")) {
+                                            logOk("Connected.", "ble:$address")
+                                        } else {
+                                            logError(
+                                                "Connect failed: " +
+                                                    r.optString("error", ""),
+                                                "ble:$address"
+                                            )
+                                        }
+                                        refreshStatus()
+                                    }
+                                }
+                            },
+                            pillButton("Forget", danger = true) {
+                                activeSheet?.dismiss()
+                                confirm(
+                                    "Forget this device?",
+                                    "Removes the device's address from this phone. " +
+                                        "The device itself is unchanged.",
+                                    "Forget"
+                                ) {
+                                    thread {
+                                        if (isConnected) {
+                                            BleClient.command(
+                                                this@MainActivity,
+                                                org.json.JSONObject()
+                                                    .put("action", "disconnect")
+                                            )
+                                        }
+                                        Connections.removeBleDevice(
+                                            this@MainActivity, address
+                                        )
+                                        runOnUiThread {
+                                            logOk("Bluetooth device forgotten.", "ble:$address")
+                                            refreshStatus()
+                                        }
+                                    }
+                                }
+                            }
+                        ))
+                    }
+                }
             }
             val header = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             header.addView(iconChip(R.drawable.ic_bluetooth, accent))
-            val dotView = dot()
-            setDot(dotView, when {
-                isConnected -> green
-                BleClient.connectFailed(address) -> red
-                else -> amber
-            })
             val texts = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(
@@ -2643,7 +2705,7 @@ class MainActivity : Activity() {
             nameRow.addView(TextView(this).apply {
                 text = name
                 textSize = 15f
-                typeface = Typeface.DEFAULT_BOLD
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(textPrimary)
                 setSingleLine(true)
                 ellipsize = android.text.TextUtils.TruncateAt.END
@@ -2656,85 +2718,19 @@ class MainActivity : Activity() {
             detailView.text = address
             texts.addView(detailView)
             header.addView(texts)
+            val dotView = dot()
+            setDot(dotView, when {
+                isConnected -> green
+                BleClient.connectFailed(address) -> red
+                else -> amber
+            })
             (dotView.layoutParams as? LinearLayout.LayoutParams)?.apply {
                 topMargin = 0
                 marginEnd = 0
                 marginStart = dp(6)
             }
             header.addView(dotView)
-            header.isClickable = true
-            header.setOnClickListener { v ->
-                v.performHapticFeedback(
-                    android.view.HapticFeedbackConstants.VIRTUAL_KEY
-                )
-                val word = when {
-                    isConnected -> "Connected"
-                    BleClient.connectFailed(address) ->
-                        "Last attempt failed"
-                    else -> "Paired, not connected"
-                }
-                showDeviceLog(v, name, "ble:$address", "$word \u00b7 $address")
-            }
-            val blePower = iconButton(
-                R.drawable.ic_power,
-                if (isConnected) "Disconnect this device" else "Connect this device"
-            ) {
-                thread {
-                    val r = BleClient.command(
-                        this@MainActivity,
-                        org.json.JSONObject()
-                            .put(
-                                "action",
-                                if (isConnected) "disconnect" else "connect"
-                            )
-                            .put("address", address)
-                    )
-                    runOnUiThread {
-                        if (isConnected) {
-                            logOk("Disconnected.", "ble:$address")
-                        } else if (r.optBoolean("ok")) {
-                            logOk("Connected.", "ble:$address")
-                        } else {
-                            logError(
-                                "Connect failed: " +
-                                    r.optString("error", ""),
-                                "ble:$address"
-                            )
-                        }
-                        refreshStatus()
-                    }
-                }
-            }
-            blePower.setColorFilter(if (isConnected) green else textSecondary)
-            header.addView(blePower)
             block.addView(header)
-            block.addView(buttonRow(
-                pillButton("Forget", danger = true) {
-                    confirm(
-                        "Forget this device?",
-                        "Removes the device's address from this phone. " +
-                            "The device itself is unchanged.",
-                        "Forget"
-                    ) {
-                        thread {
-                            if (isConnected) {
-                                BleClient.command(
-                                    this@MainActivity,
-                                    org.json.JSONObject()
-                                        .put("action", "disconnect")
-                                )
-                            }
-                            Connections.removeBleDevice(
-                                this@MainActivity, address
-                            )
-                            runOnUiThread {
-                                logOk("Bluetooth device forgotten.", "ble:$address")
-                                refreshStatus()
-                            }
-                        }
-                    }
-                }
-            ))
             bleDevicesBox.addView(block)
         }
     }
@@ -2767,18 +2763,93 @@ class MainActivity : Activity() {
             linkDevicesBox.addView(divider())
             val block = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(12), 0, dp(12))
+                isClickable = true
+                setOnClickListener { v ->
+                    v.performHapticFeedback(
+                        android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                    )
+                    val word = when {
+                        isOpen -> "Connected"
+                        failed -> "Last attempt failed"
+                        else -> "Paired, not connected"
+                    }
+                    showDeviceSheet(name, "link:$id", "$word \u00b7 $detail") { sheet ->
+                        sheet.addView(buttonRow(
+                            pillButton(
+                                if (isOpen) "Close" else "Open",
+                                primary = !isOpen
+                            ) {
+                                activeSheet?.dismiss()
+                                thread {
+                                    val r = StreamLinks.command(
+                                        this@MainActivity,
+                                        org.json.JSONObject()
+                                            .put(
+                                                "action",
+                                                if (isOpen) "close" else "open"
+                                            )
+                                            .put("target", id)
+                                    )
+                                    runOnUiThread {
+                                        if (isOpen) {
+                                            logOk("Link closed.", "link:$id")
+                                        } else if (r.optBoolean("ok")) {
+                                            logOk("Link open.", "link:$id")
+                                        } else {
+                                            val msg = r.optJSONObject("error")
+                                                ?.optString("message")
+                                                ?: r.optString("error")
+                                            logError(
+                                                "Open failed: $msg", "link:$id"
+                                            )
+                                        }
+                                        refreshStatus()
+                                    }
+                                }
+                            },
+                            pillButton("Diagnostic") {
+                                activeSheet?.dismiss()
+                                showLinkDiagnostic(id, name)
+                            }
+                        ))
+                        sheet.addView(buttonRow(
+                            pillButton("Forget", danger = true) {
+                                activeSheet?.dismiss()
+                                confirm(
+                                    "Forget this link?",
+                                    "Removes the paired target from this phone. " +
+                                        "The device itself is unchanged.",
+                                    "Forget"
+                                ) {
+                                    thread {
+                                        StreamLinks.command(
+                                            this@MainActivity,
+                                            org.json.JSONObject()
+                                                .put("action", "close")
+                                                .put("target", id)
+                                        )
+                                        Connections.removeLinkTarget(
+                                            this@MainActivity, id
+                                        )
+                                        runOnUiThread {
+                                            logOk(
+                                                "Serial link forgotten.", "link:$id"
+                                            )
+                                            refreshStatus()
+                                        }
+                                    }
+                                }
+                            }
+                        ))
+                    }
+                }
             }
             val header = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             header.addView(iconChip(R.drawable.ic_serial, violet))
-            val dotView = dot()
-            setDot(dotView, when {
-                isOpen -> green
-                failed -> red
-                else -> amber
-            })
             val texts = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(
@@ -2791,7 +2862,7 @@ class MainActivity : Activity() {
             nameRow.addView(TextView(this).apply {
                 text = name
                 textSize = 15f
-                typeface = Typeface.DEFAULT_BOLD
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(textPrimary)
                 setSingleLine(true)
                 ellipsize = android.text.TextUtils.TruncateAt.END
@@ -2804,89 +2875,19 @@ class MainActivity : Activity() {
             detailView.text = detail
             texts.addView(detailView)
             header.addView(texts)
+            val dotView = dot()
+            setDot(dotView, when {
+                isOpen -> green
+                failed -> red
+                else -> amber
+            })
             (dotView.layoutParams as? LinearLayout.LayoutParams)?.apply {
                 topMargin = 0
                 marginEnd = 0
                 marginStart = dp(6)
             }
             header.addView(dotView)
-            header.isClickable = true
-            header.setOnClickListener { v ->
-                v.performHapticFeedback(
-                    android.view.HapticFeedbackConstants.VIRTUAL_KEY
-                )
-                val word = when {
-                    isOpen -> "Connected"
-                    failed -> "Last attempt failed"
-                    else -> "Paired, not connected"
-                }
-                showDeviceLog(v, name, "link:$id", "$word \u00b7 $detail")
-            }
-            val linkPower = iconButton(
-                R.drawable.ic_power,
-                if (isOpen) "Close this link" else "Open this link"
-            ) {
-                thread {
-                    val r = StreamLinks.command(
-                        this@MainActivity,
-                        org.json.JSONObject()
-                            .put(
-                                "action",
-                                if (isOpen) "close" else "open"
-                            )
-                            .put("target", id)
-                    )
-                    runOnUiThread {
-                        if (isOpen) {
-                            logOk("Link closed.", "link:$id")
-                        } else if (r.optBoolean("ok")) {
-                            logOk("Link open.", "link:$id")
-                        } else {
-                            val msg = r.optJSONObject("error")
-                                ?.optString("message")
-                                ?: r.optString("error")
-                            logError(
-                                "Open failed: $msg", "link:$id"
-                            )
-                        }
-                        refreshStatus()
-                    }
-                }
-            }
-            linkPower.setColorFilter(if (isOpen) green else textSecondary)
-            header.addView(linkPower)
             block.addView(header)
-            block.addView(buttonRow(
-                pillButton("Diagnostic", primary = true) {
-                    showLinkDiagnostic(id, name)
-                },
-                pillButton("Forget", danger = true) {
-                    confirm(
-                        "Forget this link?",
-                        "Removes the paired target from this phone. " +
-                            "The device itself is unchanged.",
-                        "Forget"
-                    ) {
-                        thread {
-                            StreamLinks.command(
-                                this@MainActivity,
-                                org.json.JSONObject()
-                                    .put("action", "close")
-                                    .put("target", id)
-                            )
-                            Connections.removeLinkTarget(
-                                this@MainActivity, id
-                            )
-                            runOnUiThread {
-                                logOk(
-                                    "Serial link forgotten.", "link:$id"
-                                )
-                                refreshStatus()
-                            }
-                        }
-                    }
-                }
-            ))
             linkDevicesBox.addView(block)
         }
     }
@@ -4057,17 +4058,8 @@ class MainActivity : Activity() {
             Connections.phoneEndpoint ?: "127.0.0.1 (auto)",
             phoneModel
         ).joinToString(" · ")
-        if (::phonePower.isInitialized) {
-            phonePower.setColorFilter(if (phoneUp) green else textSecondary)
-        }
-        if (::phoneEditValue.isInitialized) {
-            phoneEditValue.text = phoneManualPort?.toString() ?: "Auto"
-        }
 
         val tvUp = Connections.tvIsUp()
-        if (::tvPower.isInitialized) {
-            tvPower.setColorFilter(if (tvUp) green else textSecondary)
-        }
         setDot(tvDot, when {
             tvUp -> green
             Connections.tvHadError() -> red
@@ -4077,9 +4069,6 @@ class MainActivity : Activity() {
             Connections.tvEndpoint(this),
             tvModel
         ).joinToString(" · ")
-        if (::tvEditValue.isInitialized) {
-            tvEditValue.text = Connections.tvEndpoint(this)
-        }
         if (running) {
             heroDetail.text = when {
                 tvUp && phoneUp -> "Phone and TV linked"
@@ -4431,42 +4420,8 @@ class MainActivity : Activity() {
 
     /** Tap a device header: a tooltip with that device's own recent
      * log lines, in the same terminal tones (Luis, 2026-12-14). */
-    private fun showDeviceLog(
-        anchor: View, title: String, device: String, stateLine: String
-    ) {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            // Glass: a translucent fill over a blurred backdrop
-            // (Luis, 2026-12-14); the blur is what keeps the text
-            // readable over whatever sits behind the tooltip. The
-            // fill must stay translucent enough for the blur to
-            // read through it (at 215/255 it was invisible).
-            background = GradientDrawable().apply {
-                setColor(
-                    Color.argb(
-                        160,
-                        Color.red(cardFill),
-                        Color.green(cardFill),
-                        Color.blue(cardFill)
-                    )
-                )
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), cardStroke)
-            }
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        box.addView(TextView(this).apply {
-            text = title
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(textPrimary)
-        })
-        box.addView(TextView(this).apply {
-            text = stateLine
-            textSize = 12f
-            setTextColor(textSecondary)
-            setPadding(0, dp(2), 0, dp(8))
-        })
+    /** The per-device log lines, colored like a terminal. */
+    private fun deviceLogBody(device: String): TextView {
         val body = TextView(this).apply {
             textSize = 12f
             typeface = Typeface.MONOSPACE
@@ -4496,133 +4451,29 @@ class MainActivity : Activity() {
             if (sb.isNotEmpty()) sb.delete(sb.length - 1, sb.length)
             body.text = sb
         }
-        box.addView(body)
-        // Real glass, drawn by the app itself (Luis, 2026-12-14):
-        // the system blur-behind flag never engaged on his phone
-        // across three builds, so the tooltip is now an overlay in
-        // the activity's own window. The activity is snapshotted,
-        // blurred with a RenderEffect and darkened; the card sits
-        // on top in the same coordinate space as the tapped header,
-        // so it lands exactly under the name with no offset drift.
-        // The blur is isolated to the card's own area (Luis,
-        // 2026-12-14): the overlay stays transparent, and only a
-        // holder the size of the card shows the blurred snapshot,
-        // offset so the region under the card lines up, clipped
-        // to the card's rounded outline. The rest of the screen
-        // stays sharp.
-        val decor = window.decorView as ViewGroup
-        decor.findViewWithTag<View>("deviceTooltip")?.let {
-            decor.removeView(it)
+        return body
+    }
+
+    /**
+     * A device tap opens this sheet (revamp): state line, the
+     * device log and every action the row used to carry inline.
+     */
+    private fun showDeviceSheet(
+        title: String, device: String, stateLine: String,
+        build: (LinearLayout) -> Unit
+    ) {
+        bottomSheet(title) { sheet ->
+            sheet.addView(TextView(this).apply {
+                text = stateLine
+                textSize = 12.5f
+                setTextColor(textSecondary)
+                setPadding(0, dp(4), 0, dp(10))
+            })
+            val logBody = deviceLogBody(device)
+            logBody.setPadding(0, 0, 0, dp(8))
+            sheet.addView(logBody)
+            build(sheet)
         }
-        val shot = android.graphics.Bitmap.createBitmap(
-            decor.width, decor.height,
-            android.graphics.Bitmap.Config.ARGB_8888
-        )
-        decor.draw(android.graphics.Canvas(shot))
-        val cardWidth =
-            resources.displayMetrics.widthPixels - dp(48)
-        box.measure(
-            View.MeasureSpec.makeMeasureSpec(
-                cardWidth, View.MeasureSpec.EXACTLY
-            ),
-            View.MeasureSpec.makeMeasureSpec(
-                0, View.MeasureSpec.UNSPECIFIED
-            )
-        )
-        val loc = IntArray(2)
-        anchor.getLocationInWindow(loc)
-        var top = loc[1] + anchor.height + dp(6)
-        if (top + box.measuredHeight > decor.height - dp(16)) {
-            top = (loc[1] - box.measuredHeight - dp(6))
-                .coerceAtLeast(dp(16))
-        }
-        val cardX = (decor.width - cardWidth) / 2
-        val holder = FrameLayout(this).apply {
-            clipToOutline = true
-            outlineProvider = object :
-                android.view.ViewOutlineProvider() {
-                override fun getOutline(
-                    view: View, outline: android.graphics.Outline
-                ) {
-                    outline.setRoundRect(
-                        0, 0, view.width, view.height,
-                        dp(18).toFloat()
-                    )
-                }
-            }
-        }
-        val blurred = ImageView(this).apply {
-            setImageBitmap(shot)
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                setRenderEffect(
-                    android.graphics.RenderEffect.createBlurEffect(
-                        30f, 30f,
-                        android.graphics.Shader.TileMode.CLAMP
-                    )
-                )
-            }
-            translationX = -cardX.toFloat()
-            translationY = -top.toFloat()
-        }
-        holder.addView(
-            blurred,
-            FrameLayout.LayoutParams(decor.width, decor.height)
-        )
-        holder.addView(
-            View(this).apply {
-                setBackgroundColor(Color.argb(90, 0, 0, 0))
-            },
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
-        box.background = null
-        holder.addView(
-            box,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
-        holder.addView(
-            View(this).apply {
-                background = GradientDrawable().apply {
-                    setColor(Color.TRANSPARENT)
-                    cornerRadius = dp(18).toFloat()
-                    setStroke(dp(1), cardStroke)
-                }
-            },
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
-        val overlay = FrameLayout(this).apply {
-            tag = "deviceTooltip"
-            isClickable = true
-        }
-        overlay.addView(
-            holder,
-            FrameLayout.LayoutParams(
-                cardWidth, box.measuredHeight
-            ).apply {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                topMargin = top
-            }
-        )
-        box.isClickable = true
-        overlay.setOnClickListener {
-            decor.removeView(overlay)
-            shot.recycle()
-        }
-        decor.addView(
-            overlay,
-            ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
     }
 
     // The log reads like a terminal (Luis, 2026-12-14): neutral
