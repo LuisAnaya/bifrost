@@ -2569,7 +2569,7 @@ class MainActivity : Activity() {
         lateinit var logView: TextView
         lateinit var scroll: android.widget.ScrollView
         lateinit var resultsBox: LinearLayout
-        lateinit var profilesBox: LinearLayout
+        lateinit var profileValue: TextView
         lateinit var runBtn: Button
         val sb = SpannableStringBuilder()
         fun appendLine(text: String, tone: Int) {
@@ -2600,103 +2600,149 @@ class MainActivity : Activity() {
             runBtn.isEnabled = ready
             runBtn.alpha = if (ready) 1f else 0.5f
         }
-        fun renderProfiles() {
-            profilesBox.removeAllViews()
-            val profiles = LinkProfiles.all(this)
-            val stored = LinkProfiles.storedIds(this)
+        fun refreshField() {
             val assigned = assignedId()
-            if (profiles.isEmpty()) {
-                profilesBox.addView(TextView(this).apply {
-                    text = "No profiles installed"
-                    textSize = 13f
-                    setTextColor(amber)
-                    setPadding(0, dp(8), 0, dp(2))
-                })
-                return
+            val profile = if (assigned.isBlank()) null
+                else LinkProfiles.byId(this, assigned)
+            if (profile != null) {
+                profileValue.text = profile.optString("name")
+                    .ifBlank { assigned }
+                profileValue.setTextColor(textPrimary)
+            } else {
+                profileValue.text =
+                    if (LinkProfiles.all(this).isEmpty()) {
+                        "No profiles installed"
+                    } else {
+                        "No profile selected"
+                    }
+                profileValue.setTextColor(textSecondary)
             }
-            for (p in profiles) {
-                val pid = p.optString("id")
-                val pname = p.optString("name").ifBlank { pid }
-                val isAssigned = pid == assigned
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = android.view.Gravity.CENTER_VERTICAL
-                    setPadding(0, dp(6), 0, dp(6))
-                }
-                if (isAssigned) {
-                    row.addView(ImageView(this).apply {
-                        setImageResource(R.drawable.ic_check)
-                        setColorFilter(accent)
-                        layoutParams = LinearLayout.LayoutParams(
-                            dp(20), dp(20)
-                        ).apply { marginEnd = dp(8) }
-                    })
-                } else {
-                    row.addView(View(this).apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            dp(28), 1
-                        )
-                    })
-                }
-                val column = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-                    )
-                }
-                column.addView(TextView(this).apply {
-                    text = pname
-                    textSize = 14f
-                    setTextColor(
-                        if (isAssigned) accent else textPrimary
-                    )
-                })
-                column.addView(TextView(this).apply {
-                    text = pid
-                    textSize = 11.5f
-                    setTextColor(textSecondary)
-                })
-                column.setOnClickListener {
-                    Connections.setLinkProfile(this, targetId, pid)
-                    renderProfiles()
-                    refreshRun()
-                }
-                row.addView(column)
-                if (pid in stored) {
-                    row.addView(ImageView(this).apply {
-                        setImageResource(R.drawable.ic_close)
-                        setColorFilter(textSecondary)
-                        contentDescription = "Delete profile"
-                        layoutParams = LinearLayout.LayoutParams(
-                            dp(22), dp(22)
-                        ).apply { marginStart = dp(8) }
-                        setPadding(dp(3), dp(3), dp(3), dp(3))
-                        setOnClickListener {
-                            confirm(
-                                "Delete profile",
-                                "Delete \u201c$pname\u201d? Links using " +
-                                    "it will need another profile " +
-                                    "before they can run a diagnostic.",
-                                "Delete"
-                            ) {
-                                if (LinkProfiles.deleteStored(
-                                        this@MainActivity, pid
-                                    )
-                                ) {
-                                    if (assignedId() == pid) {
-                                        Connections.setLinkProfile(
-                                            this@MainActivity,
-                                            targetId, null
-                                        )
-                                    }
-                                    renderProfiles()
-                                    refreshRun()
-                                }
-                            }
+            refreshRun()
+        }
+        fun openProfilePicker() {
+            bottomSheet("Profile") { sheet ->
+                var listBox: LinearLayout? = null
+                fun renderOptions() {
+                    val box = listBox ?: return
+                    box.removeAllViews()
+                    val profiles = LinkProfiles.all(this)
+                    val stored = LinkProfiles.storedIds(this)
+                    val assigned = assignedId()
+                    if (profiles.isEmpty()) {
+                        box.addView(TextView(this).apply {
+                            text = "No profiles installed"
+                            textSize = 13f
+                            setTextColor(amber)
+                            setPadding(0, dp(8), 0, dp(2))
+                        })
+                        return
+                    }
+                    for (p in profiles) {
+                        val pid = p.optString("id")
+                        val pname = p.optString("name").ifBlank { pid }
+                        val isAssigned = pid == assigned
+                        val opt = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(0, dp(10), 0, dp(10))
+                            isClickable = true
                         }
-                    })
+                        val column = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutParams =
+                                LinearLayout.LayoutParams(
+                                    0,
+                                    ViewGroup.LayoutParams
+                                        .WRAP_CONTENT,
+                                    1f
+                                )
+                        }
+                        column.addView(TextView(this).apply {
+                            text = pname
+                            textSize = 15f
+                            setTextColor(textPrimary)
+                        })
+                        column.addView(TextView(this).apply {
+                            text = pid
+                            textSize = 11.5f
+                            setTextColor(textSecondary)
+                        })
+                        opt.addView(column)
+                        if (pid in stored) {
+                            opt.addView(ImageView(this).apply {
+                                setImageResource(
+                                    R.drawable.ic_close
+                                )
+                                setColorFilter(textSecondary)
+                                contentDescription =
+                                    "Delete profile"
+                                layoutParams =
+                                    LinearLayout.LayoutParams(
+                                        dp(22), dp(22)
+                                    ).apply {
+                                        marginStart = dp(8)
+                                    }
+                                setPadding(
+                                    dp(3), dp(3), dp(3), dp(3)
+                                )
+                                setOnClickListener {
+                                    confirm(
+                                        "Delete profile",
+                                        "Delete \u201c$pname\u201d? " +
+                                            "Links using it will " +
+                                            "need another profile " +
+                                            "before they can run " +
+                                            "a diagnostic.",
+                                        "Delete"
+                                    ) {
+                                        if (LinkProfiles
+                                                .deleteStored(
+                                                    this@MainActivity,
+                                                    pid
+                                                )
+                                        ) {
+                                            if (assignedId() == pid) {
+                                                Connections
+                                                    .setLinkProfile(
+                                                        this@MainActivity,
+                                                        targetId, null
+                                                    )
+                                            }
+                                            renderOptions()
+                                            refreshField()
+                                        }
+                                    }
+                                }
+                            })
+                        }
+                        opt.addView(ImageView(this).apply {
+                            setImageResource(R.drawable.ic_check)
+                            setColorFilter(accent)
+                            layoutParams =
+                                LinearLayout.LayoutParams(
+                                    dp(20), dp(20)
+                                ).apply { marginStart = dp(8) }
+                            visibility = if (isAssigned) {
+                                View.VISIBLE
+                            } else {
+                                View.INVISIBLE
+                            }
+                        })
+                        opt.setOnClickListener {
+                            Connections.setLinkProfile(
+                                this@MainActivity, targetId, pid
+                            )
+                            refreshField()
+                            dismissSheetOf(opt)
+                        }
+                        box.addView(opt)
+                    }
                 }
-                profilesBox.addView(row)
+                listBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                sheet.addView(listBox)
+                renderOptions()
             }
         }
         fun startRun() {
@@ -2716,7 +2762,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     runBtn.text = "Run again"
                     showDiagnosticResults(resultsBox, report)
-                    refreshRun()
+                    refreshField()
                     refreshStatus()
                 }
             }
@@ -2740,14 +2786,33 @@ class MainActivity : Activity() {
                     setPadding(0, dp(8), 0, 0)
                 })
             }
-            profilesBox = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
+            val field = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = fieldDrawable()
+                setPadding(dp(12), dp(12), dp(12), dp(12))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(8) }
+                ).apply { topMargin = dp(10) }
+                isClickable = true
             }
-            sheet.addView(profilesBox)
+            profileValue = TextView(this).apply {
+                textSize = 14f
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
+            }
+            field.addView(profileValue)
+            field.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_chevron)
+                setColorFilter(textSecondary)
+                layoutParams = LinearLayout.LayoutParams(
+                    dp(18), dp(18)
+                )
+            })
+            field.setOnClickListener { openProfilePicker() }
+            sheet.addView(field)
             logView = TextView(this).apply {
                 textSize = 12f
                 typeface = Typeface.MONOSPACE
@@ -2781,8 +2846,7 @@ class MainActivity : Activity() {
                 startRun()
             }
             sheet.addView(buttonRow(installBtn, runBtn))
-            renderProfiles()
-            refreshRun()
+            refreshField()
         }
     }
 
