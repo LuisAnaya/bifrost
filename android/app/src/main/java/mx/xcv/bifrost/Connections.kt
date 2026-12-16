@@ -279,6 +279,27 @@ object Connections {
         return target
     }
 
+    /**
+     * Assign the diagnostic profile a link target uses, or clear
+     * the assignment with a null or blank id. The choice lives on
+     * the target's own record: it belongs to the device, persists
+     * across restarts, and dies with the pairing.
+     */
+    fun setLinkProfile(
+        context: Context, targetId: String, profileId: String?
+    ) {
+        val list = linkTargets(context)
+        for (i in 0 until list.length()) {
+            val item = list.optJSONObject(i) ?: continue
+            if (item.optString("id") != targetId) continue
+            if (profileId.isNullOrBlank()) item.remove("profile")
+            else item.put("profile", profileId)
+            prefs(context).edit()
+                .putString("link_targets", list.toString()).apply()
+            return
+        }
+    }
+
     fun removeLinkTarget(context: Context, id: String) {
         val list = linkTargets(context)
         val kept = JSONArray()

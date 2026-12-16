@@ -8,14 +8,15 @@ import java.io.File
 /**
  * Layer 9 diagnostic profiles: the scripts the on-device diagnostic
  * runs over a serial link. A profile is DATA, not code: a JSON file
- * with a schema version, an id, a detection probe and a list of
- * steps (command, decoder, timeout). Bundled profiles live in
- * assets/profiles/; profiles delivered later (by the agent over the
- * relay, or created by the user) are stored in filesDir/profiles/
- * in the same format and override bundled ones by id, so new
- * scripts never need an app update. The engine below is generic;
- * everything device-specific lives in the profile and in the named
- * decoders (text, pidmap, vin, dtc).
+ * with a schema version, an id and a list of steps (command,
+ * decoder, timeout). The app bundles NO profiles: the app is a
+ * general tool and everything device-specific arrives as data,
+ * installed by the user from a file or delivered by the agent over
+ * the relay (the stream profile_store action), and is stored in
+ * filesDir/profiles/. Which profile a link runs is an explicit
+ * choice stored on the link's own record, never a guess. The
+ * engine below is generic; everything device-specific lives in
+ * the profile and in the named decoders (text, pidmap, vin, dtc).
  */
 object LinkProfiles {
 
@@ -75,6 +76,39 @@ object LinkProfiles {
         }
     }
 
+    /** The installed profile with this id, or null. */
+    fun byId(context: Context, id: String): JSONObject? =
+        all(context).firstOrNull { it.optString("id") == id }
+
+    /** Ids of the profiles stored on this device (filesDir), the
+     *  only ones the user can delete. */
+    fun storedIds(context: Context): Set<String> {
+        val out = HashSet<String>()
+        try {
+            val dir = File(context.filesDir, "profiles")
+            dir.listFiles()?.forEach { f ->
+                if (f.extension == "json") {
+                    val p = parse(f.readText()) ?: return@forEach
+                    out.add(p.optString("id"))
+                }
+            }
+        } catch (e: Exception) {
+            // No stored profiles.
+        }
+        return out
+    }
+
+    /** Delete a stored profile by id. Returns false when no stored
+     *  profile carries that id. */
+    fun deleteStored(context: Context, id: String): Boolean {
+        return try {
+            val f = File(File(context.filesDir, "profiles"), "$id.json")
+            f.exists() && f.delete()
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     private fun parse(text: String): JSONObject? = try {
         val p = JSONObject(text)
         if (p.optInt("schema", -1) != SCHEMA) null
@@ -87,9 +121,10 @@ object LinkProfiles {
 }
 
 /**
- * The diagnostic engine: opens the link session if needed, picks a
- * profile (probing each profile's detect rule in order, falling
- * back to the first), runs its steps over the Layer 9 session API,
+ * The diagnostic engine: opens the link session if needed, runs
+ * the profile the user assigned to the link (an explicit choice
+ * stored on the link's record; there is no automatic selection),
+ * runs its steps over the Layer 9 session API,
  * decodes each reply, and emits the structured report as a
  * link.diagnostic event, so it reaches the agent through the outbox
  * whenever delivery works again. Transport-agnostic by
@@ -114,9 +149,13 @@ object LinkDiagnostic {
         }
         report.put("target", target.optString("name"))
             .put("transport", target.optString("transport"))
-        val profiles = LinkProfiles.all(context)
-        if (profiles.isEmpty()) {
-            log("No diagnostic profiles installed.", 2)
+        val assignedId = target.optString("profile")
+        if (assignedId.isBlank()) {
+            log("No profile selected for this link.", 2)
+            return report.put("ok", false)
+        }
+        val profile = LinkProfiles.byId(context, assignedId) ?: run {
+            log("The selected profile is no longer installed.", 2)
             return report.put("ok", false)
         }
         val wasOpen = StreamLinks.isOpen(targetId)
@@ -133,29 +172,6 @@ object LinkDiagnostic {
             log("Link open.", 1)
         }
         try {
-            var chosen: JSONObject? = null
-            for (p in profiles) {
-                val detect = p.optJSONObject("detect")
-                if (detect == null) {
-                    if (chosen == null) chosen = p
-                    continue
-                }
-                val cmd = detect.optString("command")
-                val needle = detect.optString("contains")
-                if (cmd.isBlank() || needle.isBlank()) {
-                    if (chosen == null) chosen = p
-                    continue
-                }
-                val reply = send(context, targetId, cmd, 6_000)
-                if (reply != null &&
-                    reply.contains(needle, ignoreCase = true)
-                ) {
-                    chosen = p
-                    break
-                }
-                if (chosen == null) chosen = p
-            }
-            val profile = chosen ?: profiles.first()
             report.put("profile", profile.optString("id"))
             log("Profile: ${profile.optString("name")}", 0)
             val steps = profile.optJSONArray("steps") ?: JSONArray()
