@@ -688,14 +688,14 @@ class MainActivity : Activity() {
         if (chromeEngaged) {
             val h = headerH()
             if (h > 0f) {
-                val headerEndX = if (complete && dragTab == 1) {
+                val headerEndX = if (complete && target == 0) {
                     0f
                 } else if (!complete && dragTab == 0) {
                     0f
                 } else {
                     -width
                 }
-                val frameEndY = if (complete && dragTab == 1) {
+                val frameEndY = if (complete && target == 0) {
                     0f
                 } else if (!complete && dragTab == 0) {
                     0f
