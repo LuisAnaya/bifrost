@@ -3,7 +3,38 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.35.26 — 2026-12-16 (current)
+## 1.36.7 — 2026-12-16 (current)
+
+Tab swipe navigation (PR #29).
+
+Tabs now switch by horizontal drag: the page follows the
+finger and the neighbor slides in beside it, completing past a
+quarter of the width or on a shorter drag released with fling
+speed, and settling back below that. The switch is a pure
+horizontal slide with no vertical motion: every page carries
+its own header at the top of its content, so no page changes
+height when the switch lands. The Bifröst header (title and
+status pill) is the Status page's own first element now, like
+every other tab's title, instead of a separate row above the
+pages; on Status it scrolls with the page, as the other tabs'
+titles already did.
+
+A gesture that declares as a swipe also cancels the touch
+stream for the control under the finger, so a card the swipe
+started on cannot fire its tap when the finger lifts over
+another tab.
+
+**Download:** [bifrost-1.36.7.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.7/bifrost-1.36.7.apk) (GitHub Releases)
+**SHA-256:** `66db32f5601b543932efef0e4425a5c517d8fab1b8a78df64e0fa8d98cc7f84d`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 142
+
+versionName: 1.36.7
+
+commit: 1844a4e
+
+## 1.35.26 — 2026-12-16
 
 The visual revamp (PR #26).
 
