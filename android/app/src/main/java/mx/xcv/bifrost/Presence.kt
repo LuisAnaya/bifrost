@@ -24,13 +24,48 @@ object Presence {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun homeSet(context: Context): Boolean =
-        prefs(context).getString("home_bssid", null) != null ||
-            prefs(context).getString("home_ssid", null) != null
+    /**
+     * The marked home networks. Presence started with a single
+     * marked network (the legacy home_ssid / home_bssid keys); a
+     * router that answers on two bands gives the same home two
+     * identities, so the mark is now a set. The legacy keys migrate
+     * into the sets on first read and are removed.
+     */
+    private fun homeSsids(context: Context): Set<String> {
+        val p = prefs(context)
+        val stored = p.getStringSet("home_ssids", null)
+        if (stored != null) return stored
+        val legacy = p.getString("home_ssid", null)
+        val seeded = if (legacy != null) setOf(legacy) else emptySet()
+        p.edit()
+            .putStringSet("home_ssids", seeded)
+            .remove("home_ssid")
+            .apply()
+        return seeded
+    }
 
-    fun homeLabel(context: Context): String? =
-        prefs(context).getString("home_ssid", null)
-            ?: prefs(context).getString("home_bssid", null)
+    private fun homeBssids(context: Context): Set<String> {
+        val p = prefs(context)
+        val stored = p.getStringSet("home_bssids", null)
+        if (stored != null) return stored
+        val legacy = p.getString("home_bssid", null)
+        val seeded = if (legacy != null) setOf(legacy) else emptySet()
+        p.edit()
+            .putStringSet("home_bssids", seeded)
+            .remove("home_bssid")
+            .apply()
+        return seeded
+    }
+
+    fun homeSet(context: Context): Boolean =
+        homeSsids(context).isNotEmpty() ||
+            homeBssids(context).isNotEmpty()
+
+    fun homeLabel(context: Context): String? {
+        val ssids = homeSsids(context).sorted()
+        if (ssids.isNotEmpty()) return ssids.joinToString(", ")
+        return homeBssids(context).sorted().firstOrNull()
+    }
 
     fun state(context: Context): String =
         prefs(context).getString("state", "unknown") ?: "unknown"
@@ -64,22 +99,37 @@ object Presence {
     }
 
     /**
-     * Mark the current network as home and evaluate at once. Returns
-     * the network's label, or null when no network can be read.
+     * Mark the current network as home and evaluate at once. The
+     * network joins the marked set rather than replacing it, so
+     * marking the same house on its other band counts both as the
+     * one home they are. Returns the network's label, or null when
+     * no network can be read.
      */
     fun markHome(context: Context): String? {
         val (ssid, bssid) = currentWifi(context)
         if (ssid == null && bssid == null) return null
-        prefs(context).edit()
-            .putString("home_ssid", ssid)
-            .putString("home_bssid", bssid)
-            .apply()
+        val e = prefs(context).edit()
+        if (ssid != null) {
+            e.putStringSet(
+                "home_ssids",
+                homeSsids(context).toMutableSet().apply { add(ssid) }
+            )
+        }
+        if (bssid != null) {
+            e.putStringSet(
+                "home_bssids",
+                homeBssids(context).toMutableSet().apply { add(bssid) }
+            )
+        }
+        e.apply()
         evaluate(context)
         return ssid ?: bssid
     }
 
     fun clearHome(context: Context) {
         prefs(context).edit()
+            .remove("home_ssids")
+            .remove("home_bssids")
             .remove("home_ssid")
             .remove("home_bssid")
             .remove("away_candidate_since")
@@ -90,27 +140,24 @@ object Presence {
 
     /** True at home, false away, null when it cannot be told now. */
     private fun isHome(context: Context): Boolean? {
-        val p = prefs(context)
-        val homeSsid = p.getString("home_ssid", null)
-        val homeBssid = p.getString("home_bssid", null)
-        if (homeSsid == null && homeBssid == null) return null
+        val ssids = homeSsids(context)
+        val bssids = homeBssids(context)
+        if (ssids.isEmpty() && bssids.isEmpty()) return null
         val (transport, _) = Senses.networkState(context)
         if (transport != "wifi") return false
         val (ssid, bssid) = currentWifi(context)
         if (ssid == null && bssid == null) return null
-        // Either identity is enough: the same home network answers on
-        // a different BSSID per band or access point, so an SSID match
-        // counts even when the BSSID differs, and a BSSID match counts
-        // when the SSID is hidden.
-        if (homeSsid != null && ssid != null && ssid == homeSsid) {
-            return true
-        }
-        if (homeBssid != null && bssid != null &&
-            bssid.equals(homeBssid, ignoreCase = true)
+        // Any marked identity is enough: the same home answers on a
+        // different SSID and BSSID per band (2.4 and 5 GHz), and both
+        // bands are marked as the one home they are. A BSSID match
+        // also covers a hidden SSID.
+        if (ssid != null && ssid in ssids) return true
+        if (bssid != null &&
+            bssids.any { it.equals(bssid, ignoreCase = true) }
         ) {
             return true
         }
-        // At least one identity was readable and neither matched.
+        // At least one identity was readable and none matched.
         return false
     }
 

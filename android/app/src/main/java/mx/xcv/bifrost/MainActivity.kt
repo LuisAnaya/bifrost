@@ -1918,6 +1918,11 @@ class MainActivity : Activity() {
                 text = buildString {
                     if (label != null) {
                         append("Home: $label")
+                        append(
+                            "\nMarking another network adds it " +
+                                "as home too (for example the " +
+                                "2.4 GHz band of the same router)."
+                        )
                     } else {
                         append(
                             "Presence is derived from the Wi-Fi " +
