@@ -68,6 +68,7 @@ object BleClient {
             }
             gatt = null
             connectedAddress = null
+            negotiatedMtu = 23
             subscribed.clear()
         }
     }
@@ -77,6 +78,15 @@ object BleClient {
     @Volatile private var opLatch: CountDownLatch? = null
     @Volatile private var opOk = false
     @Volatile private var readValue: ByteArray? = null
+
+    // The ATT MTU in effect for the current connection: 23 until the
+    // negotiation at connect time raises it.
+    @Volatile private var negotiatedMtu = 23
+
+    // True only while a connect-time MTU request is awaiting its
+    // callback, so an unsolicited MTU change cannot complete an
+    // unrelated operation's latch.
+    @Volatile private var mtuExchangePending = false
 
     private fun completeOp(ok: Boolean) {
         opOk = ok
@@ -110,6 +120,7 @@ object BleClient {
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connectedAddress = null
+                negotiatedMtu = 23
                 subscribed.clear()
                 completeOp(false)
             }
@@ -117,6 +128,18 @@ object BleClient {
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             completeOp(status == BluetoothGatt.GATT_SUCCESS)
+        }
+
+        override fun onMtuChanged(
+            g: BluetoothGatt, mtu: Int, status: Int
+        ) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                negotiatedMtu = mtu
+            }
+            if (mtuExchangePending) {
+                mtuExchangePending = false
+                completeOp(status == BluetoothGatt.GATT_SUCCESS)
+            }
         }
 
         @Deprecated("pre-33 callback")
@@ -285,6 +308,7 @@ object BleClient {
             .put("permission", hasPermissions(context))
             .put("enabled", adapter(context)?.isEnabled == true)
             .put("connected", connectedAddress ?: JSONObject.NULL)
+            .put("mtu", negotiatedMtu)
     }
 
     // ------------------------------------------------------------------
@@ -375,6 +399,7 @@ object BleClient {
                 if (connectedAddress == address && gatt != null) {
                     return JSONObject().put("ok", true)
                         .put("address", address)
+                        .put("mtu", negotiatedMtu)
                         .put("already", true)
                 }
                 disconnectInternal()
@@ -402,10 +427,26 @@ object BleClient {
                         "could not connect or discover $address"
                     )
                 }
+                // Ask for the largest MTU the peripheral accepts:
+                // long values (framed protocols) then travel as one
+                // write instead of fragments the peer may not
+                // reassemble. A refusal or silence is not fatal; the
+                // default MTU simply stays in effect.
+                try {
+                    if (gatt?.requestMtu(517) == true) {
+                        mtuExchangePending = true
+                        awaitOp(5)
+                    }
+                } catch (e: Exception) {
+                    // Keep the default MTU.
+                } finally {
+                    mtuExchangePending = false
+                }
                 if (lastFailedAddress?.equals(address, true) == true) {
                     lastFailedAddress = null
                 }
                 JSONObject().put("ok", true).put("address", address)
+                    .put("mtu", negotiatedMtu)
             }
             "disconnect" -> {
                 disconnectInternal()
@@ -504,11 +545,39 @@ object BleClient {
                         "write needs value_b64, value_hex or value_text"
                     )
                 }
-                val noResponse = ch.properties and
-                    BluetoothGattCharacteristic
-                        .PROPERTY_WRITE == 0 &&
-                    ch.properties and BluetoothGattCharacteristic
-                        .PROPERTY_WRITE_NO_RESPONSE != 0
+                // A caller that knows the peripheral can force the
+                // write type: some characteristics offer both types,
+                // and their owners never answer a with-response write.
+                val forcedType = body.optString("write_type")
+                if (forcedType.isNotEmpty() &&
+                    forcedType != "default" &&
+                    forcedType != "no_response"
+                ) {
+                    return Actions.fail(
+                        "invalid_param",
+                        "write_type must be 'default' or " +
+                            "'no_response'",
+                        "write_type"
+                    )
+                }
+                val noResponse = when (forcedType) {
+                    "no_response" -> true
+                    "default" -> false
+                    else -> ch.properties and
+                        BluetoothGattCharacteristic
+                            .PROPERTY_WRITE == 0 &&
+                        ch.properties and BluetoothGattCharacteristic
+                            .PROPERTY_WRITE_NO_RESPONSE != 0
+                }
+                if (noResponse && value.size > negotiatedMtu - 3) {
+                    return Actions.fail(
+                        "invalid_param",
+                        "a no-response write is limited to " +
+                            "${negotiatedMtu - 3} bytes at the " +
+                            "current MTU",
+                        "value"
+                    )
+                }
                 val started = if (Build.VERSION.SDK_INT >= 33) {
                     gatt?.writeCharacteristic(
                         ch, value,
@@ -609,6 +678,7 @@ object BleClient {
         }
         gatt = null
         connectedAddress = null
+        negotiatedMtu = 23
         subscribed.clear()
     }
 }
