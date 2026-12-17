@@ -57,10 +57,10 @@ class MainActivity : Activity() {
     private val textPrimary = Color.rgb(234, 242, 250)
     private val textSecondary = Color.rgb(147, 164, 184)
     private val accent = Color.rgb(56, 225, 255)
-    private val green = Color.rgb(61, 220, 151)
-    private val amber = Color.rgb(255, 200, 87)
-    private val red = Color.rgb(255, 107, 122)
-    private val gray = Color.rgb(110, 124, 142)
+    private val green = DeviceState.GREEN
+    private val amber = DeviceState.AMBER
+    private val red = DeviceState.RED
+    private val gray = DeviceState.GRAY
     // The bridge trio (revamp, from the app icon's three arcs):
     // cyan = connection, violet = devices, pink = relay.
     private val violet = Color.rgb(157, 107, 255)
@@ -122,6 +122,7 @@ class MainActivity : Activity() {
     private var castTile: LinearLayout? = null
     private var activityFetchAt = 0L
     private var activityFetching = false
+    private var activityFetchGen = 0
     private var tokenEye: ImageView? = null
     private lateinit var phoneDot: View
     private lateinit var phoneDetail: TextView
@@ -1203,7 +1204,11 @@ class MainActivity : Activity() {
         val label = getSharedPreferences(
             "bifrost_camera", MODE_PRIVATE
         ).getString("label", null)
-        val word = if (HlsLive.isRunning()) "Live now" else "Paired"
+        val word = if (HlsLive.isRunning()) {
+            "Live now"
+        } else {
+            DeviceState.linkLabel(DeviceState.Link.PAIRED)
+        }
         val state = listOfNotNull(
             word, Connections.cameraHost(this@MainActivity), label
         ).joinToString(" \u00b7 ")
@@ -3245,12 +3250,12 @@ class MainActivity : Activity() {
                     v.performHapticFeedback(
                         android.view.HapticFeedbackConstants.VIRTUAL_KEY
                     )
-                    val word = when {
-                        isConnected -> "Connected"
+                    val word = DeviceState.linkLabel(when {
+                        isConnected -> DeviceState.Link.CONNECTED
                         BleClient.connectFailed(address) ->
-                            "Last attempt failed"
-                        else -> "Paired, not connected"
-                    }
+                            DeviceState.Link.ERROR
+                        else -> DeviceState.Link.PAIRED
+                    })
                     showDeviceSheet(name, "ble:$address", "$word \u00b7 $address") { sheet ->
                         sheet.addView(buttonRow(
                             pillButton(
@@ -3345,11 +3350,11 @@ class MainActivity : Activity() {
             texts.addView(detailView)
             header.addView(texts)
             val dotView = dot()
-            setDot(dotView, when {
-                isConnected -> green
-                BleClient.connectFailed(address) -> red
-                else -> amber
-            })
+            setDot(dotView, DeviceState.color(when {
+                isConnected -> DeviceState.Link.CONNECTED
+                BleClient.connectFailed(address) -> DeviceState.Link.ERROR
+                else -> DeviceState.Link.PAIRED
+            }))
             (dotView.layoutParams as? LinearLayout.LayoutParams)?.apply {
                 topMargin = 0
                 marginEnd = 0
@@ -3395,11 +3400,11 @@ class MainActivity : Activity() {
                     v.performHapticFeedback(
                         android.view.HapticFeedbackConstants.VIRTUAL_KEY
                     )
-                    val word = when {
-                        isOpen -> "Connected"
-                        failed -> "Last attempt failed"
-                        else -> "Paired, not connected"
-                    }
+                    val word = DeviceState.linkLabel(when {
+                        isOpen -> DeviceState.Link.CONNECTED
+                        failed -> DeviceState.Link.ERROR
+                        else -> DeviceState.Link.PAIRED
+                    })
                     showDeviceSheet(name, "link:$id", "$word \u00b7 $detail") { sheet ->
                         sheet.addView(buttonRow(
                             pillButton(
@@ -3502,11 +3507,11 @@ class MainActivity : Activity() {
             texts.addView(detailView)
             header.addView(texts)
             val dotView = dot()
-            setDot(dotView, when {
-                isOpen -> green
-                failed -> red
-                else -> amber
-            })
+            setDot(dotView, DeviceState.color(when {
+                isOpen -> DeviceState.Link.CONNECTED
+                failed -> DeviceState.Link.ERROR
+                else -> DeviceState.Link.PAIRED
+            }))
             (dotView.layoutParams as? LinearLayout.LayoutParams)?.apply {
                 topMargin = 0
                 marginEnd = 0
@@ -4764,9 +4769,38 @@ ImageView(this).apply {
 
     // --- state ---------------------------------------------------------------
 
+    /**
+     * Paint the hero device stats from the last-known state (the
+     * same prefs the widget renders), so the row is never blank
+     * while a live snapshot is still in flight, and never stays
+     * blank when a hung fetch blocks the live one. applyActivity
+     * overwrites this with live values when its fetch lands.
+     */
+    private fun paintHeroStat(
+        name: String, dot: View, text: TextView, screen: String?
+    ) {
+        val link = DeviceState.linkFor(name)
+        setDot(dot, DeviceState.color(link))
+        text.text = "$name \u00b7 " + DeviceState.lineLabel(link, screen)
+    }
+
+    private fun paintHeroStats() {
+        if (!::statusTvText.isInitialized) return
+        val prefs = getSharedPreferences("bifrost_activity", MODE_PRIVATE)
+        paintHeroStat(
+            "TV", statusTvDot, statusTvText,
+            prefs.getString("screen_tv", null)
+        )
+        paintHeroStat(
+            "Phone", statusPhoneDot, statusPhoneText,
+            prefs.getString("screen_phone", null)
+        )
+    }
+
     private fun refreshStatus() {
         val running = BridgeService.isRunning()
         paintServerChip(running)
+        paintHeroStats()
         heroDots.forEach { setDot(it, if (running) green else gray) }
         heroState.text = if (running) "Bridge active" else "Bridge stopped"
         heroDetail.text = if (running) {
@@ -4794,22 +4828,14 @@ ImageView(this).apply {
         // Color carries the state (Luis, 2026-12-14): green =
         // connected, amber = paired, red = the last attempt failed.
         val phoneUp = Connections.phoneIsUp()
-        setDot(phoneDot, when {
-            phoneUp -> green
-            Connections.phoneHadError() -> red
-            else -> amber
-        })
+        setDot(phoneDot, DeviceState.color(DeviceState.phoneLink()))
         phoneDetail.text = listOfNotNull(
             Connections.phoneEndpoint ?: "127.0.0.1 (auto)",
             phoneModel
         ).joinToString(" · ")
 
         val tvUp = Connections.tvIsUp()
-        setDot(tvDot, when {
-            tvUp -> green
-            Connections.tvHadError() -> red
-            else -> amber
-        })
+        setDot(tvDot, DeviceState.color(DeviceState.tvLink()))
         tvDetail.text = listOfNotNull(
             Connections.tvEndpoint(this),
             tvModel
@@ -4838,7 +4864,9 @@ ImageView(this).apply {
                 ).getString("label", null)
                 // Paired is amber; green only while a live view
                 // is actually running off this camera.
-                setDot(cameraDot, if (HlsLive.isRunning()) green else amber)
+                setDot(cameraDot, DeviceState.color(
+                    if (HlsLive.isRunning()) DeviceState.Link.CONNECTED
+                    else DeviceState.Link.PAIRED))
                 cameraDetail.text = listOfNotNull(camHost, label)
                     .joinToString(" · ")
                 if (::cameraMotionDetail.isInitialized) {
@@ -4858,8 +4886,9 @@ ImageView(this).apply {
         val rStatus = RelayClient.status
         relayState.text = when {
             !relayOn -> "Off"
-            rStatus.startsWith("error") -> "Connection error"
-            else -> "Connected"
+            rStatus.startsWith("error") ->
+                DeviceState.linkLabel(DeviceState.Link.ERROR)
+            else -> DeviceState.linkLabel(DeviceState.Link.CONNECTED)
         }
         relayState.setTextColor(when {
             !relayOn -> textSecondary
@@ -4867,11 +4896,11 @@ ImageView(this).apply {
             else -> textPrimary
         })
         if (::relayDotV.isInitialized) {
-            setDot(relayDotV, when {
-                !relayOn -> gray
-                rStatus.startsWith("error") -> red
-                else -> green
-            })
+            setDot(relayDotV, DeviceState.color(when {
+                !relayOn -> DeviceState.Link.ABSENT
+                rStatus.startsWith("error") -> DeviceState.Link.ERROR
+                else -> DeviceState.Link.CONNECTED
+            }))
         }
         if (::relayDetail.isInitialized) {
             relayDetail.text = if (relayOn) rStatus else "Local network only"
@@ -4949,12 +4978,12 @@ ImageView(this).apply {
                 ).format(java.util.Date(sinceMs))
                 else -> "Home network"
             }
-            setDot(presenceDotV, when {
-                !homeSet -> gray
-                pState == "home" -> green
-                pState == "away" -> amber
-                else -> gray
-            })
+            setDot(presenceDotV, DeviceState.color(when {
+                !homeSet -> DeviceState.Link.ABSENT
+                pState == "home" -> DeviceState.Link.CONNECTED
+                pState == "away" -> DeviceState.Link.PAIRED
+                else -> DeviceState.Link.ABSENT
+            }))
         }
         refreshActivityCards()
     }
@@ -4967,10 +4996,23 @@ ImageView(this).apply {
      */
     private fun refreshActivityCards(force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (activityFetching || (!force && now - activityFetchAt < 20_000)) return
         if (!::statusTvText.isInitialized) return
+        // A fetch stuck behind slow device links must not swallow
+        // every later refresh (Luis, 2026-12-17: leave and
+        // re-enter the app and the hero stats stayed blank while
+        // one hung fetch blocked every retry). After 45 s the
+        // in-flight fetch counts as stale and a fresh one starts;
+        // the generation counter keeps the stale thread from
+        // painting over the fresh one when it finally returns.
+        val staleFetch = activityFetching &&
+            now - activityFetchAt > 45_000
+        if (activityFetching && !staleFetch) return
+        if (!force && !staleFetch && now - activityFetchAt < 20_000) {
+            return
+        }
         activityFetching = true
         activityFetchAt = now
+        val gen = ++activityFetchGen
         thread {
             val tv = try {
                 ActivityState.snapshot(this@MainActivity, "tv")
@@ -4979,9 +5021,15 @@ ImageView(this).apply {
                 ActivityState.snapshot(this@MainActivity, "phone")
             } catch (e: Exception) { null }
             runOnUiThread {
+                if (gen != activityFetchGen) return@runOnUiThread
                 activityFetching = false
                 applyActivity(tv, statusTvDot, statusTvText, "TV")
                 applyActivity(ph, statusPhoneDot, statusPhoneText, "Phone")
+                // The snapshots above just refreshed the widget's
+                // screen prefs (ActivityState write-through);
+                // re-render the widget from them so both surfaces
+                // show the same word at the same moment.
+                StatusWidget.refresh(this@MainActivity)
                 val media = tv?.optJSONObject("media")
                 if (media == null) {
                     // No media (Luis, 2026-12-16): the card stays
@@ -5075,8 +5123,10 @@ ImageView(this).apply {
         snap: org.json.JSONObject?, dotV: View, textV: TextView, name: String
     ) {
         if (snap == null || !snap.optBoolean("connected", false)) {
-            setDot(dotV, gray)
-            textV.text = "$name \u00b7 Not linked"
+            val link = DeviceState.linkFor(name)
+            setDot(dotV, DeviceState.color(link))
+            textV.text = "$name \u00b7 " +
+                DeviceState.lineLabel(link, null)
             if (name == "TV") {
                 tvPowerOn = false
                 paintPowerTile()
@@ -5088,12 +5138,12 @@ ImageView(this).apply {
         } else {
             snap.optString("screen").ifBlank { null }
         }
-        textV.text = "$name \u00b7 " + (screen?.replaceFirstChar { it.uppercase() } ?: "Linked")
-        setDot(dotV, when (screen) {
-            "awake" -> green
-            "dreaming" -> amber
-            else -> gray
-        })
+        textV.text = "$name \u00b7 " +
+            DeviceState.lineLabel(DeviceState.Link.CONNECTED, screen)
+        // Reached only when the snapshot says connected, so the
+        // link dot is green by definition; the screen state stays
+        // in the text above, never in the dot.
+        setDot(dotV, DeviceState.GREEN)
         if (name == "TV") {
             tvPowerOn = screen == "awake" || screen == "dreaming"
             paintPowerTile()
@@ -5298,11 +5348,11 @@ ImageView(this).apply {
     private fun linkStateLine(
         up: Boolean, error: Boolean, endpoint: String?, model: String?
     ): String {
-        val word = when {
-            up -> "Connected"
-            error -> "Last attempt failed"
-            else -> "Paired, not connected"
-        }
+        val word = DeviceState.linkLabel(when {
+            up -> DeviceState.Link.CONNECTED
+            error -> DeviceState.Link.ERROR
+            else -> DeviceState.Link.PAIRED
+        })
         return listOfNotNull(word, endpoint, model)
             .joinToString(" \u00b7 ")
     }

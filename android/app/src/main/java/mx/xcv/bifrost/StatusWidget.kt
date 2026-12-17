@@ -125,11 +125,13 @@ class StatusWidget : AppWidgetProvider() {
             )
             deviceLine(
                 views, R.id.widget_tv, R.id.widget_tv_dot,
-                "TV", tvUp, prefs.getString("screen_tv", null)
+                "TV", DeviceState.tvLink(),
+                prefs.getString("screen_tv", null)
             )
             deviceLine(
                 views, R.id.widget_phone, R.id.widget_phone_dot,
-                "Phone", phoneUp, prefs.getString("screen_phone", null)
+                "Phone", DeviceState.phoneLink(),
+                prefs.getString("screen_phone", null)
             )
             val open = PendingIntent.getActivity(
                 context, 0,
@@ -163,31 +165,27 @@ class StatusWidget : AppWidgetProvider() {
 
         private fun deviceLine(
             views: RemoteViews, textId: Int, dotId: Int,
-            name: String, up: Boolean, screen: String?
+            name: String, link: DeviceState.Link, screen: String?
         ) {
-            if (!up) {
-                views.setTextViewText(textId, "$name · Not linked")
-                views.setImageViewResource(
-                    dotId, R.drawable.widget_dot_gray
-                )
-                return
-            }
-            val label = when (screen) {
-                "awake" -> "Awake"
-                "dreaming" -> "Dreaming"
-                "asleep" -> "Asleep"
-                "dozing" -> "Dozing"
-                else -> "Linked"
-            }
-            // A linked device always wears a color (Luis,
-            // 2026-12-16): green awake, amber in any sleep state
-            // or before the first reading; gray means not linked.
-            val dot = when (screen) {
-                "awake" -> R.drawable.widget_dot_green
-                else -> R.drawable.widget_dot_amber
-            }
-            views.setTextViewText(textId, "$name · $label")
-            views.setImageViewResource(dotId, dot)
+            // Dot and text both come from the one model the app
+            // renders (DeviceState): green connected, amber
+            // paired, red failed, gray absent; the word beside the
+            // dot is lineLabel, the same word the activity cards
+            // print for the same state.
+            views.setTextViewText(
+                textId,
+                "$name · ${DeviceState.lineLabel(link, screen)}"
+            )
+            views.setImageViewResource(dotId, when (link) {
+                DeviceState.Link.CONNECTED ->
+                    R.drawable.widget_dot_green
+                DeviceState.Link.PAIRED ->
+                    R.drawable.widget_dot_amber
+                DeviceState.Link.ERROR ->
+                    R.drawable.widget_dot_red
+                DeviceState.Link.ABSENT ->
+                    R.drawable.widget_dot_gray
+            })
         }
 
         private fun arcsBitmap(context: Context, mode: Int): Bitmap {
