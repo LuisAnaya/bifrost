@@ -3,7 +3,7 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.9 \u2014 2026-12-17 (current)
+## 1.36.9 — 2026-12-17 (current)
 
 BLE connections negotiate the ATT MTU and writes gain a type override (PR #33).
 
@@ -11,7 +11,7 @@ After service discovery, a connection now requests the largest ATT MTU (517) and
 
 **Download:** [bifrost-1.36.9.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.9/bifrost-1.36.9.apk) (GitHub Releases)
 **SHA-256:** `de067ca4a3ce310d93e4f526af9070c40a94b85705ef6021e3825f2f5d382a3c`
-**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifr\u00f6st key)
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
 
 versionCode: 144
 
