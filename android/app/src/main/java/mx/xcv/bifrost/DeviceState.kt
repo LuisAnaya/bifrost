@@ -11,7 +11,9 @@ import android.graphics.Color
  * Link-state colors: green = connected, amber = paired but not
  * connected, red = the last attempt failed, gray = not paired or
  * off. Screen state (awake, dreaming, asleep, dozing) is a text
- * label, never a dot color.
+ * label, never a dot color. The state TEXTS come from here too
+ * (linkLabel, lineLabel, screenLabel): every surface prints the
+ * same word for the same state.
  */
 object DeviceState {
 
@@ -43,6 +45,23 @@ object DeviceState {
 
     fun linkFor(name: String): Link =
         if (name == "TV") tvLink() else phoneLink()
+
+    /** The one word each link state wears on every surface. */
+    fun linkLabel(link: Link): String = when (link) {
+        Link.CONNECTED -> "Connected"
+        Link.PAIRED -> "Paired, not connected"
+        Link.ERROR -> "Last attempt failed"
+        Link.ABSENT -> "Not linked"
+    }
+
+    /**
+     * The word a device line shows after the name: the screen
+     * label while connected, the link label otherwise. The widget
+     * and the activity cards both print exactly this.
+     */
+    fun lineLabel(link: Link, screen: String?): String =
+        if (link == Link.CONNECTED) screenLabel(screen)
+        else linkLabel(link)
 
     /** Screen state as a text label; unknown states read Linked. */
     fun screenLabel(screen: String?): String = when (screen) {

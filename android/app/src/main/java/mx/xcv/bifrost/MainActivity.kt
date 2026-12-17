@@ -1203,7 +1203,11 @@ class MainActivity : Activity() {
         val label = getSharedPreferences(
             "bifrost_camera", MODE_PRIVATE
         ).getString("label", null)
-        val word = if (HlsLive.isRunning()) "Live now" else "Paired"
+        val word = if (HlsLive.isRunning()) {
+            "Live now"
+        } else {
+            DeviceState.linkLabel(DeviceState.Link.PAIRED)
+        }
         val state = listOfNotNull(
             word, Connections.cameraHost(this@MainActivity), label
         ).joinToString(" \u00b7 ")
@@ -3245,12 +3249,12 @@ class MainActivity : Activity() {
                     v.performHapticFeedback(
                         android.view.HapticFeedbackConstants.VIRTUAL_KEY
                     )
-                    val word = when {
-                        isConnected -> "Connected"
+                    val word = DeviceState.linkLabel(when {
+                        isConnected -> DeviceState.Link.CONNECTED
                         BleClient.connectFailed(address) ->
-                            "Last attempt failed"
-                        else -> "Paired, not connected"
-                    }
+                            DeviceState.Link.ERROR
+                        else -> DeviceState.Link.PAIRED
+                    })
                     showDeviceSheet(name, "ble:$address", "$word \u00b7 $address") { sheet ->
                         sheet.addView(buttonRow(
                             pillButton(
@@ -3395,11 +3399,11 @@ class MainActivity : Activity() {
                     v.performHapticFeedback(
                         android.view.HapticFeedbackConstants.VIRTUAL_KEY
                     )
-                    val word = when {
-                        isOpen -> "Connected"
-                        failed -> "Last attempt failed"
-                        else -> "Paired, not connected"
-                    }
+                    val word = DeviceState.linkLabel(when {
+                        isOpen -> DeviceState.Link.CONNECTED
+                        failed -> DeviceState.Link.ERROR
+                        else -> DeviceState.Link.PAIRED
+                    })
                     showDeviceSheet(name, "link:$id", "$word \u00b7 $detail") { sheet ->
                         sheet.addView(buttonRow(
                             pillButton(
@@ -4852,8 +4856,9 @@ ImageView(this).apply {
         val rStatus = RelayClient.status
         relayState.text = when {
             !relayOn -> "Off"
-            rStatus.startsWith("error") -> "Connection error"
-            else -> "Connected"
+            rStatus.startsWith("error") ->
+                DeviceState.linkLabel(DeviceState.Link.ERROR)
+            else -> DeviceState.linkLabel(DeviceState.Link.CONNECTED)
         }
         relayState.setTextColor(when {
             !relayOn -> textSecondary
@@ -5069,8 +5074,10 @@ ImageView(this).apply {
         snap: org.json.JSONObject?, dotV: View, textV: TextView, name: String
     ) {
         if (snap == null || !snap.optBoolean("connected", false)) {
-            setDot(dotV, DeviceState.color(DeviceState.linkFor(name)))
-            textV.text = "$name \u00b7 Not linked"
+            val link = DeviceState.linkFor(name)
+            setDot(dotV, DeviceState.color(link))
+            textV.text = "$name \u00b7 " +
+                DeviceState.lineLabel(link, null)
             if (name == "TV") {
                 tvPowerOn = false
                 paintPowerTile()
@@ -5082,7 +5089,8 @@ ImageView(this).apply {
         } else {
             snap.optString("screen").ifBlank { null }
         }
-        textV.text = "$name \u00b7 " + (screen?.replaceFirstChar { it.uppercase() } ?: "Linked")
+        textV.text = "$name \u00b7 " +
+            DeviceState.lineLabel(DeviceState.Link.CONNECTED, screen)
         // Reached only when the snapshot says connected, so the
         // link dot is green by definition; the screen state stays
         // in the text above, never in the dot.
@@ -5291,11 +5299,11 @@ ImageView(this).apply {
     private fun linkStateLine(
         up: Boolean, error: Boolean, endpoint: String?, model: String?
     ): String {
-        val word = when {
-            up -> "Connected"
-            error -> "Last attempt failed"
-            else -> "Paired, not connected"
-        }
+        val word = DeviceState.linkLabel(when {
+            up -> DeviceState.Link.CONNECTED
+            error -> DeviceState.Link.ERROR
+            else -> DeviceState.Link.PAIRED
+        })
         return listOfNotNull(word, endpoint, model)
             .joinToString(" \u00b7 ")
     }

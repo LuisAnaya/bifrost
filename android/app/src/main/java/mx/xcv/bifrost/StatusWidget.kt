@@ -167,17 +167,14 @@ class StatusWidget : AppWidgetProvider() {
             views: RemoteViews, textId: Int, dotId: Int,
             name: String, link: DeviceState.Link, screen: String?
         ) {
-            // The dot carries the link state, from the same model
-            // the app renders (DeviceState): green connected,
-            // amber paired, red failed, gray absent. The screen
-            // state rides in the text, never in the dot.
+            // Dot and text both come from the one model the app
+            // renders (DeviceState): green connected, amber
+            // paired, red failed, gray absent; the word beside the
+            // dot is lineLabel, the same word the activity cards
+            // print for the same state.
             views.setTextViewText(
                 textId,
-                if (link == DeviceState.Link.CONNECTED) {
-                    "$name · ${DeviceState.screenLabel(screen)}"
-                } else {
-                    "$name · Not linked"
-                }
+                "$name · ${DeviceState.lineLabel(link, screen)}"
             )
             views.setImageViewResource(dotId, when (link) {
                 DeviceState.Link.CONNECTED ->
