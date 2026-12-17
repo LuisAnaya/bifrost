@@ -638,12 +638,14 @@ object Connections {
 
     /**
      * Self-heal after a reboot: the TV's wireless-debugging connect port
-     * rotates on every boot and this firmware never announces it, so the
-     * saved endpoint goes stale. Scan the TV's last known IP for the new
-     * ADB port, verify the device is the TV (only devices paired with
-     * this identity can complete the connection at all, and the model
-     * must match when one is on record), then save and use the healed
-     * endpoint. At most one scan per minute.
+     * rotates on every boot, so the saved endpoint goes stale. Scan the
+     * TV's last known IP for the new ADB port; if the TV is not at that
+     * address at all (it changed address, e.g. by hopping Wi-Fi bands),
+     * find its new address over mDNS instead. Either way the device is
+     * verified to be the TV (only devices paired with this identity can
+     * complete the connection at all, and the model must match when one
+     * is on record), then save and use the healed endpoint. At most one
+     * scan per minute.
      */
     private fun healTvEndpoint(context: Context, host: String, failedPort: Int): String? {
         val now = System.currentTimeMillis()
@@ -651,30 +653,122 @@ object Connections {
         lastTvScanAt = now
         val expectedModel = prefs(context).getString("tv_model", null)
         for (candidate in scanOpenPorts(host, failedPort).take(6)) {
-            val connected = connectWithDeadline(tv, host, candidate)
-            if (!connected) continue
-            val model = try {
-                val r = exec(tv, listOf("shell", "getprop ro.product.model"), binary = false, timeoutSec = 10)
-                String(r.stdout, Charsets.UTF_8).trim()
-            } catch (e: Exception) {
-                ""
-            }
-            if (model.isEmpty() || (expectedModel != null && model != expectedModel)) {
-                try {
-                    tv.disconnect()
-                } catch (e: Exception) {
-                    // already closed
-                }
+            if (!verifyTvCandidate(context, host, candidate, expectedModel)) {
                 continue
-            }
-            if (expectedModel == null) {
-                prefs(context).edit().putString("tv_model", model).apply()
             }
             val healed = "$host:$candidate"
             setTvEndpoint(context, healed)
             return healed
         }
+        // The port scan only covers the last known address. Wireless
+        // debugging announces itself over mDNS, so ask the network
+        // where the TV lives now and verify the answer the same way.
+        for ((foundHost, foundPort) in discoverTvEndpoints(context)) {
+            if (foundHost == host) continue
+            if (!verifyTvCandidate(context, foundHost, foundPort, expectedModel)) {
+                continue
+            }
+            val healed = "$foundHost:$foundPort"
+            setTvEndpoint(context, healed)
+            return healed
+        }
         return null
+    }
+
+    /**
+     * Connect to a candidate TV endpoint and prove it is the TV:
+     * only a device paired with this identity completes the ADB
+     * handshake at all, and the model must match the one on record
+     * (a first success teaches it). Leaves the connection open on
+     * success; closes it and returns false otherwise.
+     */
+    private fun verifyTvCandidate(
+        context: Context, host: String, port: Int, expectedModel: String?
+    ): Boolean {
+        if (!connectWithDeadline(tv, host, port)) return false
+        val model = try {
+            val r = exec(tv, listOf("shell", "getprop ro.product.model"), binary = false, timeoutSec = 10)
+            String(r.stdout, Charsets.UTF_8).trim()
+        } catch (e: Exception) {
+            ""
+        }
+        if (model.isEmpty() || (expectedModel != null && model != expectedModel)) {
+            try {
+                tv.disconnect()
+            } catch (e: Exception) {
+                // already closed
+            }
+            return false
+        }
+        if (expectedModel == null) {
+            prefs(context).edit().putString("tv_model", model).apply()
+        }
+        return true
+    }
+
+    /**
+     * Ask mDNS where wireless-debugging devices live now
+     * (_adb-tls-connect._tcp, the same announcement the phone link's
+     * discovery uses). Returns every distinct (host, port) resolved
+     * in the window, minus this phone's own addresses: the phone
+     * advertises the same service, and while its model would fail
+     * the TV check anyway, there is no point spending a connect on
+     * it. Runs on the heal thread, never under the monitor.
+     */
+    private fun discoverTvEndpoints(context: Context): List<Pair<String, Int>> {
+        val found = java.util.Collections.synchronizedList(
+            mutableListOf<Pair<String, Int>>()
+        )
+        val wifi = context.applicationContext
+            .getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+        val lock = wifi?.createMulticastLock("bifrost-mdns")
+            ?.apply { setReferenceCounted(false) }
+        val mdns = AdbMdns(context, AdbMdns.SERVICE_TYPE_TLS_CONNECT) { address, port ->
+            val foundHost = address?.hostAddress
+            if (foundHost != null) {
+                val candidate = foundHost to port
+                synchronized(found) {
+                    if (candidate !in found) found.add(candidate)
+                }
+            }
+        }
+        try {
+            lock?.acquire()
+            mdns.start()
+            Thread.sleep(8_000)
+        } catch (e: Exception) {
+            // discovery is best-effort; the scan path already ran
+        } finally {
+            try {
+                mdns.stop()
+            } catch (e: Exception) {
+                // already stopped
+            }
+            try {
+                lock?.release()
+            } catch (e: Exception) {
+                // not held
+            }
+        }
+        val own = ownAddresses()
+        return found.filter { (candidateHost, _) -> candidateHost !in own }
+    }
+
+    /** This device's own IP addresses, across its interfaces. */
+    private fun ownAddresses(): Set<String> {
+        val out = mutableSetOf<String>()
+        try {
+            val ifaces = java.net.NetworkInterface.getNetworkInterfaces()
+            while (ifaces.hasMoreElements()) {
+                val addrs = ifaces.nextElement().inetAddresses
+                while (addrs.hasMoreElements()) {
+                    addrs.nextElement().hostAddress?.let { out.add(it) }
+                }
+            }
+        } catch (e: Exception) {
+            // the exclusion is an optimization; the model check guards
+        }
+        return out
     }
 
     /**
