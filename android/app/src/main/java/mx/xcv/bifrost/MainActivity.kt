@@ -57,10 +57,10 @@ class MainActivity : Activity() {
     private val textPrimary = Color.rgb(234, 242, 250)
     private val textSecondary = Color.rgb(147, 164, 184)
     private val accent = Color.rgb(56, 225, 255)
-    private val green = Color.rgb(61, 220, 151)
-    private val amber = Color.rgb(255, 200, 87)
-    private val red = Color.rgb(255, 107, 122)
-    private val gray = Color.rgb(110, 124, 142)
+    private val green = DeviceState.GREEN
+    private val amber = DeviceState.AMBER
+    private val red = DeviceState.RED
+    private val gray = DeviceState.GRAY
     // The bridge trio (revamp, from the app icon's three arcs):
     // cyan = connection, violet = devices, pink = relay.
     private val violet = Color.rgb(157, 107, 255)
@@ -3345,11 +3345,11 @@ class MainActivity : Activity() {
             texts.addView(detailView)
             header.addView(texts)
             val dotView = dot()
-            setDot(dotView, when {
-                isConnected -> green
-                BleClient.connectFailed(address) -> red
-                else -> amber
-            })
+            setDot(dotView, DeviceState.color(when {
+                isConnected -> DeviceState.Link.CONNECTED
+                BleClient.connectFailed(address) -> DeviceState.Link.ERROR
+                else -> DeviceState.Link.PAIRED
+            }))
             (dotView.layoutParams as? LinearLayout.LayoutParams)?.apply {
                 topMargin = 0
                 marginEnd = 0
@@ -3502,11 +3502,11 @@ class MainActivity : Activity() {
             texts.addView(detailView)
             header.addView(texts)
             val dotView = dot()
-            setDot(dotView, when {
-                isOpen -> green
-                failed -> red
-                else -> amber
-            })
+            setDot(dotView, DeviceState.color(when {
+                isOpen -> DeviceState.Link.CONNECTED
+                failed -> DeviceState.Link.ERROR
+                else -> DeviceState.Link.PAIRED
+            }))
             (dotView.layoutParams as? LinearLayout.LayoutParams)?.apply {
                 topMargin = 0
                 marginEnd = 0
@@ -4794,22 +4794,14 @@ ImageView(this).apply {
         // Color carries the state (Luis, 2026-12-14): green =
         // connected, amber = paired, red = the last attempt failed.
         val phoneUp = Connections.phoneIsUp()
-        setDot(phoneDot, when {
-            phoneUp -> green
-            Connections.phoneHadError() -> red
-            else -> amber
-        })
+        setDot(phoneDot, DeviceState.color(DeviceState.phoneLink()))
         phoneDetail.text = listOfNotNull(
             Connections.phoneEndpoint ?: "127.0.0.1 (auto)",
             phoneModel
         ).joinToString(" · ")
 
         val tvUp = Connections.tvIsUp()
-        setDot(tvDot, when {
-            tvUp -> green
-            Connections.tvHadError() -> red
-            else -> amber
-        })
+        setDot(tvDot, DeviceState.color(DeviceState.tvLink()))
         tvDetail.text = listOfNotNull(
             Connections.tvEndpoint(this),
             tvModel
@@ -4838,7 +4830,9 @@ ImageView(this).apply {
                 ).getString("label", null)
                 // Paired is amber; green only while a live view
                 // is actually running off this camera.
-                setDot(cameraDot, if (HlsLive.isRunning()) green else amber)
+                setDot(cameraDot, DeviceState.color(
+                    if (HlsLive.isRunning()) DeviceState.Link.CONNECTED
+                    else DeviceState.Link.PAIRED))
                 cameraDetail.text = listOfNotNull(camHost, label)
                     .joinToString(" · ")
                 if (::cameraMotionDetail.isInitialized) {
@@ -4867,11 +4861,11 @@ ImageView(this).apply {
             else -> textPrimary
         })
         if (::relayDotV.isInitialized) {
-            setDot(relayDotV, when {
-                !relayOn -> gray
-                rStatus.startsWith("error") -> red
-                else -> green
-            })
+            setDot(relayDotV, DeviceState.color(when {
+                !relayOn -> DeviceState.Link.ABSENT
+                rStatus.startsWith("error") -> DeviceState.Link.ERROR
+                else -> DeviceState.Link.CONNECTED
+            }))
         }
         if (::relayDetail.isInitialized) {
             relayDetail.text = if (relayOn) rStatus else "Local network only"
@@ -4949,12 +4943,12 @@ ImageView(this).apply {
                 ).format(java.util.Date(sinceMs))
                 else -> "Home network"
             }
-            setDot(presenceDotV, when {
-                !homeSet -> gray
-                pState == "home" -> green
-                pState == "away" -> amber
-                else -> gray
-            })
+            setDot(presenceDotV, DeviceState.color(when {
+                !homeSet -> DeviceState.Link.ABSENT
+                pState == "home" -> DeviceState.Link.CONNECTED
+                pState == "away" -> DeviceState.Link.PAIRED
+                else -> DeviceState.Link.ABSENT
+            }))
         }
         refreshActivityCards()
     }
@@ -5075,7 +5069,7 @@ ImageView(this).apply {
         snap: org.json.JSONObject?, dotV: View, textV: TextView, name: String
     ) {
         if (snap == null || !snap.optBoolean("connected", false)) {
-            setDot(dotV, gray)
+            setDot(dotV, DeviceState.color(DeviceState.linkFor(name)))
             textV.text = "$name \u00b7 Not linked"
             if (name == "TV") {
                 tvPowerOn = false
@@ -5089,11 +5083,10 @@ ImageView(this).apply {
             snap.optString("screen").ifBlank { null }
         }
         textV.text = "$name \u00b7 " + (screen?.replaceFirstChar { it.uppercase() } ?: "Linked")
-        setDot(dotV, when (screen) {
-            "awake" -> green
-            "dreaming" -> amber
-            else -> gray
-        })
+        // Reached only when the snapshot says connected, so the
+        // link dot is green by definition; the screen state stays
+        // in the text above, never in the dot.
+        setDot(dotV, DeviceState.GREEN)
         if (name == "TV") {
             tvPowerOn = screen == "awake" || screen == "dreaming"
             paintPowerTile()
