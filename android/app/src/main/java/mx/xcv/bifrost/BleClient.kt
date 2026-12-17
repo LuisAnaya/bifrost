@@ -386,8 +386,13 @@ object BleClient {
                         "address"
                     )
                 }
+                // This surface is LE only: with the default transport,
+                // Android may route GATT over BR/EDR on a dual-mode
+                // device that holds an active classic link, where such
+                // peripherals do not serve it, and discovery stalls.
                 gatt = device.connectGatt(
-                    context.applicationContext, false, callback
+                    context.applicationContext, false, callback,
+                    BluetoothDevice.TRANSPORT_LE
                 )
                 if (gatt == null || !awaitOp(20)) {
                     lastFailedAddress = address
