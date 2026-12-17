@@ -22,9 +22,9 @@ import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
-import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -273,7 +273,6 @@ class MainActivity : Activity() {
             insets
         }
 
-        initTabSwipe()
         setContentView(root)
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -422,109 +421,186 @@ class MainActivity : Activity() {
     }
 
     // --- tab swipe navigation -------------------------------------
+    // Drag-based (Luis, 2026-12-16): the page follows the finger,
+    // and past a threshold the release completes the switch, the
+    // same feel as the sheets' swipe-to-dismiss. Observed in
+    // dispatchTouchEvent, which only ever sees this window's
+    // touches: sheets are dialogs in their own window and the
+    // camera viewer is its own activity, so neither can drag tabs.
+    // Events are never consumed, so vertical scrolling and every
+    // child control work as before.
 
-    private var tabSwipeAnimating = false
-    private lateinit var tabSwipeDetector: GestureDetector
+    private var tabSettling = false
+    private var dragTracking = false
+    private var dragActive = false
+    private var dragStartX = 0f
+    private var dragStartY = 0f
+    private var dragTab = 0
+    private var dragVelocity: VelocityTracker? = null
 
-    /** Horizontal flings move between tabs (Luis, 2026-12-16).
-     *  Observed in dispatchTouchEvent, which only ever sees this
-     *  window's touches: sheets are dialogs in their own window and
-     *  the camera viewer is its own activity, so neither can trigger
-     *  a tab change. The detector never consumes an event, so
-     *  vertical scrolling and every child control work as before. */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (::tabSwipeDetector.isInitialized) {
-            tabSwipeDetector.onTouchEvent(ev)
-        }
+        handleTabTouch(ev)
         return super.dispatchTouchEvent(ev)
     }
 
-    private fun initTabSwipe() {
-        tabSwipeDetector = GestureDetector(
-            this,
-            object : GestureDetector.SimpleOnGestureListener() {
-                override fun onFling(
-                    e1: MotionEvent?,
-                    e2: MotionEvent,
-                    velocityX: Float,
-                    velocityY: Float
-                ): Boolean {
-                    if (e1 == null) return false
-                    // Text entry owns its gestures (selection handles).
-                    if (currentFocus is EditText) return false
-                    val dx = e2.x - e1.x
-                    val dy = e2.y - e1.y
-                    if (kotlin.math.abs(dx) < dp(72).toFloat()) {
-                        return false
-                    }
-                    if (kotlin.math.abs(dx) <
-                        kotlin.math.abs(dy) * 1.8f
-                    ) {
-                        return false
-                    }
-                    if (kotlin.math.abs(velocityX) <
-                        dp(350).toFloat()
-                    ) {
-                        return false
-                    }
-                    if (kotlin.math.abs(velocityX) <
-                        kotlin.math.abs(velocityY) * 1.8f
-                    ) {
-                        return false
-                    }
-                    // Left fling advances, right fling goes back.
-                    // No wrap-around at either end.
-                    val target = if (dx < 0) {
-                        currentTab + 1
-                    } else {
-                        currentTab - 1
-                    }
-                    if (target !in pages.indices) return false
-                    swipeToTab(target)
-                    return true
-                }
+    private fun handleTabTouch(ev: MotionEvent) {
+        if (tabSettling) return
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                // Text entry owns its gestures (selection handles).
+                dragTracking = currentFocus !is EditText
+                dragActive = false
+                dragStartX = ev.x
+                dragStartY = ev.y
+                dragTab = currentTab
+                dragVelocity?.recycle()
+                dragVelocity = VelocityTracker.obtain()
+                dragVelocity?.addMovement(ev)
             }
-        )
+            MotionEvent.ACTION_MOVE -> {
+                if (!dragTracking) return
+                dragVelocity?.addMovement(ev)
+                val dx = ev.x - dragStartX
+                val dy = ev.y - dragStartY
+                if (!dragActive) {
+                    val slop = dp(10).toFloat()
+                    if (kotlin.math.abs(dx) > slop &&
+                        kotlin.math.abs(dx) >
+                            kotlin.math.abs(dy) * 1.5f
+                    ) {
+                        dragActive = true
+                    } else if (kotlin.math.abs(dy) > slop &&
+                        kotlin.math.abs(dy) > kotlin.math.abs(dx)
+                    ) {
+                        // Vertical gesture: the scroll owns it.
+                        dragTracking = false
+                        return
+                    } else {
+                        return
+                    }
+                }
+                applyTabDrag(dx)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!dragTracking) return
+                dragTracking = false
+                dragVelocity?.addMovement(ev)
+                dragVelocity?.computeCurrentVelocity(1000)
+                val vx = dragVelocity?.xVelocity ?: 0f
+                dragVelocity?.recycle()
+                dragVelocity = null
+                if (!dragActive) return
+                dragActive = false
+                settleTabDrag(ev.x - dragStartX, vx)
+            }
+        }
     }
 
-    /** selectTab with a slide: state (nav, header, refresh) still
-     *  goes through selectTab; this only animates the page swap. */
-    private fun swipeToTab(index: Int) {
-        if (tabSwipeAnimating || index == currentTab) return
-        val outgoing = pages[currentTab]
-        val incoming = pages[index]
-        val width = incoming.width
-        if (width <= 0) {
-            selectTab(index)
-            return
+    private fun tabNeighbor(direction: Int): ScrollView? {
+        val i = dragTab + direction
+        return if (i in pages.indices) pages[i] else null
+    }
+
+    /** Both pages ride the finger: the current one by dx, the
+     *  neighbor it reveals parked one width over. At an edge with
+     *  no neighbor, the page rubber-bands instead. */
+    private fun applyTabDrag(dx: Float) {
+        val current = pages[dragTab]
+        val width = current.width.toFloat()
+        if (width <= 0f) return
+        val next = tabNeighbor(1)
+        val prev = tabNeighbor(-1)
+        when {
+            dx < 0f && next != null -> {
+                prev?.visibility = View.GONE
+                next.visibility = View.VISIBLE
+                next.translationX = dx + width
+                current.translationX = dx
+            }
+            dx > 0f && prev != null -> {
+                next?.visibility = View.GONE
+                prev.visibility = View.VISIBLE
+                prev.translationX = dx - width
+                current.translationX = dx
+            }
+            else -> {
+                next?.visibility = View.GONE
+                prev?.visibility = View.GONE
+                current.translationX = dx * 0.35f
+            }
         }
-        val forward = index > currentTab
-        tabSwipeAnimating = true
-        selectTab(index)
-        incoming.bringToFront()
-        incoming.translationX = if (forward) {
-            width.toFloat()
-        } else {
-            -width.toFloat()
+    }
+
+    /** Release decision: a quarter of the width travelled, or a
+     *  shorter drag released with real fling speed, completes the
+     *  switch; anything else settles both pages back. All state
+     *  still goes through selectTab, at the end of a completed
+     *  switch. */
+    private fun settleTabDrag(dx: Float, vx: Float) {
+        val current = pages[dragTab]
+        val width = current.width.toFloat()
+        if (width <= 0f) return
+        val distance = width * 0.25f
+        val flingSpeed = dp(600).toFloat()
+        val target = when {
+            dx < 0f && tabNeighbor(1) != null &&
+                (dx < -distance ||
+                    (dx < -dp(40).toFloat() && vx < -flingSpeed)) ->
+                dragTab + 1
+            dx > 0f && tabNeighbor(-1) != null &&
+                (dx > distance ||
+                    (dx > dp(40).toFloat() && vx > flingSpeed)) ->
+                dragTab - 1
+            else -> dragTab
         }
-        outgoing.visibility = View.VISIBLE
-        outgoing.translationX = 0f
-        incoming.performHapticFeedback(
-            android.view.HapticFeedbackConstants.VIRTUAL_KEY
-        )
-        incoming.animate().translationX(0f).setDuration(220).start()
-        outgoing.animate()
-            .translationX(
-                if (forward) -width.toFloat() else width.toFloat()
-            )
-            .setDuration(220)
+        val complete = target != dragTab
+        val currentEndX = when {
+            complete && target > dragTab -> -width
+            complete -> width
+            else -> 0f
+        }
+        val travel = kotlin.math.abs(currentEndX - current.translationX)
+        val duration = (travel / width * 220).toLong()
+            .coerceIn(80, 220)
+        tabSettling = true
+        current.animate().translationX(currentEndX)
+            .setDuration(duration)
             .withEndAction {
-                outgoing.visibility = View.GONE
-                outgoing.translationX = 0f
-                incoming.translationX = 0f
-                tabSwipeAnimating = false
+                if (complete) {
+                    selectTab(target)
+                } else {
+                    // Hide whichever neighbor the drag revealed;
+                    // it is not always the one the final dx names
+                    // (a release exactly at the start point).
+                    pages.forEachIndexed { i, p ->
+                        if (i != dragTab) {
+                            p.visibility = View.GONE
+                        }
+                    }
+                }
+                pages.forEach { it.translationX = 0f }
+                tabSettling = false
             }
             .start()
+        if (complete) {
+            pages[target].animate().translationX(0f)
+                .setDuration(duration)
+                .start()
+        } else {
+            tabNeighbor(1)
+                ?.takeIf { it.visibility == View.VISIBLE }
+                ?.animate()?.translationX(width)
+                ?.setDuration(duration)?.start()
+            tabNeighbor(-1)
+                ?.takeIf { it.visibility == View.VISIBLE }
+                ?.animate()?.translationX(-width)
+                ?.setDuration(duration)?.start()
+        }
+        if (complete) {
+            current.performHapticFeedback(
+                android.view.HapticFeedbackConstants.VIRTUAL_KEY
+            )
+        }
     }
 
     private fun page(build: (LinearLayout) -> Unit): ScrollView {
