@@ -23,6 +23,8 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -216,11 +218,16 @@ class MainActivity : Activity() {
         }
         root.addView(column)
 
-        // Header: title + live status pill.
+        // Header: title + live status pill. Built here, but NOT
+        // added to the column: buildStatusPage puts it at the top
+        // of the Status page's own content, homologated with the
+        // other tabs' in-page titles (1.36.6; it used to live in
+        // the layout flow, and every Status crossing moved the
+        // pages frame by its height).
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(20), dp(20), dp(12))
+            setPadding(dp(0), dp(16), dp(0), dp(12))
         }
         val titles = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -236,7 +243,6 @@ class MainActivity : Activity() {
         serverPill = headerChip("", textPrimary, cardFill, cardStroke)
         header.addView(serverPill)
         headerView = header
-        column.addView(header)
 
         // Pages.
         val frame = FrameLayout(this).apply {
@@ -248,6 +254,7 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         )
         column.addView(frame)
+        pagesFrame = frame
         frame.addView(buildStatusPage())
         frame.addView(buildDevicesPage())
         frame.addView(buildRelayPage())
@@ -324,6 +331,7 @@ class MainActivity : Activity() {
     }
 
     private lateinit var navBar: LinearLayout
+    private lateinit var pagesFrame: FrameLayout
     private lateinit var headerView: LinearLayout
 
     private fun buildNav(): LinearLayout {
@@ -388,16 +396,10 @@ class MainActivity : Activity() {
         val entering = index != currentTab
         currentTab = index
         pages.forEachIndexed { i, p -> p.visibility = if (i == index) View.VISIBLE else View.GONE }
-        // One header per tab (Luis, 2026-12-16): the global header
-        // (Bifröst + status pill) belongs to Status; every other tab
-        // shows only its own title.
-        if (::headerView.isInitialized) {
-            headerView.visibility = if (index == 0) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
-        }
+        // One header per tab (Luis, 2026-12-16): the Bifröst
+        // header is the Status page's own first element, like
+        // every other tab's title, so nothing is toggled here
+        // (homologated in 1.36.6).
         navItems.forEachIndexed { i, item ->
             val active = i == index
             item.background = if (active) {
@@ -418,6 +420,212 @@ class MainActivity : Activity() {
         }
     }
 
+    // --- tab swipe navigation -------------------------------------
+    // Drag-based (Luis, 2026-12-16): the page follows the finger,
+    // and past a threshold the release completes the switch, the
+    // same feel as the sheets' swipe-to-dismiss. Observed in
+    // dispatchTouchEvent, which only ever sees this window's
+    // touches: sheets are dialogs in their own window and the
+    // camera viewer is its own activity, so neither can drag tabs.
+    // Events are never consumed, so vertical scrolling and every
+    // child control work as before.
+
+    private var tabSettling = false
+    private var dragTracking = false
+    private var dragActive = false
+    private var dragStartX = 0f
+    private var dragStartY = 0f
+    private var dragTab = 0
+    private var dragVelocity: VelocityTracker? = null
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        handleTabTouch(ev)
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun handleTabTouch(ev: MotionEvent) {
+        if (tabSettling) return
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                // Text entry owns its gestures (selection handles).
+                dragTracking = currentFocus !is EditText
+                dragActive = false
+                dragStartX = ev.x
+                dragStartY = ev.y
+                dragTab = currentTab
+                dragVelocity?.recycle()
+                dragVelocity = VelocityTracker.obtain()
+                dragVelocity?.addMovement(ev)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!dragTracking) return
+                dragVelocity?.addMovement(ev)
+                val dx = ev.x - dragStartX
+                val dy = ev.y - dragStartY
+                if (!dragActive) {
+                    val slop = dp(10).toFloat()
+                    if (kotlin.math.abs(dx) > slop &&
+                        kotlin.math.abs(dx) >
+                            kotlin.math.abs(dy) * 1.5f
+                    ) {
+                        dragActive = true
+                        // The gesture is a tab swipe now, not a
+                        // tap: cancel the stream for the children
+                        // so the control under the finger releases
+                        // instead of firing its click when the
+                        // finger lifts over another tab. The page
+                        // rides with the finger, so in the child's
+                        // own coordinates the finger never leaves
+                        // it and the platform's move-off cancel
+                        // never triggers on its own (1.36.7). The
+                        // same pattern a ScrollView uses when it
+                        // takes a gesture over for scrolling.
+                        val cancel = MotionEvent.obtain(ev)
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(cancel)
+                        cancel.recycle()
+                    } else if (kotlin.math.abs(dy) > slop &&
+                        kotlin.math.abs(dy) > kotlin.math.abs(dx)
+                    ) {
+                        // Vertical gesture: the scroll owns it.
+                        dragTracking = false
+                        return
+                    } else {
+                        return
+                    }
+                }
+                applyTabDrag(dx)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!dragTracking) return
+                dragTracking = false
+                dragVelocity?.addMovement(ev)
+                dragVelocity?.computeCurrentVelocity(1000)
+                val vx = dragVelocity?.xVelocity ?: 0f
+                dragVelocity?.recycle()
+                dragVelocity = null
+                if (!dragActive) return
+                dragActive = false
+                settleTabDrag(ev.x - dragStartX, vx)
+            }
+        }
+    }
+
+    private fun tabNeighbor(direction: Int): ScrollView? {
+        val i = dragTab + direction
+        return if (i in pages.indices) pages[i] else null
+    }
+
+    /** Both pages ride the finger: the current one by dx, the
+     *  neighbor it reveals parked one width over. At an edge with
+     *  no neighbor, the page rubber-bands instead. */
+    private fun applyTabDrag(dx: Float) {
+        val current = pages[dragTab]
+        val width = current.width.toFloat()
+        if (width <= 0f) return
+        val next = tabNeighbor(1)
+        val prev = tabNeighbor(-1)
+        when {
+            dx < 0f && next != null -> {
+                prev?.visibility = View.GONE
+                next.visibility = View.VISIBLE
+                next.translationX = dx + width
+                current.translationX = dx
+            }
+            dx > 0f && prev != null -> {
+                next?.visibility = View.GONE
+                prev.visibility = View.VISIBLE
+                prev.translationX = dx - width
+                current.translationX = dx
+            }
+            else -> {
+                next?.visibility = View.GONE
+                prev?.visibility = View.GONE
+                current.translationX = dx * 0.35f
+            }
+        }
+    }
+
+    /** Release decision: a quarter of the width travelled, or a
+     *  shorter drag released with real fling speed, completes the
+     *  switch; anything else settles both pages back. All state
+     *  still goes through selectTab, at the end of a completed
+     *  switch. Since 1.36.6 every page carries its own header in
+     *  its content, so a switch is a pure horizontal slide and
+     *  needs no vertical compensation of any kind. */
+    private fun settleTabDrag(dx: Float, vx: Float) {
+        val current = pages[dragTab]
+        val width = current.width.toFloat()
+        if (width <= 0f) return
+        val distance = width * 0.25f
+        val flingSpeed = dp(600).toFloat()
+        val target = when {
+            dx < 0f && tabNeighbor(1) != null &&
+                (dx < -distance ||
+                    (dx < -dp(40).toFloat() && vx < -flingSpeed)) ->
+                dragTab + 1
+            dx > 0f && tabNeighbor(-1) != null &&
+                (dx > distance ||
+                    (dx > dp(40).toFloat() && vx > flingSpeed)) ->
+                dragTab - 1
+            else -> dragTab
+        }
+        val complete = target != dragTab
+        val currentEndX = when {
+            complete && target > dragTab -> -width
+            complete -> width
+            else -> 0f
+        }
+        val travel = kotlin.math.abs(currentEndX - current.translationX)
+        val duration = (travel / width * 220).toLong()
+            .coerceIn(80, 220)
+        tabSettling = true
+        current.animate().translationX(currentEndX)
+            .setDuration(duration)
+            .withEndAction {
+                // Cancel the animators started alongside this one
+                // before resetting transforms directly: an animator
+                // that lands after this action runs would otherwise
+                // overwrite the resets with its own target value
+                // and strand a page offset by that much.
+                pages.forEach { it.animate().cancel() }
+                if (complete) {
+                    selectTab(target)
+                } else {
+                    // Hide whichever neighbor the drag revealed;
+                    // it is not always the one the final dx names
+                    // (a release exactly at the start point).
+                    pages.forEachIndexed { i, p ->
+                        if (i != dragTab) {
+                            p.visibility = View.GONE
+                        }
+                    }
+                }
+                pages.forEach { it.translationX = 0f }
+                tabSettling = false
+            }
+            .start()
+        if (complete) {
+            pages[target].animate().translationX(0f)
+                .setDuration(duration)
+                .start()
+        } else {
+            tabNeighbor(1)
+                ?.takeIf { it.visibility == View.VISIBLE }
+                ?.animate()?.translationX(width)
+                ?.setDuration(duration)?.start()
+            tabNeighbor(-1)
+                ?.takeIf { it.visibility == View.VISIBLE }
+                ?.animate()?.translationX(-width)
+                ?.setDuration(duration)?.start()
+        }
+        if (complete) {
+            current.performHapticFeedback(
+                android.view.HapticFeedbackConstants.VIRTUAL_KEY
+            )
+        }
+    }
+
     private fun page(build: (LinearLayout) -> Unit): ScrollView {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -434,6 +642,13 @@ class MainActivity : Activity() {
     // --- pages ---------------------------------------------------------------
 
     private fun buildStatusPage(): ScrollView = page { root ->
+        // The header (Bifröst + status pill) is this page's
+        // title row, like every other tab's in-page title.
+        headerView.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        root.addView(headerView)
         // Hero (revamp): the bridge mark over the server state, the
         // power action riding the corner, activity stats under a
         // hairline.
