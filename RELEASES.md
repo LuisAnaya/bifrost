@@ -3,7 +3,33 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.10 — 2026-12-17 (current)
+## 1.36.11 — 2026-12-17 (current)
+
+One device-state model for Status, Devices and the widget (PR #38).
+
+Every surface now reads a single device-state model, so the status dot
+and the label beside it always agree. Status, the Devices list, the
+device sheets and the home-screen widget used to each keep their own
+copy of the state and could show different answers at the same moment.
+The label vocabulary is one short set everywhere (Connected, Paired,
+Failed, Not linked, with the screen state such as Awake or Dozing
+shown while a device is connected), and the widget now refreshes from
+the live snapshot instead of only when something changes. The Status
+header also paints its stats row immediately from the last known
+state when the app reopens, instead of staying blank while a slow
+refresh is still running.
+
+**Download:** [bifrost-1.36.11.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.11/bifrost-1.36.11.apk) (GitHub Releases)
+**SHA-256:** `f49be59466658201ff8ba33aba3d72933fb55fbc3259cd000a14b5962b55acb6`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 146
+
+versionName: 1.36.11
+
+commit: 55218cd
+
+## 1.36.10 — 2026-12-17
 
 License change: Bifröst is now source-available for personal use (PR #35).
 
