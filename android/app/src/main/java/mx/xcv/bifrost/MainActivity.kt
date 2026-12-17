@@ -469,6 +469,21 @@ class MainActivity : Activity() {
                             kotlin.math.abs(dy) * 1.5f
                     ) {
                         dragActive = true
+                        // The gesture is a tab swipe now, not a
+                        // tap: cancel the stream for the children
+                        // so the control under the finger releases
+                        // instead of firing its click when the
+                        // finger lifts over another tab. The page
+                        // rides with the finger, so in the child's
+                        // own coordinates the finger never leaves
+                        // it and the platform's move-off cancel
+                        // never triggers on its own (1.36.7). The
+                        // same pattern a ScrollView uses when it
+                        // takes a gesture over for scrolling.
+                        val cancel = MotionEvent.obtain(ev)
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(cancel)
+                        cancel.recycle()
                     } else if (kotlin.math.abs(dy) > slop &&
                         kotlin.math.abs(dy) > kotlin.math.abs(dx)
                     ) {
