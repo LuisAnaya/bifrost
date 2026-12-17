@@ -22,7 +22,9 @@ import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -271,6 +273,7 @@ class MainActivity : Activity() {
             insets
         }
 
+        initTabSwipe()
         setContentView(root)
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -416,6 +419,112 @@ class MainActivity : Activity() {
             refreshStatus()
             refreshActivityCards(force = true)
         }
+    }
+
+    // --- tab swipe navigation -------------------------------------
+
+    private var tabSwipeAnimating = false
+    private lateinit var tabSwipeDetector: GestureDetector
+
+    /** Horizontal flings move between tabs (Luis, 2026-12-16).
+     *  Observed in dispatchTouchEvent, which only ever sees this
+     *  window's touches: sheets are dialogs in their own window and
+     *  the camera viewer is its own activity, so neither can trigger
+     *  a tab change. The detector never consumes an event, so
+     *  vertical scrolling and every child control work as before. */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (::tabSwipeDetector.isInitialized) {
+            tabSwipeDetector.onTouchEvent(ev)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun initTabSwipe() {
+        tabSwipeDetector = GestureDetector(
+            this,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onFling(
+                    e1: MotionEvent?,
+                    e2: MotionEvent,
+                    velocityX: Float,
+                    velocityY: Float
+                ): Boolean {
+                    if (e1 == null) return false
+                    // Text entry owns its gestures (selection handles).
+                    if (currentFocus is EditText) return false
+                    val dx = e2.x - e1.x
+                    val dy = e2.y - e1.y
+                    if (kotlin.math.abs(dx) < dp(72).toFloat()) {
+                        return false
+                    }
+                    if (kotlin.math.abs(dx) <
+                        kotlin.math.abs(dy) * 1.8f
+                    ) {
+                        return false
+                    }
+                    if (kotlin.math.abs(velocityX) <
+                        dp(350).toFloat()
+                    ) {
+                        return false
+                    }
+                    if (kotlin.math.abs(velocityX) <
+                        kotlin.math.abs(velocityY) * 1.8f
+                    ) {
+                        return false
+                    }
+                    // Left fling advances, right fling goes back.
+                    // No wrap-around at either end.
+                    val target = if (dx < 0) {
+                        currentTab + 1
+                    } else {
+                        currentTab - 1
+                    }
+                    if (target !in pages.indices) return false
+                    swipeToTab(target)
+                    return true
+                }
+            }
+        )
+    }
+
+    /** selectTab with a slide: state (nav, header, refresh) still
+     *  goes through selectTab; this only animates the page swap. */
+    private fun swipeToTab(index: Int) {
+        if (tabSwipeAnimating || index == currentTab) return
+        val outgoing = pages[currentTab]
+        val incoming = pages[index]
+        val width = incoming.width
+        if (width <= 0) {
+            selectTab(index)
+            return
+        }
+        val forward = index > currentTab
+        tabSwipeAnimating = true
+        selectTab(index)
+        incoming.bringToFront()
+        incoming.translationX = if (forward) {
+            width.toFloat()
+        } else {
+            -width.toFloat()
+        }
+        outgoing.visibility = View.VISIBLE
+        outgoing.translationX = 0f
+        incoming.performHapticFeedback(
+            android.view.HapticFeedbackConstants.VIRTUAL_KEY
+        )
+        incoming.animate().translationX(0f).setDuration(220).start()
+        outgoing.animate()
+            .translationX(
+                if (forward) -width.toFloat() else width.toFloat()
+            )
+            .setDuration(220)
+            .withEndAction {
+                outgoing.visibility = View.GONE
+                outgoing.translationX = 0f
+                incoming.translationX = 0f
+                tabSwipeAnimating = false
+            }
+            .start()
     }
 
     private fun page(build: (LinearLayout) -> Unit): ScrollView {
