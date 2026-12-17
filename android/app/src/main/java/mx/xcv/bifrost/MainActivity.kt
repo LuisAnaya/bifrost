@@ -122,6 +122,7 @@ class MainActivity : Activity() {
     private var castTile: LinearLayout? = null
     private var activityFetchAt = 0L
     private var activityFetching = false
+    private var activityFetchGen = 0
     private var tokenEye: ImageView? = null
     private lateinit var phoneDot: View
     private lateinit var phoneDetail: TextView
@@ -4768,9 +4769,38 @@ ImageView(this).apply {
 
     // --- state ---------------------------------------------------------------
 
+    /**
+     * Paint the hero device stats from the last-known state (the
+     * same prefs the widget renders), so the row is never blank
+     * while a live snapshot is still in flight, and never stays
+     * blank when a hung fetch blocks the live one. applyActivity
+     * overwrites this with live values when its fetch lands.
+     */
+    private fun paintHeroStat(
+        name: String, dot: View, text: TextView, screen: String?
+    ) {
+        val link = DeviceState.linkFor(name)
+        setDot(dot, DeviceState.color(link))
+        text.text = "$name \u00b7 " + DeviceState.lineLabel(link, screen)
+    }
+
+    private fun paintHeroStats() {
+        if (!::statusTvText.isInitialized) return
+        val prefs = getSharedPreferences("bifrost_activity", MODE_PRIVATE)
+        paintHeroStat(
+            "TV", statusTvDot, statusTvText,
+            prefs.getString("screen_tv", null)
+        )
+        paintHeroStat(
+            "Phone", statusPhoneDot, statusPhoneText,
+            prefs.getString("screen_phone", null)
+        )
+    }
+
     private fun refreshStatus() {
         val running = BridgeService.isRunning()
         paintServerChip(running)
+        paintHeroStats()
         heroDots.forEach { setDot(it, if (running) green else gray) }
         heroState.text = if (running) "Bridge active" else "Bridge stopped"
         heroDetail.text = if (running) {
@@ -4966,10 +4996,23 @@ ImageView(this).apply {
      */
     private fun refreshActivityCards(force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (activityFetching || (!force && now - activityFetchAt < 20_000)) return
         if (!::statusTvText.isInitialized) return
+        // A fetch stuck behind slow device links must not swallow
+        // every later refresh (Luis, 2026-12-17: leave and
+        // re-enter the app and the hero stats stayed blank while
+        // one hung fetch blocked every retry). After 45 s the
+        // in-flight fetch counts as stale and a fresh one starts;
+        // the generation counter keeps the stale thread from
+        // painting over the fresh one when it finally returns.
+        val staleFetch = activityFetching &&
+            now - activityFetchAt > 45_000
+        if (activityFetching && !staleFetch) return
+        if (!force && !staleFetch && now - activityFetchAt < 20_000) {
+            return
+        }
         activityFetching = true
         activityFetchAt = now
+        val gen = ++activityFetchGen
         thread {
             val tv = try {
                 ActivityState.snapshot(this@MainActivity, "tv")
@@ -4978,6 +5021,7 @@ ImageView(this).apply {
                 ActivityState.snapshot(this@MainActivity, "phone")
             } catch (e: Exception) { null }
             runOnUiThread {
+                if (gen != activityFetchGen) return@runOnUiThread
                 activityFetching = false
                 applyActivity(tv, statusTvDot, statusTvText, "TV")
                 applyActivity(ph, statusPhoneDot, statusPhoneText, "Phone")
