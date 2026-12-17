@@ -149,6 +149,8 @@ class MainActivity : Activity() {
     private lateinit var lastCmdTitle: TextView
     private lateinit var lastCmdDetail: TextView
     private lateinit var lastCmdState: TextView
+    private lateinit var executorDetail: TextView
+    private lateinit var executorSpans: TextView
     private lateinit var relayKeyField: EditText
     private var keyEditing = false
     private var keyShown = false
@@ -1429,6 +1431,45 @@ class MainActivity : Activity() {
         lcRow.addView(lastCmdState)
         lc.addView(lcRow)
         lc.visibility = View.GONE
+
+        // Executor health (observability phase 3): the poll loop's
+        // heartbeat and the newest command's spans, both kept by
+        // RelayClient. Always visible, unlike Last command: an idle
+        // executor still proves it is alive by its last poll.
+        val ec = card(root, null)
+        val ecRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        ecRow.addView(iconChip(R.drawable.ic_nav_relay, pink, 38))
+        val ecTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        ecTexts.addView(TextView(this).apply {
+            text = "Executor"
+            textSize = 14.5f
+            typeface = Typeface.create(
+                "sans-serif-medium", Typeface.NORMAL
+            )
+            setTextColor(textPrimary)
+        })
+        executorDetail = TextView(this).apply {
+            textSize = 12f
+            setTextColor(textSecondary)
+            setPadding(0, dp(2), 0, 0)
+        }
+        ecTexts.addView(executorDetail)
+        executorSpans = TextView(this).apply {
+            textSize = 12f
+            setTextColor(textSecondary)
+            setPadding(0, dp(2), 0, 0)
+        }
+        ecTexts.addView(executorSpans)
+        ecRow.addView(ecTexts)
+        ec.addView(ecRow)
     }
 
     /** The bridge token, behind its Relay row. */
@@ -4944,6 +4985,33 @@ ImageView(this).apply {
                 val okCmd = last.optBoolean("ok", false)
                 lastCmdState.text = if (okCmd) "OK" else "Failed"
                 lastCmdState.setTextColor(if (okCmd) green else red)
+            }
+        }
+        if (::executorDetail.isInitialized) {
+            fun hhmmss(ms: Long): String = if (ms > 0L) {
+                java.text.SimpleDateFormat(
+                    "HH:mm:ss", java.util.Locale.getDefault()
+                ).format(java.util.Date(ms))
+            } else {
+                "\u2014"
+            }
+            executorDetail.text = listOf(
+                "Poll ${hhmmss(RelayClient.lastPollOkAt)}",
+                "Claim ${hhmmss(RelayClient.lastClaimAt)}",
+                "Result ${hhmmss(RelayClient.lastResultAt)}"
+            ).joinToString(" \u00b7 ")
+            val sp = RelayClient.lastSpans
+            executorSpans.text = if (sp == null) {
+                "No relay command executed yet"
+            } else {
+                listOf(
+                    sp.optString("kind").ifBlank { "command" },
+                    "total ${sp.optLong("total_ms")} ms",
+                    "queue ${sp.optLong("queue_ms")}",
+                    "decrypt ${sp.optLong("decrypt_ms")}",
+                    "exec ${sp.optLong("exec_ms")}",
+                    "post ${sp.optLong("post_ms")}"
+                ).joinToString(" \u00b7 ")
             }
         }
         if (::relayAddress.isInitialized) {

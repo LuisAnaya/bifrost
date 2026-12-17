@@ -66,6 +66,29 @@ object RelayClient {
     var lastPollOkAt: Long = 0L
         private set
 
+    /**
+     * Observability phase 3: the executor's own heartbeat (last
+     * claim, last posted result) and the newest command's spans,
+     * read by the Relay page. Until now the phone was a black box
+     * between the relay's claimed_at and done_at; these are the
+     * inside view of that gap.
+     */
+    @Volatile
+    var lastClaimAt: Long = 0L
+        private set
+
+    @Volatile
+    var lastResultAt: Long = 0L
+        private set
+
+    @Volatile
+    var lastSpans: JSONObject? = null
+        private set
+
+    /** Phone-clock claim time per in-flight command id, so the
+     * executor can report how long a command waited in the queue. */
+    private val claimTimes = ConcurrentHashMap<String, Long>()
+
     fun healthy(): Boolean =
         running.get() && System.currentTimeMillis() - lastPollOkAt < 20_000L
 
@@ -192,6 +215,8 @@ object RelayClient {
                     sleep(1000)
                     continue
                 }
+                claimTimes[rowId] = System.currentTimeMillis()
+                lastClaimAt = System.currentTimeMillis()
                 execQueue.put(command)
             } catch (e: InterruptedException) {
                 break
@@ -234,7 +259,10 @@ object RelayClient {
             } catch (e: Exception) {
                 status = "error: ${e.message?.take(60)}"
             } finally {
-                if (rowId.isNotEmpty()) inFlight.remove(rowId)
+                if (rowId.isNotEmpty()) {
+                    inFlight.remove(rowId)
+                    claimTimes.remove(rowId)
+                }
             }
         }
     }
@@ -242,6 +270,10 @@ object RelayClient {
     private fun processCommand(context: Context, commandIn: JSONObject) {
         var command = commandIn
         val id = command.getString("id")
+        val claimedAt = claimTimes.remove(id)
+            ?: System.currentTimeMillis()
+        val queueMs = System.currentTimeMillis() - claimedAt
+        var decryptMs = 0L
         val enc = command.optJSONObject("enc")
         if (enc == null && RelayCrypto.hasKey(context) &&
             command.optString("kind") != "panic"
@@ -260,7 +292,9 @@ object RelayClient {
             return
         }
         if (enc != null) {
+            val tDecrypt = System.currentTimeMillis()
             val plain = RelayCrypto.decrypt(context, enc)
+            decryptMs = System.currentTimeMillis() - tDecrypt
             if (plain == null) {
                 postResult(
                     context, id,
@@ -281,8 +315,47 @@ object RelayClient {
                 else parsed.put("id", id)
         }
         status = "executing ${command.optString("kind")}"
+        val tExec = System.currentTimeMillis()
         val result = execute(context, command)
-        postResult(context, id, result)
+        val execMs = System.currentTimeMillis() - tExec
+        // Phase 3 spans: where this command's time went inside the
+        // phone. The relay copy carries queue, decrypt and exec;
+        // post and total are only knowable once the post returns,
+        // so they join the local copy the Relay page and the
+        // per-device log read. Timings only, never command data.
+        val spans = JSONObject()
+            .put("kind", command.optString("kind"))
+            .put("queue_ms", queueMs)
+            .put("decrypt_ms", decryptMs)
+            .put("exec_ms", execMs)
+        val tPost = System.currentTimeMillis()
+        try {
+            postResult(context, id, result, spans)
+        } finally {
+            val postMs = System.currentTimeMillis() - tPost
+            lastSpans = JSONObject(spans.toString())
+                .put("post_ms", postMs)
+                .put(
+                    "total_ms",
+                    System.currentTimeMillis() - claimedAt
+                )
+            lastResultAt = System.currentTimeMillis()
+        }
+        val devTarget = command.optString("target")
+        if (devTarget == "tv" || devTarget == "phone") {
+            val sp = lastSpans
+            if (sp != null) {
+                DeviceLog.add(
+                    devTarget,
+                    "relay ${command.optString("kind")} \u00b7 " +
+                        "total ${sp.optLong("total_ms")} ms " +
+                        "(queue $queueMs \u00b7 decrypt $decryptMs" +
+                        " \u00b7 exec $execMs \u00b7 " +
+                        "post ${sp.optLong("post_ms")})",
+                    if (result.optBoolean("ok")) 1 else 2
+                )
+            }
+        }
         if (command.optString("kind") == "panic") {
             // Result is posted first so the agent gets confirmation;
             // then the bridge destroys itself.
@@ -322,13 +395,29 @@ object RelayClient {
     }
 
     private fun postResult(context: Context, id: String, result: JSONObject) {
+        postResult(context, id, result, null)
+    }
+
+    private fun postResult(
+        context: Context, id: String, result: JSONObject,
+        spans: JSONObject?
+    ) {
         val envelope = RelayCrypto.encrypt(context, result.toString())
         val payload = if (envelope != null) {
             JSONObject().put("enc", envelope)
         } else {
             result
         }
-        val body = payload.toString().toByteArray(Charsets.UTF_8)
+        // With spans, the wire form wraps the payload:
+        // { payload, spans }. The relay unwraps it; a relay too
+        // old to unwrap would store the wrapper as the result, so
+        // the spans-capable relay ships first (it did, 2026-12-17).
+        val wire = if (spans != null) {
+            JSONObject().put("payload", payload).put("spans", spans)
+        } else {
+            payload
+        }
+        val body = wire.toString().toByteArray(Charsets.UTF_8)
         val conn = open(context, "/api/result?id=$id", "POST")
         conn.doOutput = true
         conn.readTimeout = 60000
