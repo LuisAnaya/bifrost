@@ -3,7 +3,30 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.7 — 2026-12-16 (current)
+## 1.36.8 — 2026-12-17 (current)
+
+BLE connections force the LE transport (PR #31).
+
+Connecting to a dual-mode peripheral failed with "could not
+connect or discover" whenever the phone held an active classic
+Bluetooth link to the same device: with the default transport,
+Android may route the GATT connection over BR/EDR, where such
+peripherals do not serve their LE attribute tables, so service
+discovery never completed. The BLE surface is LE only, so the
+connection now requests the LE transport explicitly. LE-only
+peripherals are unaffected.
+
+**Download:** [bifrost-1.36.8.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.8/bifrost-1.36.8.apk) (GitHub Releases)
+**SHA-256:** `1c4162591d30e42d5c46f8b97e22c654f88df9a15c28c859f3ffeb83edca671e`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 143
+
+versionName: 1.36.8
+
+commit: 1040f6c
+
+## 1.36.7 — 2026-12-16
 
 Tab swipe navigation (PR #29).
 
