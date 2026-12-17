@@ -631,6 +631,20 @@ class MainActivity : Activity() {
         current.animate().translationX(currentEndX)
             .setDuration(duration)
             .withEndAction {
+                // Cancel the animators started alongside this one
+                // before resetting transforms directly: an animator
+                // that lands after this action runs would otherwise
+                // overwrite the resets with its own target value
+                // and strand a page or the chrome offset by that
+                // much (the frame ended a header-height too high
+                // and the incoming tab lost its title, 1.36.2).
+                pages.forEach { it.animate().cancel() }
+                if (::headerView.isInitialized) {
+                    headerView.animate().cancel()
+                }
+                if (::pagesFrame.isInitialized) {
+                    pagesFrame.animate().cancel()
+                }
                 if (complete) {
                     selectTab(target)
                 } else {
