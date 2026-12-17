@@ -3,7 +3,31 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.11 — 2026-12-17 (current)
+## 1.36.12 — 2026-12-17 (current)
+
+Observability phase 3: executor heartbeat and per-command spans (PR #39).
+
+The phone used to be a black box between the relay claiming a command
+and its result landing. The executor now stamps every claimed command
+and measures where its time goes inside the phone: queue wait,
+decrypt, execution and result posting. The spans travel with the
+result, outside the encrypted payload, so the relay stores them and
+they show up next to the relay's own timeline in agent traces. The
+Relay tab gains an Executor card with the poll loop's heartbeat (last
+poll, last claim, last result) and the newest command's breakdown,
+and each command also leaves its spans in the target device's log.
+
+**Download:** [bifrost-1.36.12.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.12/bifrost-1.36.12.apk) (GitHub Releases)
+**SHA-256:** `e08945f03cb3fbb25ba419602050e8590b701283da64fa4fdca972cb44cb2dd2`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 147
+
+versionName: 1.36.12
+
+commit: 91cf665
+
+## 1.36.11 — 2026-12-17
 
 One device-state model for Status, Devices and the widget (PR #38).
 
