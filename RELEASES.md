@@ -3,7 +3,23 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.8 — 2026-12-17 (current)
+## 1.36.9 \u2014 2026-12-17 (current)
+
+BLE connections negotiate the ATT MTU and writes gain a type override (PR #33).
+
+After service discovery, a connection now requests the largest ATT MTU (517) and reports the negotiated value with the connection result. A peripheral that answers with a smaller MTU simply uses it, and a failed exchange leaves the default in place. Writes on the BLE surface accept an optional write type, default or no response, overriding the property-based choice, and a no-response write larger than the negotiated MTU allows is rejected instead of being silently truncated. Peripherals whose firmware accepts only one write style, and payloads that need more than the 20-byte default MTU, both work through the same generic surface.
+
+**Download:** [bifrost-1.36.9.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.9/bifrost-1.36.9.apk) (GitHub Releases)
+**SHA-256:** `de067ca4a3ce310d93e4f526af9070c40a94b85705ef6021e3825f2f5d382a3c`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifr\u00f6st key)
+
+versionCode: 144
+
+versionName: 1.36.9
+
+commit: 41f59b1
+
+## 1.36.8 — 2026-12-17
 
 BLE connections force the LE transport (PR #31).
 
