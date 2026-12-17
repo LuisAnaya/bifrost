@@ -250,6 +250,7 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         )
         column.addView(frame)
+        pagesFrame = frame
         frame.addView(buildStatusPage())
         frame.addView(buildDevicesPage())
         frame.addView(buildRelayPage())
@@ -326,6 +327,7 @@ class MainActivity : Activity() {
     }
 
     private lateinit var navBar: LinearLayout
+    private lateinit var pagesFrame: FrameLayout
     private lateinit var headerView: LinearLayout
 
     private fun buildNav(): LinearLayout {
@@ -431,6 +433,7 @@ class MainActivity : Activity() {
     // child control work as before.
 
     private var tabSettling = false
+    private var chromeEngaged = false
     private var dragTracking = false
     private var dragActive = false
     private var dragStartX = 0f
@@ -529,6 +532,68 @@ class MainActivity : Activity() {
                 current.translationX = dx * 0.35f
             }
         }
+        applyChromeDrag(dx, width)
+    }
+
+    /** The measured height of the global header, which belongs to
+     *  Status: while another tab is current the header is GONE and
+     *  reports no height, so measure it off-layout when needed. */
+    private fun headerH(): Float {
+        if (!::headerView.isInitialized) return 0f
+        var h = headerView.height
+        if (h == 0 && ::pagesFrame.isInitialized) {
+            val w = pagesFrame.width
+            if (w > 0) {
+                headerView.measure(
+                    View.MeasureSpec.makeMeasureSpec(
+                        w, View.MeasureSpec.EXACTLY
+                    ),
+                    View.MeasureSpec.makeMeasureSpec(
+                        0, View.MeasureSpec.UNSPECIFIED
+                    )
+                )
+                h = headerView.measuredHeight
+            }
+        }
+        return h.toFloat()
+    }
+
+    /** Chrome compensation for drags that cross the Status
+     *  boundary. The header is Status's title row: it slides with
+     *  its page, and the pages frame rides vertically to absorb
+     *  the header's layout height as it leaves or arrives, so
+     *  neither page jumps when selectTab toggles the header at
+     *  the end of the switch. */
+    private fun applyChromeDrag(dx: Float, width: Float) {
+        val h = headerH()
+        if (h <= 0f) return
+        val progress = (kotlin.math.abs(dx) / width)
+            .coerceIn(0f, 1f)
+        when {
+            dragTab == 0 && dx < 0f -> {
+                chromeEngaged = true
+                headerView.translationX = dx
+                pagesFrame.translationY = -h * progress
+            }
+            dragTab == 1 && dx > 0f -> {
+                chromeEngaged = true
+                if (headerView.visibility != View.VISIBLE) {
+                    headerView.visibility = View.VISIBLE
+                }
+                headerView.translationX = dx - width
+                pagesFrame.translationY = -h * (1f - progress)
+            }
+            chromeEngaged && dragTab == 0 -> {
+                headerView.translationX = 0f
+                pagesFrame.translationY = 0f
+            }
+            chromeEngaged && dragTab == 1 -> {
+                // Parked with the hidden Status page, ready to
+                // slide back in if the drag reverses again.
+                headerView.translationX = -width
+                pagesFrame.translationY = -h
+            }
+        }
     }
 
     /** Release decision: a quarter of the width travelled, or a
@@ -579,6 +644,16 @@ class MainActivity : Activity() {
                     }
                 }
                 pages.forEach { it.translationX = 0f }
+                if (chromeEngaged) {
+                    if (!complete && dragTab == 1) {
+                        // A settled-back return: the header goes
+                        // away again with the Status page.
+                        headerView.visibility = View.GONE
+                    }
+                    headerView.translationX = 0f
+                    pagesFrame.translationY = 0f
+                    chromeEngaged = false
+                }
                 tabSettling = false
             }
             .start()
@@ -595,6 +670,29 @@ class MainActivity : Activity() {
                 ?.takeIf { it.visibility == View.VISIBLE }
                 ?.animate()?.translationX(-width)
                 ?.setDuration(duration)?.start()
+        }
+        if (chromeEngaged) {
+            val h = headerH()
+            if (h > 0f) {
+                val headerEndX = if (complete && dragTab == 1) {
+                    0f
+                } else if (!complete && dragTab == 0) {
+                    0f
+                } else {
+                    -width
+                }
+                val frameEndY = if (complete && dragTab == 1) {
+                    0f
+                } else if (!complete && dragTab == 0) {
+                    0f
+                } else {
+                    -h
+                }
+                headerView.animate().translationX(headerEndX)
+                    .setDuration(duration).start()
+                pagesFrame.animate().translationY(frameEndY)
+                    .setDuration(duration).start()
+            }
         }
         if (complete) {
             current.performHapticFeedback(
