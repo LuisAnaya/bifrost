@@ -4981,6 +4981,11 @@ ImageView(this).apply {
                 activityFetching = false
                 applyActivity(tv, statusTvDot, statusTvText, "TV")
                 applyActivity(ph, statusPhoneDot, statusPhoneText, "Phone")
+                // The snapshots above just refreshed the widget's
+                // screen prefs (ActivityState write-through);
+                // re-render the widget from them so both surfaces
+                // show the same word at the same moment.
+                StatusWidget.refresh(this@MainActivity)
                 val media = tv?.optJSONObject("media")
                 if (media == null) {
                     // No media (Luis, 2026-12-16): the card stays

@@ -49,8 +49,8 @@ object DeviceState {
     /** The one word each link state wears on every surface. */
     fun linkLabel(link: Link): String = when (link) {
         Link.CONNECTED -> "Connected"
-        Link.PAIRED -> "Paired, not connected"
-        Link.ERROR -> "Last attempt failed"
+        Link.PAIRED -> "Paired"
+        Link.ERROR -> "Failed"
         Link.ABSENT -> "Not linked"
     }
 

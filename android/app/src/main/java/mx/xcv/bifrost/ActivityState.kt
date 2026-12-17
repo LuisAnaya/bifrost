@@ -188,10 +188,23 @@ object ActivityState {
             Connections.phoneIsUp()
         }
         val out = JSONObject().put("connected", up)
-        if (!up) return out
+        // The widget renders its device lines from these prefs,
+        // so every live snapshot writes its screen state through:
+        // the widget and the Status page then always render the
+        // same last-known value and cannot disagree (Luis,
+        // 2026-12-17: the widget said Linked while Status said
+        // Awake, because only the watchdog ever wrote the pref).
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!up) {
+            prefs.edit().remove("screen_$which").apply()
+            return out
+        }
         val conn = if (which == "tv") Connections.tv else Connections.phone
         val power = execText(conn, "dumpsys power")
         val screen = power?.let { parseScreen(it) }
+        if (screen != null) {
+            prefs.edit().putString("screen_$which", screen).apply()
+        }
         out.put("screen", screen ?: JSONObject.NULL)
         val activities = execText(conn, "dumpsys activity activities")
         val foreground = activities?.let { parseForeground(it) }
@@ -266,15 +279,19 @@ object ActivityState {
             StatusWidget.refresh(context)
             return
         }
+        // Read the previous screen BEFORE the snapshot: the
+        // snapshot writes the fresh value into the same pref
+        // (write-through for the widget), so reading it after
+        // would always match and the transition event would
+        // never fire.
+        val lastScreen = prefs.getString("screen_$which", null)
         val snap = snapshot(context, which)
         val screen = if (snap.isNull("screen")) {
             null
         } else {
             snap.optString("screen").ifBlank { null }
         }
-        val lastScreen = prefs.getString("screen_$which", null)
         if (screen != null && lastScreen != screen) {
-            prefs.edit().putString("screen_$which", screen).apply()
             if (lastScreen != null) {
                 EventOutbox.emit(
                     context, "activity.screen", which,
