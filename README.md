@@ -423,3 +423,10 @@ elects **Apache-2.0**.
   - `Panic.kt` — the self-destruct path.
 - `AGENT-FIRST-SPEC.md` — the agent-first design layers and their state.
 - `RELEASES.md` — version history and downloads.
+
+## License
+
+Bifröst is source-available for personal use under the terms in
+[LICENSE](LICENSE): you may install and use it on your own devices for
+personal, non-commercial purposes. Copying, redistribution and
+derivative works are not permitted.
