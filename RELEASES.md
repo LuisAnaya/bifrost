@@ -3,7 +3,30 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.12 — 2026-12-17 (current)
+## 1.36.13 — 2026-12-17 (current)
+
+Presence: home is a set of networks (PR #43).
+
+Presence derived home or away from a single marked Wi-Fi network. A
+router that answers on two bands gives the same home two identities
+(a different SSID and BSSID per band), so being home on the other
+band read as away. The mark is now a set: the previously marked
+network carries over, Mark as home adds the current network instead
+of replacing the mark, and any marked identity counts as home.
+Marking the same house once on its 2.4 GHz band makes both bands
+read as home.
+
+**Download:** [bifrost-1.36.13.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.13/bifrost-1.36.13.apk) (GitHub Releases)
+**SHA-256:** `d4c7213914ad2036dc7c39102834e44865ae65d415e381c314d01ab6f926802d`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 148
+
+versionName: 1.36.13
+
+commit: b12e441
+
+## 1.36.12 — 2026-12-17
 
 Observability phase 3: executor heartbeat and per-command spans (PR #39).
 
