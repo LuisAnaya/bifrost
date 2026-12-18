@@ -3,7 +3,30 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.13 — 2026-12-17 (current)
+## 1.36.14 \u2014 2026-12-18 (current)
+
+On TV: stale media no longer paints on a sleeping TV (PR #45).
+
+The On TV card could show a session that was not playing: with the TV
+asleep it rendered the framework session's placeholder ("Android /
+Android"), state Playing, with the position clock still advancing,
+because a sleeping TV's media session dump keeps the last session
+frozen at PLAYING and the card extrapolated from it. The activity
+sampler now reports no media for the TV while its screen is asleep,
+and media selection requires a real title and never picks the
+framework session.
+
+**Download:** [bifrost-1.36.14.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.14/bifrost-1.36.14.apk) (GitHub Releases)
+**SHA-256:** `7d7c6cca0f4134877bae296754e79fa12ae31af580e06304011c289251435e83`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifr\u00f6st key)
+
+versionCode: 149
+
+versionName: 1.36.14
+
+commit: d9bae62
+
+## 1.36.13 — 2026-12-17
 
 Presence: home is a set of networks (PR #43).
 
