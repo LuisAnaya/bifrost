@@ -72,10 +72,15 @@ object ActivityState {
 
     /**
      * Pick the session that represents what the device is playing:
-     * the active one when it is in a reportable state, else the
-     * first playing or paused session with metadata. Bluetooth
-     * browser sessions in an error state are skipped by the state
-     * filter. Returns null when nothing reportable is playing.
+     * the active one when it is in a reportable state and carries
+     * real metadata, else the first playing or paused session with
+     * metadata. The framework's own session (package "android")
+     * is never content: it can sit active with a placeholder
+     * description and no title requirement let it win the card
+     * (Luis, 2026-12-18: the On TV card rendered "Android /
+     * Android"). Bluetooth browser sessions in an error state are
+     * skipped by the state filter. Returns null when nothing
+     * reportable is playing.
      */
     private fun parseMedia(dump: String): JSONObject? {
         data class Session(
@@ -144,10 +149,13 @@ object ActivityState {
         }
         flush()
 
-        val chosen = sessions.firstOrNull { it.active && it.state != null }
+        val chosen = sessions.firstOrNull {
+                it.active && it.state != null && it.title != null &&
+                    it.pkg != "android"
+            }
             ?: sessions.firstOrNull {
                 (it.state == "playing" || it.state == "paused") &&
-                    it.title != null
+                    it.title != null && it.pkg != "android"
             }
             ?: return null
         val media = JSONObject()
@@ -227,6 +235,17 @@ object ActivityState {
             ) {
                 media = null
             }
+        }
+        if (which == "tv" && screen == "asleep") {
+            // A sleeping TV shows nothing: the last media
+            // session survives in the dump with its PLAYING state
+            // frozen, and painting it would contradict the screen
+            // state in this same snapshot (Luis, 2026-12-18: the
+            // On TV card kept a movie "Playing" over a TV that
+            // had been asleep for an hour). The watchdog's
+            // transition logic turns the null into a stopped
+            // event, so every surface agrees.
+            media = null
         }
         out.put("media", media ?: JSONObject.NULL)
         return out
