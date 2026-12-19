@@ -118,6 +118,7 @@ object RelayClient {
         )
         stop()
         start(context)
+        LinkRestore.pulse(context, "relay")
     }
 
     private fun watchNetwork(context: Context) {
