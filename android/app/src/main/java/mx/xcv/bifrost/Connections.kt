@@ -978,7 +978,23 @@ object Connections {
 
     /** Wake the TV via its cached endpoint and confirm it reports Awake. */
     fun wakeTv(context: Context): Pair<Boolean, String> {
-        val endpoint = ensureTv(context) ?: return false to "TV unreachable at ${tvEndpoint(context)}"
+        var endpoint = ensureTv(context)
+        if (endpoint == null && tvHealRunning.get()) {
+            // The heal kicked by the failed connect may still
+            // land the link; the wake waits for it (design:
+            // EXECUTOR-LANES-DESIGN.md) instead of failing before
+            // the port is found. Field case 2026-12-19: the heal
+            // connected two minutes after the wake had given up,
+            // and no wake key was ever sent.
+            val deadline = System.currentTimeMillis() + 60_000L
+            while (endpoint == null &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(1000)
+                if (tvIsUp()) endpoint = tvEndpoint(context)
+            }
+        }
+        endpoint ?: return false to "TV unreachable at ${tvEndpoint(context)}"
         exec(tv, listOf("shell", "input keyevent 224"), binary = false, timeoutSec = 20)
         repeat(10) {
             Thread.sleep(3000)
