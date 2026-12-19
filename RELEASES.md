@@ -3,7 +3,36 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.15 — 2026-12-18 (current)
+## 1.36.16 — 2026-12-19 (current)
+
+Link restore: triggers and telemetry (PR #49).
+
+The watchdog restore pulse of 1.36.15 could fail silently: with
+the app alive, links stayed down for hours and nothing recorded
+why. The pulse now lives in a dedicated component (LinkRestore)
+with more triggers and a memory. Besides service start and the
+watchdog cadence, a restore is attempted when network
+connectivity returns (the moment a debugging port rotates) and
+when the relay poll loop recovers from a stall, and an
+exact-alarm backstop stays armed while a link is on but down, so
+a frozen or killed process still gets its attempts. Every
+attempt records its outcome per link (already_up, cached,
+discovered, no_port, refused) in the on-device audit, and a
+link.restore event reports recoveries, and failures at most once
+per link per 10 minutes, to the relay. Manual paths are
+unchanged, and nothing that was never turned on connects itself.
+
+**Download:** [bifrost-1.36.16.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.16/bifrost-1.36.16.apk) (GitHub Releases)
+**SHA-256:** `cf772a898182483cf9cb84077910835f65b4530696d84d968b076ee1472e47ed`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 151
+
+versionName: 1.36.16
+
+commit: 41cb962
+
+## 1.36.15 — 2026-12-18
 
 Links left on restore themselves: watchdog restore pulse (PR #46).
 
