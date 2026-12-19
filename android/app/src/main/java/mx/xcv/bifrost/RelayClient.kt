@@ -35,6 +35,35 @@ object RelayClient {
     private val running = AtomicBoolean(false)
     private var worker: Thread? = null
     private var execWorker: Thread? = null
+    private var fastWorker: Thread? = null
+    private var slowWorker: Thread? = null
+
+    /** Lane queues the dispatcher routes decrypted commands into. */
+    private val fastQueue = LinkedBlockingQueue<LaneJob>()
+    private val slowQueue = LinkedBlockingQueue<LaneJob>()
+
+    /**
+     * Command bodies run here, so a lane can abandon a body that
+     * outlives its budget without killing the lane thread.
+     */
+    private val execPool = java.util.concurrent.Executors
+        .newCachedThreadPool { r ->
+            Thread(r, "bifrost-exec").apply { isDaemon = true }
+        }
+
+    /**
+     * A decrypted command on its way through a lane. The posted
+     * guard makes result posting exactly-once across the lane
+     * (its budget result) and the body (its own result).
+     */
+    private class LaneJob(
+        val command: JSONObject,
+        val id: String,
+        val claimedAt: Long,
+        val decryptMs: Long,
+        val lane: String,
+        val posted: AtomicBoolean = AtomicBoolean(false)
+    )
 
     /** Commands claimed from the relay, waiting for the executor. */
     private val execQueue = LinkedBlockingQueue<JSONObject>()
@@ -172,8 +201,14 @@ object RelayClient {
         if (running.getAndSet(true)) return
         val appContext = context.applicationContext
         worker = thread(name = "bifrost-relay") { loop(appContext) }
-        execWorker = thread(name = "bifrost-relay-exec") {
-            execLoop(appContext)
+        execWorker = thread(name = "bifrost-relay-dispatch") {
+            dispatchLoop(appContext)
+        }
+        fastWorker = thread(name = "bifrost-relay-fast") {
+            laneLoop(appContext, fastQueue, "fast")
+        }
+        slowWorker = thread(name = "bifrost-relay-slow") {
+            laneLoop(appContext, slowQueue, "slow")
         }
         watchNetwork(appContext)
     }
@@ -185,6 +220,10 @@ object RelayClient {
         worker = null
         execWorker?.interrupt()
         execWorker = null
+        fastWorker?.interrupt()
+        fastWorker = null
+        slowWorker?.interrupt()
+        slowWorker = null
         inFlight.clear()
         status = "off"
     }
@@ -230,36 +269,31 @@ object RelayClient {
     }
 
     /**
-     * Command executor: runs claimed commands one at a time, in
-     * claim order, on its own thread. Execution used to run inline
-     * on the poll thread, so a slow command (waking a sleeping TV
-     * takes minutes: reconnect plus a confirm loop) stopped polling
-     * entirely, and the stall watchdog read the silence as a dead
-     * loop and restarted it mid-command (incident 2026-12-15: a wake
-     * claimed at 18:59 was still executing when the loop was
-     * restarted at 19:00, and its answer reached the relay at 19:03,
-     * after the caller had given up). The poll thread now only polls
-     * and enqueues; this thread does the slow work, so polling, and
-     * the health signal it feeds, stay truthful while a command runs.
+     * Command dispatcher: takes claimed rows from the intake
+     * queue, decrypts them (fast, bounded work) and routes each
+     * into a lane by kind (EXECUTOR-LANES-DESIGN.md). Execution
+     * used to be one serial thread, so a minutes-long wake
+     * starved every command behind it, the lamp included (field
+     * incident 2026-12-19); before that, execution ran inline on
+     * the poll thread and starved polling itself (incident
+     * 2026-12-15). The lanes keep slow work from holding fast
+     * work hostage, and a per-lane budget keeps one hung command
+     * from holding its own lane.
      */
-    private fun execLoop(context: Context) {
+    private fun dispatchLoop(context: Context) {
         while (running.get()) {
-            // Poll with a timeout, not take(): an interrupt swallowed
-            // inside a command's network work must not leave this
-            // thread blocked on the queue forever after stop().
-            val command = try {
+            val row = try {
                 execQueue.poll(1, TimeUnit.SECONDS)
             } catch (e: InterruptedException) {
                 break
             } ?: continue
-            val rowId = command.optString("id")
+            val rowId = row.optString("id")
             try {
-                processCommand(context, command)
+                dispatch(context, row)
             } catch (e: InterruptedException) {
                 break
             } catch (e: Exception) {
                 status = "error: ${e.message?.take(60)}"
-            } finally {
                 if (rowId.isNotEmpty()) {
                     inFlight.remove(rowId)
                     claimTimes.remove(rowId)
@@ -268,12 +302,12 @@ object RelayClient {
         }
     }
 
-    private fun processCommand(context: Context, commandIn: JSONObject) {
+    /** Decrypt one claimed row and route it into its lane. */
+    private fun dispatch(context: Context, commandIn: JSONObject) {
         var command = commandIn
         val id = command.getString("id")
         val claimedAt = claimTimes.remove(id)
             ?: System.currentTimeMillis()
-        val queueMs = System.currentTimeMillis() - claimedAt
         var decryptMs = 0L
         val enc = command.optJSONObject("enc")
         if (enc == null && RelayCrypto.hasKey(context) &&
@@ -289,6 +323,7 @@ object RelayClient {
                 JSONObject().put("ok", false)
                     .put("error", "plaintext relay command refused (E2E key configured)")
             )
+            inFlight.remove(id)
             status = "polling"
             return
         }
@@ -302,6 +337,7 @@ object RelayClient {
                     JSONObject().put("ok", false)
                         .put("error", "e2e decrypt failed (key missing or wrong)")
                 )
+                inFlight.remove(id)
                 status = "polling"
                 return
             }
@@ -315,52 +351,203 @@ object RelayClient {
             command = if (parsed.has("id")) parsed
                 else parsed.put("id", id)
         }
-        status = "executing ${command.optString("kind")}"
-        val tExec = System.currentTimeMillis()
-        val result = execute(context, command)
-        val execMs = System.currentTimeMillis() - tExec
-        // Phase 3 spans: where this command's time went inside the
-        // phone. The relay copy carries queue, decrypt and exec;
-        // post and total are only knowable once the post returns,
-        // so they join the local copy the Relay page and the
-        // per-device log read. Timings only, never command data.
-        val spans = JSONObject()
-            .put("kind", command.optString("kind"))
-            .put("queue_ms", queueMs)
-            .put("decrypt_ms", decryptMs)
-            .put("exec_ms", execMs)
-        val tPost = System.currentTimeMillis()
-        try {
-            postResult(context, id, result, spans)
-        } finally {
-            val postMs = System.currentTimeMillis() - tPost
-            lastSpans = JSONObject(spans.toString())
-                .put("post_ms", postMs)
-                .put(
-                    "total_ms",
-                    System.currentTimeMillis() - claimedAt
-                )
-            lastResultAt = System.currentTimeMillis()
-        }
-        val devTarget = command.optString("target")
-        if (devTarget == "tv" || devTarget == "phone") {
-            val sp = lastSpans
-            if (sp != null) {
-                DeviceLog.add(
-                    devTarget,
-                    "relay ${command.optString("kind")} \u00b7 " +
-                        "total ${sp.optLong("total_ms")} ms " +
-                        "(queue $queueMs \u00b7 decrypt $decryptMs" +
-                        " \u00b7 exec $execMs \u00b7 " +
-                        "post ${sp.optLong("post_ms")})",
-                    if (result.optBoolean("ok")) 1 else 2
-                )
+        val lane = laneOf(command)
+        val job = LaneJob(command, id, claimedAt, decryptMs, lane)
+        (if (lane == "fast") fastQueue else slowQueue).put(job)
+    }
+
+    /** Lane policy (EXECUTOR-LANES-DESIGN.md): the whole table. */
+    private fun laneOf(command: JSONObject): String {
+        return when (command.optString("kind")) {
+            "ping", "describe", "audit", "ble", "cast", "ui",
+            "act", "camera", "panic" -> "fast"
+            "wake", "stream", "batch", "files",
+            "automation" -> "slow"
+            else -> {
+                // Raw exec (adb and friends) classifies by its
+                // declared timeout; an unrecognized kind takes
+                // the safe default and can never starve fast work.
+                val kind = command.optString("kind")
+                val timeoutSec =
+                    (command.optLong("timeout_ms", 60000) / 1000)
+                        .toInt().coerceIn(5, 300)
+                if ((kind == "adb" || kind == "padb" ||
+                        kind.isBlank()) && timeoutSec <= 30
+                ) {
+                    "fast"
+                } else {
+                    "slow"
+                }
             }
         }
-        if (command.optString("kind") == "panic") {
-            // Result is posted first so the agent gets confirmation;
-            // then the bridge destroys itself.
-            Panic.execute(context)
+    }
+
+    private fun budgetMs(job: LaneJob): Long = when {
+        job.lane == "fast" -> 30_000L
+        job.command.optString("kind") == "wake" -> 300_000L
+        else -> 180_000L
+    }
+
+    /**
+     * One lane's loop: run each job's body on the worker pool and
+     * wait with the lane budget. On expiry the lane posts the
+     * budget result and moves on; the abandoned body finishes
+     * whenever its device call returns, and its result is dropped
+     * by the post-once guard.
+     */
+    private fun laneLoop(
+        context: Context,
+        queue: LinkedBlockingQueue<LaneJob>,
+        lane: String
+    ) {
+        while (running.get()) {
+            val job = try {
+                queue.poll(1, TimeUnit.SECONDS)
+            } catch (e: InterruptedException) {
+                break
+            } ?: continue
+            try {
+                val future = execPool.submit(
+                    java.util.concurrent.Callable {
+                        runExecution(context, job)
+                    }
+                )
+                try {
+                    future.get(budgetMs(job), TimeUnit.MILLISECONDS)
+                } catch (e: java.util.concurrent.TimeoutException) {
+                    postBudgetResult(context, job)
+                } catch (e: Exception) {
+                    // The body failed before it could post (its own
+                    // errors are normally posted by runExecution);
+                    // this guard is the last resort.
+                    try {
+                        postOnce(
+                            context, job,
+                            JSONObject().put("ok", false)
+                                .put(
+                                    "error",
+                                    "executor error: " +
+                                        (e.message?.take(80)
+                                            ?: "unknown")
+                                ),
+                            null
+                        )
+                    } catch (e2: Exception) {
+                        // Nothing more can be done for this one.
+                    }
+                }
+            } catch (e: Exception) {
+                status = "error: ${e.message?.take(60)}"
+            } finally {
+                inFlight.remove(job.id)
+            }
+        }
+    }
+
+    /**
+     * Post a command's result exactly once, whoever gets there
+     * first: the body with its real result, or the lane with the
+     * budget result.
+     */
+    private fun postOnce(
+        context: Context, job: LaneJob, result: JSONObject,
+        spans: JSONObject?
+    ) {
+        if (!job.posted.compareAndSet(false, true)) return
+        if (spans != null) {
+            postResult(context, job.id, result, spans)
+        } else {
+            postResult(context, job.id, result)
+        }
+    }
+
+    private fun postBudgetResult(context: Context, job: LaneJob) {
+        val spans = JSONObject()
+            .put("kind", job.command.optString("kind"))
+            .put("lane", job.lane)
+            .put(
+                "queue_ms",
+                System.currentTimeMillis() - job.claimedAt
+            )
+            .put("decrypt_ms", job.decryptMs)
+            .put("exec_ms", budgetMs(job))
+            .put("budget_exceeded", true)
+        try {
+            postOnce(
+                context, job,
+                JSONObject().put("ok", false)
+                    .put("error", "exec budget exceeded"),
+                spans
+            )
+        } catch (e: Exception) {
+            // The relay copy expires on its claim TTL; the local
+            // spans still record the outcome.
+        }
+        lastSpans = JSONObject(spans.toString())
+            .put("post_ms", 0)
+            .put(
+                "total_ms",
+                System.currentTimeMillis() - job.claimedAt
+            )
+        lastResultAt = System.currentTimeMillis()
+    }
+
+    /** A job's body: execute, span, post (once), log, panic. */
+    private fun runExecution(context: Context, job: LaneJob) {
+        val command = job.command
+        val queueMs = System.currentTimeMillis() - job.claimedAt
+        status = "executing ${command.optString("kind")}"
+        try {
+            val tExec = System.currentTimeMillis()
+            val result = execute(context, command)
+            val execMs = System.currentTimeMillis() - tExec
+            // Phase 3 spans: where this command's time went inside
+            // the phone, now with its lane. The relay copy carries
+            // queue, decrypt and exec; post and total are only
+            // knowable once the post returns, so they join the
+            // local copy the Relay page reads. Timings only, never
+            // command data.
+            val spans = JSONObject()
+                .put("kind", command.optString("kind"))
+                .put("lane", job.lane)
+                .put("queue_ms", queueMs)
+                .put("decrypt_ms", job.decryptMs)
+                .put("exec_ms", execMs)
+            val tPost = System.currentTimeMillis()
+            try {
+                postOnce(context, job, result, spans)
+            } finally {
+                val postMs = System.currentTimeMillis() - tPost
+                lastSpans = JSONObject(spans.toString())
+                    .put("post_ms", postMs)
+                    .put(
+                        "total_ms",
+                        System.currentTimeMillis() - job.claimedAt
+                    )
+                lastResultAt = System.currentTimeMillis()
+            }
+            val devTarget = command.optString("target")
+            if (devTarget == "tv" || devTarget == "phone") {
+                val sp = lastSpans
+                if (sp != null) {
+                    DeviceLog.add(
+                        devTarget,
+                        "relay ${command.optString("kind")} \u00b7 " +
+                            "total ${sp.optLong("total_ms")} ms " +
+                            "(queue $queueMs \u00b7 decrypt ${job.decryptMs}" +
+                            " \u00b7 exec $execMs \u00b7 " +
+                            "post ${sp.optLong("post_ms")})",
+                        if (result.optBoolean("ok")) 1 else 2
+                    )
+                }
+            }
+            if (command.optString("kind") == "panic") {
+                // Result is posted first so the agent gets
+                // confirmation; then the bridge destroys itself.
+                Panic.execute(context)
+            }
+        } catch (e: Exception) {
+            status = "error: ${e.message?.take(60)}"
         }
         status = "polling"
     }
