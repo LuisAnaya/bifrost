@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
@@ -34,7 +35,65 @@ class BridgeService : Service() {
             Automation.tick(applicationContext)
             RelayClient.restartIfStalled(applicationContext)
             BleClient.tick()
+            maybeRestoreLinks()
             watchdogHandler.postDelayed(this, 15_000)
+        }
+    }
+
+    // Link restore pulse (Luis, 2026-12-18): a link the user
+    // left on that drops (the phone's wireless debugging restarts
+    // and rotates its port on its own) reconnects itself; nothing
+    // that was never turned on ever connects. The check is cheap
+    // (persisted on-flags and cached up-state), the restore runs
+    // single-flight on a worker thread because restoreLinks
+    // blocks on connects, and the gap between attempts doubles
+    // from 30 s to at most 5 min while a link stays down, so a
+    // dead device is not hammered. The watchdog posts immediately
+    // when the service starts, so the first pulse is also the
+    // on-start restore.
+    private val restoringLinks = AtomicBoolean(false)
+
+    @Volatile
+    private var lastRestoreAt = 0L
+
+    @Volatile
+    private var restoreGapMs = 30_000L
+
+    private fun maybeRestoreLinks() {
+        val ctx = applicationContext
+        val phoneDown = Connections.linkOn(ctx, "phone") &&
+            !Connections.phoneIsUp()
+        val tvDown = Connections.linkOn(ctx, "tv") &&
+            !Connections.tvIsUp()
+        if (!phoneDown && !tvDown) {
+            // Only the worker thread updates the gap while a
+            // restore runs; the main thread resets it only when
+            // no restore is in flight, so the two never race.
+            if (!restoringLinks.get()) restoreGapMs = 30_000L
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastRestoreAt < restoreGapMs) return
+        if (!restoringLinks.compareAndSet(false, true)) return
+        lastRestoreAt = now
+        thread {
+            try {
+                Connections.restoreLinks(ctx)
+            } catch (e: Exception) {
+                // best effort; the next pulse retries
+            } finally {
+                restoringLinks.set(false)
+                val stillDown =
+                    (Connections.linkOn(ctx, "phone") &&
+                        !Connections.phoneIsUp()) ||
+                        (Connections.linkOn(ctx, "tv") &&
+                            !Connections.tvIsUp())
+                restoreGapMs = if (stillDown) {
+                    (restoreGapMs * 2).coerceAtMost(300_000L)
+                } else {
+                    30_000L
+                }
+            }
         }
     }
 
@@ -75,9 +134,10 @@ class BridgeService : Service() {
         // must not silently turn it off. This is not a device link;
         // the manual-connection rule for devices stands.
         CameraEvents.restoreIfDesired(applicationContext)
-        // Device links stay manual (Luis, 2026-12-14): nothing
-        // reconnects on its own, not on start, not on resume. The
-        // server restores itself; devices connect when asked.
+        // Device links connect manually (Luis, 2026-12-14);
+        // links the user left on restore themselves through the
+        // watchdog's restore pulse (Luis, 2026-12-18). The server
+        // restores itself; nothing else connects unasked.
         Notifier.batteryHealthCheck(applicationContext)
         watchdogHandler.removeCallbacks(watchdog)
         watchdogHandler.post(watchdog)
