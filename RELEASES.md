@@ -3,7 +3,34 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.14 \u2014 2026-12-18 (current)
+## 1.36.15 — 2026-12-18 (current)
+
+Links left on restore themselves: watchdog restore pulse (PR #46).
+
+A link the user left on never reconnected on its own: the phone's
+wireless debugging restarts and rotates its port by itself, the live
+connection dies, and the link sat at Paired until a command or a
+manual tap revived it. The reconnect machinery existed
+(Connections.restoreLinks, reconnecting the links that were left on)
+but nothing called it. The bridge service's watchdog now pulses it:
+a cheap check fires only for a link that is on but down, attempts
+are throttled with a 30-second gap doubling to at most 5 minutes
+while the link stays down, and the restore runs single-flight on a
+background thread. The watchdog posts immediately at service start,
+so the first pulse is also the on-start restore. Nothing that was
+never turned on connects itself.
+
+**Download:** [bifrost-1.36.15.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.15/bifrost-1.36.15.apk) (GitHub Releases)
+**SHA-256:** `e53c522cae0476cd24811731f22477dc51192fee30374ea34dc811ed2f392263`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 150
+
+versionName: 1.36.15
+
+commit: 61de1dc
+
+## 1.36.14 — 2026-12-18
 
 On TV: stale media no longer paints on a sleeping TV (PR #45).
 
@@ -18,7 +45,7 @@ framework session.
 
 **Download:** [bifrost-1.36.14.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.14/bifrost-1.36.14.apk) (GitHub Releases)
 **SHA-256:** `7d7c6cca0f4134877bae296754e79fa12ae31af580e06304011c289251435e83`
-**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifr\u00f6st key)
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
 
 versionCode: 149
 
