@@ -112,6 +112,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".LinkRestoreReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".StatusWidget"
             android:exported="false"
             android:label="@string/widget_label">

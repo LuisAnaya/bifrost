@@ -428,8 +428,11 @@ object Connections {
         val future = connectPool.submit(
             java.util.concurrent.Callable {
                 try {
-                    conn.connect(host, port)
+                    val ok = conn.connect(host, port)
+                    if (ok) lastConnectError = null
+                    ok
                 } catch (e: Exception) {
+                    lastConnectError = e.javaClass.simpleName
                     false
                 }
             }
@@ -437,6 +440,7 @@ object Connections {
         return try {
             future.get(seconds, java.util.concurrent.TimeUnit.SECONDS)
         } catch (e: Exception) {
+            lastConnectError = e.javaClass.simpleName
             try {
                 conn.disconnect()
             } catch (e2: Exception) {
@@ -450,6 +454,7 @@ object Connections {
     fun ensurePhone(context: Context): String? {
         if (phone.isConnected) {
             phoneError = false
+            phoneOutcome = "already_up"
             setPhoneUp(true)
             return phoneEndpoint ?: "127.0.0.1"
         }
@@ -457,13 +462,16 @@ object Connections {
         val cached = prefs(context).getInt("phone_port", -1).takeIf { it > 0 }
         if (cached != null && connectPhone(context, cached)) {
             phoneError = false
+            phoneOutcome = "cached"
             return phoneEndpoint
         }
         val discovered = discoverPhonePort(context)
         if (discovered != null && connectPhone(context, discovered)) {
             phoneError = false
+            phoneOutcome = "discovered"
             return phoneEndpoint
         }
+        phoneOutcome = if (discovered != null) "refused" else "no_port"
         phoneError = true
         setPhoneUp(false)
         return null
@@ -527,6 +535,25 @@ object Connections {
     // attempt paints the device red until the next success.
     @Volatile private var tvError = false
     @Volatile private var phoneError = false
+
+    // Last restore outcome per link, in the telemetry vocabulary
+    // (LINK-RESTORE-DESIGN.md): already_up, cached, discovered,
+    // no_port (no connectable port found), refused (a discovered
+    // port would not connect), heal_pending (TV heal running),
+    // error. Written by the ensure paths and the TV heal; read by
+    // LinkRestore's reporting. lastConnectError keeps the most
+    // recent connect failure's exception class as the detail.
+    @Volatile
+    var phoneOutcome: String = "error"
+        private set
+
+    @Volatile
+    var tvOutcome: String = "error"
+        private set
+
+    @Volatile
+    var lastConnectError: String? = null
+        private set
     fun tvHadError(): Boolean = tvError
     fun phoneHadError(): Boolean = phoneError
 
@@ -575,6 +602,7 @@ object Connections {
         val endpoint = tvEndpoint(context)
         if (tv.isConnected) {
             tvError = false
+            tvOutcome = "already_up"
             setTvUp(true)
             setLinkOn(context, "tv", true)
             return endpoint
@@ -585,6 +613,7 @@ object Connections {
             ?: run { setTvUp(false); return null }
         if (connectWithDeadline(tv, parts[0], port)) {
             tvError = false
+            tvOutcome = "cached"
             setTvUp(true)
             learnTvModel(context)
             setLinkOn(context, "tv", true)
@@ -592,6 +621,7 @@ object Connections {
         }
         tvError = true
         setTvUp(false)
+        tvOutcome = "heal_pending"
         kickTvHeal(context, parts[0], port)
         return null
     }
@@ -611,8 +641,11 @@ object Connections {
                 val healed = healTvEndpoint(app, host, failedPort)
                 if (healed != null) {
                     tvError = false
+                    tvOutcome = "discovered"
                     setTvUp(true)
                     setLinkOn(app, "tv", true)
+                } else {
+                    tvOutcome = "no_port"
                 }
             } catch (e: Exception) {
                 // Heal is best-effort; the next attempt retries.
