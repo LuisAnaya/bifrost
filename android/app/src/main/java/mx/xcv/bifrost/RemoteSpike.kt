@@ -1,9 +1,8 @@
 package mx.xcv.bifrost
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyInfo
-import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.InputStream
@@ -14,11 +13,13 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
-import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.KeyPair
 import java.security.PrivateKey
 import java.security.SecureRandom
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.security.spec.PKCS8EncodedKeySpec
 import java.security.interfaces.RSAPublicKey
 import java.util.Date
 import java.util.concurrent.CountDownLatch
@@ -39,8 +40,9 @@ import kotlin.concurrent.thread
  * both protobuf over TLS with varint length framing; the
  * protobuf codec is hand-rolled below (the app carries no
  * protobuf runtime) and covers only the messages these two
- * flows exchange. The client key lives in the Android
- * Keystore. Server authentication comes from the pairing
+ * flows exchange. The client key is a plain software key
+ * in app-private storage (see the TLS identity note below).
+ * Server authentication comes from the pairing
  * exchange itself: the secret the client sends is a hash
  * over both certificates and the code the TV displays, so
  * a wrong endpoint cannot complete pairing; the TLS layer
@@ -57,7 +59,6 @@ object RemoteSpike {
 
     private const val PAIRING_PORT = 6467
     private const val SESSION_PORT = 6466
-    private const val KEY_ALIAS = "bifrost_remote_spike"
     private const val PREFS = "bifrost_remote_spike"
 
     // Feature bits the session asks for, intersected with
@@ -98,78 +99,244 @@ object RemoteSpike {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean("paired", false)
 
-    // -----------------------------------------------------
-    // Client certificate (Android Keystore)
-    // -----------------------------------------------------
+    // ---------------------------------------------------------------
+    // TLS identity
+    //
+    // The client key lives in app-private storage, NOT in the
+    // Android Keystore. Two field builds died inside Conscrypt's
+    // RSA routines while signing with a Keystore-backed key
+    // (error 04000044, 2026-12-20; authorizing RSA-PSS for
+    // TLS 1.3 did not cure it), and every working implementation
+    // of this protocol keeps a plain software key, so the spike
+    // does the same. The certificate is built by hand (DER
+    // below) with the extensions the reference implementation
+    // emits: basic constraints, key usage, subject and
+    // authority key identifiers.
+    // ---------------------------------------------------------------
 
-    private fun keyEntry(context: Context):
-        KeyStore.PrivateKeyEntry {
-        val ks = KeyStore.getInstance("AndroidKeyStore")
-            .apply { load(null) }
-        val existing = ks.getEntry(KEY_ALIAS, null)
-            as? KeyStore.PrivateKeyEntry
-        if (existing != null) {
-            // TLS 1.3 signs the client-certificate proof with
-            // RSA-PSS. A key generated without that padding
-            // authorized makes Conscrypt fail the handshake
-            // with an RSA internal error (field test
-            // 2026-12-20), so an early key is replaced; no
-            // pairing can have completed with it, because the
-            // handshake never got that far.
-            if (!keyLacksPss(existing.privateKey)) return existing
-            ks.deleteEntry(KEY_ALIAS)
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().remove("paired").apply()
+    private data class KeyMaterial(
+        val privateKey: PrivateKey,
+        val certificate: X509Certificate
+    )
+
+    @Volatile
+    private var material: KeyMaterial? = null
+
+    @Volatile
+    var tlsInfo: String = ""
+        private set
+
+    private fun keyMaterial(context: Context): KeyMaterial {
+        material?.let { return it }
+        synchronized(this) {
+            material?.let { return it }
+            val prefs = context.getSharedPreferences(
+                PREFS, Context.MODE_PRIVATE
+            )
+            val loaded = try {
+                val keyB64 = prefs.getString("key_pkcs8", null)
+                val certB64 = prefs.getString("cert_der", null)
+                if (keyB64 != null && certB64 != null) {
+                    val priv = KeyFactory.getInstance("RSA")
+                        .generatePrivate(
+                            PKCS8EncodedKeySpec(
+                                Base64.decode(keyB64, Base64.NO_WRAP)
+                            )
+                        )
+                    val cert = CertificateFactory
+                        .getInstance("X.509")
+                        .generateCertificate(
+                            ByteArrayInputStream(
+                                Base64.decode(
+                                    certB64, Base64.NO_WRAP
+                                )
+                            )
+                        ) as X509Certificate
+                    KeyMaterial(priv, cert)
+                } else {
+                    null
+                }
+            } catch (e: Exception) {
+                null
+            }
+            val km = loaded ?: generateKeyMaterial().also { fresh ->
+                prefs.edit()
+                    .putString(
+                        "key_pkcs8",
+                        Base64.encodeToString(
+                            fresh.privateKey.encoded, Base64.NO_WRAP
+                        )
+                    )
+                    .putString(
+                        "cert_der",
+                        Base64.encodeToString(
+                            fresh.certificate.encoded, Base64.NO_WRAP
+                        )
+                    )
+                    .remove("paired")
+                    .apply()
+            }
+            material = km
+            return km
         }
-        val now = System.currentTimeMillis()
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
-        )
-            .setDigests(
-                KeyProperties.DIGEST_SHA256,
-                KeyProperties.DIGEST_SHA384,
-                KeyProperties.DIGEST_SHA512
-            )
-            .setSignaturePaddings(
-                KeyProperties.SIGNATURE_PADDING_RSA_PKCS1,
-                KeyProperties.SIGNATURE_PADDING_RSA_PSS
-            )
-            .setCertificateSubject(X500Principal("CN=Bifrost Remote"))
-            .setCertificateSerialNumber(BigInteger.ONE)
-            .setCertificateNotBefore(Date(now - 86_400_000L))
-            .setCertificateNotAfter(
-                Date(now + 10L * 365 * 86_400_000L)
-            )
-            .build()
-        KeyPairGenerator.getInstance(
-            KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore"
-        ).apply { initialize(spec) }.generateKeyPair()
-        return ks.getEntry(KEY_ALIAS, null)
-            as KeyStore.PrivateKeyEntry
     }
 
-    private fun keyLacksPss(key: PrivateKey): Boolean = try {
-        val info = KeyFactory
-            .getInstance(key.algorithm, "AndroidKeyStore")
-            .getKeySpec(key, KeyInfo::class.java)
-        KeyProperties.SIGNATURE_PADDING_RSA_PSS !in
-            info.signaturePaddings
-    } catch (e: Exception) {
-        // If the key cannot be inspected, assume the worst
-        // and let the caller regenerate it: a fresh key is
-        // cheap here and a bad one fails every handshake.
-        true
+    private fun generateKeyMaterial(): KeyMaterial {
+        val kpg = KeyPairGenerator.getInstance("RSA")
+        kpg.initialize(2048)
+        val kp = kpg.generateKeyPair()
+        return KeyMaterial(kp.private, buildSelfSignedCert(kp))
+    }
+
+    private fun derLength(len: Int): ByteArray =
+        if (len < 0x80) {
+            byteArrayOf(len.toByte())
+        } else {
+            val bytes = mutableListOf<Byte>()
+            var v = len
+            while (v > 0) {
+                bytes.add(0, (v and 0xFF).toByte())
+                v = v shr 8
+            }
+            byteArrayOf(
+                (0x80 or bytes.size).toByte(),
+                *bytes.toByteArray()
+            )
+        }
+
+    private fun der(tag: Int, content: ByteArray): ByteArray =
+        byteArrayOf(tag.toByte()) + derLength(content.size) + content
+
+    private fun derSequence(content: ByteArray): ByteArray =
+        der(0x30, content)
+
+    private fun derInteger(v: BigInteger): ByteArray =
+        der(0x02, v.toByteArray())
+
+    private fun derUtcTime(d: Date): ByteArray {
+        val f = java.text.SimpleDateFormat(
+            "yyMMddHHmmss'Z'", java.util.Locale.US
+        )
+        f.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        return der(0x17, f.format(d).toByteArray(Charsets.US_ASCII))
+    }
+
+    // AlgorithmIdentifier for rsaEncryption (OID
+    // 1.2.840.113549.1.1.1) with NULL parameters.
+    private fun rsaAlgId(): ByteArray = byteArrayOf(
+        0x30, 0x0D, 0x06, 0x09, 0x2A, 0x86.toByte(), 0x48,
+        0x86.toByte(), 0xF7.toByte(), 0x0D, 0x01, 0x01, 0x01,
+        0x05, 0x00
+    )
+
+    // AlgorithmIdentifier for sha256WithRSAEncryption (OID
+    // 1.2.840.113549.1.1.11) with NULL parameters.
+    private fun sha256WithRsaAlgId(): ByteArray = byteArrayOf(
+        0x30, 0x0D, 0x06, 0x09, 0x2A, 0x86.toByte(), 0x48,
+        0x86.toByte(), 0xF7.toByte(), 0x0D, 0x01, 0x01, 0x0B,
+        0x05, 0x00
+    )
+
+    private fun derExtension(
+        oid: ByteArray, critical: Boolean, valueDer: ByteArray
+    ): ByteArray {
+        var body = der(0x06, oid)
+        if (critical) body += byteArrayOf(0x01, 0x01, 0xFF.toByte())
+        body += der(0x04, valueDer)
+        return derSequence(body)
+    }
+
+    private fun buildSelfSignedCert(kp: KeyPair): X509Certificate {
+        val pub = kp.public as RSAPublicKey
+        val rsaPubDer = derSequence(
+            derInteger(pub.modulus) + derInteger(pub.publicExponent)
+        )
+        val spki = derSequence(
+            rsaAlgId() + der(0x03, byteArrayOf(0) + rsaPubDer)
+        )
+        // Subject key identifier, RFC 5280 method 1: SHA-1 of
+        // the public key value (the RSAPublicKey bytes).
+        val skid = MessageDigest.getInstance("SHA-1")
+            .digest(rsaPubDer)
+        val extensions = der(
+            0xA3,
+            derSequence(
+                derExtension(
+                    byteArrayOf(0x55, 0x1D, 0x13), true,
+                    derSequence(ByteArray(0))
+                ) + derExtension(
+                    byteArrayOf(0x55, 0x1D, 0x0F), true,
+                    byteArrayOf(0x03, 0x02, 0x05, 0xA0.toByte())
+                ) + derExtension(
+                    byteArrayOf(0x55, 0x1D, 0x0E), false,
+                    der(0x04, skid)
+                ) + derExtension(
+                    byteArrayOf(0x55, 0x1D, 0x23), false,
+                    derSequence(
+                        byteArrayOf(0x80.toByte()) +
+                            derLength(skid.size) + skid
+                    )
+                )
+            )
+        )
+        val name = X500Principal("CN=Bifrost Remote").encoded
+        val now = System.currentTimeMillis()
+        val validity = derSequence(
+            derUtcTime(Date(now - 86_400_000L)) +
+                derUtcTime(Date(now + 315_360_000_000L))
+        )
+        val tbs = derSequence(
+            der(0xA0, derInteger(BigInteger.valueOf(2))) +
+                derInteger(BigInteger.ONE) +
+                sha256WithRsaAlgId() +
+                derSequence(name) +
+                validity +
+                derSequence(name) +
+                spki +
+                extensions
+        )
+        val sig = java.security.Signature.getInstance("SHA256withRSA")
+        sig.initSign(kp.private)
+        sig.update(tbs)
+        val cert = derSequence(
+            tbs + sha256WithRsaAlgId() + der(
+                0x03,
+                byteArrayOf(0) + sig.sign()
+            )
+        )
+        return CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(cert))
+            as X509Certificate
+    }
+
+    private fun errorChain(e: Throwable): String {
+        val parts = mutableListOf<String>()
+        var cur: Throwable? = e
+        while (cur != null && parts.size < 4) {
+            parts += (cur.message ?: cur.javaClass.simpleName)
+            cur = cur.cause
+        }
+        return parts.joinToString(" <- ")
     }
 
     private class SpikeKeyManager(
-        private val entry: KeyStore.PrivateKeyEntry
+        private val km: KeyMaterial
     ) : X509KeyManager {
+        override fun getClientAliases(
+            keyType: String?,
+            issuers: Array<out java.security.Principal>?
+        ): Array<String> = arrayOf("bifrost")
+
         override fun chooseClientAlias(
             keyType: Array<out String>?,
             issuers: Array<out java.security.Principal>?,
             socket: java.net.Socket?
-        ): String = KEY_ALIAS
+        ): String = "bifrost"
+
+        override fun getServerAliases(
+            keyType: String?,
+            issuers: Array<out java.security.Principal>?
+        ): Array<String>? = null
 
         override fun chooseServerAlias(
             keyType: String?,
@@ -179,21 +346,10 @@ object RemoteSpike {
 
         override fun getCertificateChain(
             alias: String?
-        ): Array<X509Certificate> =
-            arrayOf(entry.certificate as X509Certificate)
+        ): Array<X509Certificate> = arrayOf(km.certificate)
 
         override fun getPrivateKey(alias: String?): PrivateKey =
-            entry.privateKey
-
-        override fun getClientAliases(
-            keyType: String?,
-            issuers: Array<out java.security.Principal>?
-        ): Array<String> = arrayOf(KEY_ALIAS)
-
-        override fun getServerAliases(
-            keyType: String?,
-            issuers: Array<out java.security.Principal>?
-        ): Array<String>? = null
+            km.privateKey
     }
 
     private fun connectTls(
@@ -215,7 +371,7 @@ object RemoteSpike {
                 Array<X509Certificate> = emptyArray()
         }
         ctx.init(
-            arrayOf(SpikeKeyManager(keyEntry(context))),
+            arrayOf(SpikeKeyManager(keyMaterial(context))),
             arrayOf(trustAll),
             SecureRandom()
         )
@@ -223,6 +379,12 @@ object RemoteSpike {
         sock.connect(InetSocketAddress(host, port), timeoutMs)
         sock.soTimeout = timeoutMs
         sock.startHandshake()
+        tlsInfo = try {
+            "${sock.session.protocol}/" +
+                sock.session.cipherSuite
+        } catch (e: Exception) {
+            ""
+        }
         return sock
     }
 
@@ -459,7 +621,7 @@ object RemoteSpike {
     ): String {
         val host = tvHost(context) ?: return "No TV address: " +
             "the saved endpoint is not a private LAN address."
-        val entry = keyEntry(context)
+        val km = keyMaterial(context)
         var sock: SSLSocket? = null
         try {
             sock = connectTls(context, host, PAIRING_PORT, 12_000)
@@ -522,7 +684,7 @@ object RemoteSpike {
                             return "The code must be 6 hex characters."
                         }
                         val secret = pairingSecret(
-                            entry.certificate as X509Certificate,
+                            km.certificate,
                             serverCert,
                             codeBytes.copyOfRange(1, 3)
                         )
@@ -555,7 +717,7 @@ object RemoteSpike {
         } catch (e: Exception) {
             status = "Pairing failed"
             return "Pairing failed: " +
-                (e.message ?: e.javaClass.simpleName)
+                errorChain(e)
         } finally {
             try {
                 sock?.close()
@@ -620,7 +782,7 @@ object RemoteSpike {
         } catch (e: Exception) {
             status = "Remote connect failed"
             "Remote connect failed: " +
-                (e.message ?: e.javaClass.simpleName)
+                errorChain(e)
         }
     }
 
@@ -721,7 +883,7 @@ object RemoteSpike {
             "Sent key $keyCode."
         } catch (e: Exception) {
             "Send failed: " +
-                (e.message ?: e.javaClass.simpleName)
+                errorChain(e)
         }
     }
 
