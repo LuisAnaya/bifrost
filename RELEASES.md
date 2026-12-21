@@ -3,7 +3,35 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.17 — 2026-12-20 (current)
+## 1.36.18 — 2026-12-20 (current)
+
+On TV: Cast receiver and mirrored-casting media (PR #53).
+
+The On TV card used to read only the TV's own media sessions,
+which left it blind to anything played from another device: the
+built-in Cast receiver never publishes a session there, and a
+mirrored screen holds no media data on the TV at all. The TV
+snapshot now falls back to two more sources when its own
+sessions are empty: the Cast receiver's live media status, and,
+when the TV is mirroring a phone, the phone's own casting
+session. A related fix in the media sampler: the audio-focus
+guard no longer discards sessions labelled as remote playback
+("Casting to"), whose apps never hold local focus by design;
+ghost-session filtering for local mirrors is unchanged.
+Content played by the TV's own apps is reported exactly as
+before.
+
+**Download:** [bifrost-1.36.18.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.18/bifrost-1.36.18.apk) (GitHub Releases)
+**SHA-256:** `74d84f440611a170ed1b3b0777aa24d057dea0b4be4c6d85056e99db4a788d15`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 153
+
+versionName: 1.36.18
+
+commit: 25794c5
+
+## 1.36.17 — 2026-12-20
 
 Executor lanes and budgets (PR #51).
 
