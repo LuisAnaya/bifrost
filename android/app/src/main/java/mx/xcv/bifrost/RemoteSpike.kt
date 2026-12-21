@@ -2,6 +2,7 @@ package mx.xcv.bifrost
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -11,6 +12,7 @@ import java.math.BigInteger
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -100,11 +102,25 @@ object RemoteSpike {
     // Client certificate (Android Keystore)
     // -----------------------------------------------------
 
-    private fun keyEntry(): KeyStore.PrivateKeyEntry {
+    private fun keyEntry(context: Context):
+        KeyStore.PrivateKeyEntry {
         val ks = KeyStore.getInstance("AndroidKeyStore")
             .apply { load(null) }
-        (ks.getEntry(KEY_ALIAS, null) as? KeyStore.PrivateKeyEntry)
-            ?.let { return it }
+        val existing = ks.getEntry(KEY_ALIAS, null)
+            as? KeyStore.PrivateKeyEntry
+        if (existing != null) {
+            // TLS 1.3 signs the client-certificate proof with
+            // RSA-PSS. A key generated without that padding
+            // authorized makes Conscrypt fail the handshake
+            // with an RSA internal error (field test
+            // 2026-12-20), so an early key is replaced; no
+            // pairing can have completed with it, because the
+            // handshake never got that far.
+            if (!keyLacksPss(existing.privateKey)) return existing
+            ks.deleteEntry(KEY_ALIAS)
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().remove("paired").apply()
+        }
         val now = System.currentTimeMillis()
         val spec = KeyGenParameterSpec.Builder(
             KEY_ALIAS,
@@ -116,7 +132,8 @@ object RemoteSpike {
                 KeyProperties.DIGEST_SHA512
             )
             .setSignaturePaddings(
-                KeyProperties.SIGNATURE_PADDING_RSA_PKCS1
+                KeyProperties.SIGNATURE_PADDING_RSA_PKCS1,
+                KeyProperties.SIGNATURE_PADDING_RSA_PSS
             )
             .setCertificateSubject(X500Principal("CN=Bifrost Remote"))
             .setCertificateSerialNumber(BigInteger.ONE)
@@ -130,6 +147,19 @@ object RemoteSpike {
         ).apply { initialize(spec) }.generateKeyPair()
         return ks.getEntry(KEY_ALIAS, null)
             as KeyStore.PrivateKeyEntry
+    }
+
+    private fun keyLacksPss(key: PrivateKey): Boolean = try {
+        val info = KeyFactory
+            .getInstance(key.algorithm, "AndroidKeyStore")
+            .getKeySpec(key, KeyInfo::class.java)
+        KeyProperties.SIGNATURE_PADDING_RSA_PSS !in
+            info.signaturePaddings
+    } catch (e: Exception) {
+        // If the key cannot be inspected, assume the worst
+        // and let the caller regenerate it: a fresh key is
+        // cheap here and a bad one fails every handshake.
+        true
     }
 
     private class SpikeKeyManager(
@@ -167,7 +197,7 @@ object RemoteSpike {
     }
 
     private fun connectTls(
-        host: String, port: Int, timeoutMs: Int
+        context: Context, host: String, port: Int, timeoutMs: Int
     ): SSLSocket {
         val ctx = SSLContext.getInstance("TLS")
         val trustAll = object : X509TrustManager {
@@ -185,7 +215,7 @@ object RemoteSpike {
                 Array<X509Certificate> = emptyArray()
         }
         ctx.init(
-            arrayOf(SpikeKeyManager(keyEntry())),
+            arrayOf(SpikeKeyManager(keyEntry(context))),
             arrayOf(trustAll),
             SecureRandom()
         )
@@ -429,10 +459,10 @@ object RemoteSpike {
     ): String {
         val host = tvHost(context) ?: return "No TV address: " +
             "the saved endpoint is not a private LAN address."
-        val entry = keyEntry()
+        val entry = keyEntry(context)
         var sock: SSLSocket? = null
         try {
-            sock = connectTls(host, PAIRING_PORT, 12_000)
+            sock = connectTls(context, host, PAIRING_PORT, 12_000)
             val serverCert = sock.session.peerCertificates
                 .firstOrNull() as? X509Certificate
                 ?: return "The TV presented no certificate."
@@ -569,7 +599,7 @@ object RemoteSpike {
         val host = tvHost(context) ?: return "No TV address: " +
             "the saved endpoint is not a private LAN address."
         return try {
-            val sock = connectTls(host, SESSION_PORT, 12_000)
+            val sock = connectTls(context, host, SESSION_PORT, 12_000)
             sock.soTimeout = 20_000
             val s = Session(sock)
             session = s
