@@ -233,9 +233,18 @@ object ActivityState {
             // the TV, 2026-12-16: a mirror leaves the focus
             // stack empty, local playback holds its package).
             // Fail-open: without an audio dump, keep the media.
+            // A remote-playback session is the exception: when
+            // this device casts to another, the session is the
+            // truth about what plays and its app never holds
+            // local focus, by design (verified live 2026-12-20:
+            // a cast browser session, PLAYING with full metadata,
+            // had no focus request at all while its movie played
+            // on the TV). Android labels such sessions with a
+            // "Casting to" artist string.
             val audioDump = execText(conn, "dumpsys audio")
             if (audioDump != null &&
-                media.optString("app") !in focusHolders(audioDump)
+                media.optString("app") !in focusHolders(audioDump) &&
+                !media.optString("artist").startsWith("Casting to")
             ) {
                 media = null
             }
@@ -245,6 +254,27 @@ object ActivityState {
             // it plays what other devices send it without ever
             // publishing a session the dump above could show.
             media = castMedia(context)
+        }
+        if (which == "tv" && media == null &&
+            foreground?.contains("miracast", ignoreCase = true) == true
+        ) {
+            // Third source: the TV is mirroring the phone (its
+            // foreground is the Miracast sink), so it displays
+            // whatever the phone plays and holds no media data of
+            // its own at all. The phone's session is the only
+            // place the content exists as data; borrow it when
+            // the phone declares it is casting. The app field is
+            // rewritten to "cast": the card and the events then
+            // name the transport, not the phone's player app.
+            val phoneMedia = snapshot(context, "phone")
+                .optJSONObject("media")
+            if (phoneMedia != null &&
+                phoneMedia.optString("artist")
+                    .startsWith("Casting to")
+            ) {
+                media = JSONObject(phoneMedia.toString())
+                    .put("app", "cast")
+            }
         }
         if (which == "tv" && screen == "asleep") {
             // A sleeping TV shows nothing: the last media
