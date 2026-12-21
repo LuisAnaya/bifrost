@@ -245,6 +245,21 @@ object ActivityState {
             prefs.edit().remove("screen_$which").apply()
             return out
         }
+        if (which == "tv" && RemoteTransport.isLive() &&
+            RemoteTransport.tvOn == false
+        ) {
+            // The live remote session reports the TV asleep:
+            // authoritative, and free. The debug shell hangs
+            // in that state (2026-12-21) and a sleeping TV
+            // has no foreground or media to report anyway,
+            // so the debug reads are skipped entirely.
+            prefs.edit()
+                .putString("screen_$which", "asleep").apply()
+            out.put("screen", "asleep")
+            out.put("foreground_app", JSONObject.NULL)
+            out.put("media", JSONObject.NULL)
+            return out
+        }
         val conn = if (which == "tv") Connections.tv else Connections.phone
         val power = execText(conn, "dumpsys power")
         var screen = power?.let { parseScreen(it) }
