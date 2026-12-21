@@ -36,6 +36,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -152,6 +154,8 @@ class MainActivity : Activity() {
     private lateinit var executorDetail: TextView
     private lateinit var executorSpans: TextView
     private lateinit var relayKeyField: EditText
+    @Volatile private var remotePinCode: String? = null
+    @Volatile private var remotePinLatch: CountDownLatch? = null
     private var keyEditing = false
     private var keyShown = false
     private var keyListener: android.text.method.KeyListener? = null
@@ -858,13 +862,11 @@ class MainActivity : Activity() {
         val qaWake = qaTile(R.drawable.ic_power, "Turn on") {
             thread {
                 if (tvPowerOn) {
-                    val r = Connections.exec(
-                        Connections.tv,
-                        listOf("shell", "input", "keyevent", "26"),
-                        false, 10
+                    val delivered = Connections.tvKey(
+                        this@MainActivity, 26
                     )
                     runOnUiThread {
-                        if (r.rc == 0) logOk("TV off.", "tv")
+                        if (delivered) logOk("TV off.", "tv")
                         else logError("Power off failed.", "tv")
                         delayedRefresh()
                         refreshActivityCards(force = true)
@@ -1179,6 +1181,52 @@ class MainActivity : Activity() {
                     showTvEndpointDialog()
                 }
             ))
+            // Hybrid transport (design: REMOTE-TRANSPORT-
+            // DESIGN.md): the remote control tier pairs once
+            // here; afterwards it connects on demand under the
+            // normal TV controls. There is no separate key
+            // panel: power, volume and navigation already live
+            // on the tiles and cards, and the seam routes them.
+            sheet.addView(TextView(this).apply {
+                text = "Remote control"
+                textSize = 15f
+                setTextColor(textPrimary)
+                setPadding(0, dp(14), 0, 0)
+            })
+            val remoteDetail = deviceDetail()
+            remoteDetail.text =
+                RemoteTransport.stateLine(this@MainActivity)
+            sheet.addView(remoteDetail)
+            sheet.addView(buttonRow(
+                pillButton(
+                    if (RemoteTransport.isPaired(this)) {
+                        "Pair remote again"
+                    } else {
+                        "Pair remote"
+                    },
+                    primary = !RemoteTransport.isPaired(this)
+                ) {
+                    thread {
+                        val result = RemoteTransport.pair(
+                            this@MainActivity
+                        ) {
+                            val latch = CountDownLatch(1)
+                            remotePinLatch = latch
+                            remotePinCode = null
+                            runOnUiThread { showRemotePinSheet() }
+                            latch.await(180, TimeUnit.SECONDS)
+                            remotePinCode
+                        }
+                        runOnUiThread {
+                            logOk(result, "tv")
+                            remoteDetail.text =
+                                RemoteTransport.stateLine(
+                                    this@MainActivity
+                                )
+                        }
+                    }
+                }
+            ))
             sheet.addView(buttonRow(
                 pillButton("Forget TV", danger = true) {
                     activeSheet?.dismiss()
@@ -1200,6 +1248,51 @@ class MainActivity : Activity() {
                 }
             ))
         }
+    }
+
+    /** One-line state of the remote spike for the TV sheet. */
+    /**
+     * The pairing-code sheet for the remote transport: the TV
+     * shows the code, the user types it here, and the
+     * pairing thread waiting on the latch picks it up.
+     */
+    private fun showRemotePinSheet() {
+        lateinit var field: EditText
+        lateinit var dialog: Dialog
+        dialog = bottomSheet(
+            "Remote pairing code",
+            onDismissExtra = {
+                // Any dismissal releases the pairing thread;
+                // a code already submitted stays submitted.
+                remotePinLatch?.countDown()
+            }
+        ) { sheet ->
+            sheet.addView(TextView(this).apply {
+                text = "Enter the code shown on the TV. " +
+                    "It is 6 hexadecimal characters."
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(6), 0, 0)
+            })
+            field = sheetField("Code").apply {
+                inputType = InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            }
+            sheet.addView(field)
+            sheet.addView(buttonRow(
+                pillButton("Send code", primary = true) {
+                    remotePinCode = field.text.toString()
+                    remotePinLatch?.countDown()
+                    dialog.dismiss()
+                },
+                pillButton("Cancel") {
+                    remotePinCode = null
+                    remotePinLatch?.countDown()
+                    dialog.dismiss()
+                }
+            ))
+        }
+        activeSheet = dialog
     }
 
     private fun showCameraSheet() {
@@ -5182,11 +5275,7 @@ ImageView(this).apply {
     /** Media keys to the TV, then a forced activity refresh. */
     private fun tvMediaKey(code: Int) {
         thread {
-            Connections.exec(
-                Connections.tv,
-                listOf("shell", "input", "keyevent", code.toString()),
-                false, 10
-            )
+            Connections.tvKey(this, code)
             Thread.sleep(700)
             runOnUiThread { refreshActivityCards(force = true) }
         }
@@ -5232,7 +5321,9 @@ ImageView(this).apply {
 
     private fun showTvVolumeSheet() {
         bottomSheet("TV volume") { sheet ->
-            if (!Connections.tvIsUp()) {
+            if (!Connections.tvIsUp() &&
+                !RemoteTransport.isPaired(this)
+            ) {
                 sheet.addView(TextView(this).apply {
                     text = "The TV is not connected. Connect it from the Devices tab first."
                     textSize = 13f
@@ -5257,11 +5348,11 @@ ImageView(this).apply {
     private fun tvKeyEvent(code: Int) {
         thread {
             try {
-                Connections.exec(
-                    Connections.tv,
-                    listOf("shell", "input", "keyevent", code.toString()),
-                    false, 10
-                )
+                if (!Connections.tvKey(this, code)) {
+                    runOnUiThread {
+                        logError("Volume key failed: no TV tier is up.", "tv")
+                    }
+                }
             } catch (e: Exception) {
                 runOnUiThread { logError("Volume key failed: ${e.message}", "tv") }
             }
