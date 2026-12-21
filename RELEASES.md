@@ -3,7 +3,23 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.18 — 2026-12-20 (current)
+## 1.36.19 — 2026-12-21 (current)
+
+Hybrid TV transport: a remote control tier beside the debug link (PR #55).
+
+Basic TV control no longer depends on the debug link. The app now also speaks the Android TV Remote Service protocol (pairing on port 6467, session on port 6466) as a second transport under the same TV link: power, volume, navigation, media keys and the wake routine route to the remote session when it is live and fall back to the debug link otherwise, while shell, screenshots and diagnostics stay on the debug link exactly as before. Pairing is a one-time code exchange from the TV sheet (Remote control row); afterwards the session connects on demand, and a pairing the TV no longer trusts is reported as lost instead of failing silently. This is the failure class behind the link dropping when the TV changes Wi-Fi band or reboots: the remote ports are fixed and need no debugging switch, so control survives events that take the debug link down.
+
+**Download:** [bifrost-1.36.19.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.19/bifrost-1.36.19.apk) (GitHub Releases)
+**SHA-256:** `f8eccda5638818b77450e2e2c40fa6d6b2692d40d6b927297c832afe0ac48c9e`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 154
+
+versionName: 1.36.19
+
+commit: 653702d
+
+## 1.36.18 — 2026-12-20
 
 On TV: Cast receiver and mirrored-casting media (PR #53).
 
