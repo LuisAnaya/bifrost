@@ -3,7 +3,38 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.16 — 2026-12-19 (current)
+## 1.36.17 — 2026-12-20 (current)
+
+Executor lanes and budgets (PR #51).
+
+Claimed commands used to execute one at a time on a single
+thread, so a slow command starved everything behind it: in the
+field, a wake grinding against a healing TV link held up pings
+and a lamp toggle for minutes. The executor is now a dispatcher
+plus two lanes. Commands are classified by kind into a fast lane
+(ping, describe, audit, ble, cast, ui, act, camera, panic, and
+raw exec with a short declared timeout) and a slow lane (wake,
+stream, batch, files, automation, long raw exec, and any
+unknown kind, so unclassified work can never starve the fast
+lane). Each lane runs command bodies with a time budget (30 s
+fast, 180 s slow, 300 s wake); a body that outlives its budget
+is abandoned with a timeout result and can never overwrite it
+afterwards. Command spans now record their lane. Also, wakeTv
+waits up to 60 s for a running TV port heal to land the link
+before sending the wake key, instead of failing before the heal
+arrives.
+
+**Download:** [bifrost-1.36.17.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.17/bifrost-1.36.17.apk) (GitHub Releases)
+**SHA-256:** `4a9473bbb83f6dc9e18c2ccfe473b210c3bc2fe099ad10610e3fe4b755d0aee0`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 152
+
+versionName: 1.36.17
+
+commit: 1a3fd85
+
+## 1.36.16 — 2026-12-19
 
 Link restore: triggers and telemetry (PR #49).
 
