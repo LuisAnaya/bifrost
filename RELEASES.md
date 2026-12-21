@@ -3,7 +3,23 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.21 — 2026-12-21 (current)
+## 1.36.22 — 2026-12-21 (current)
+
+One link state for every surface (PR #59).
+
+The hybrid transport reported the TV's state from two different sources, and they disagreed in the field: Status showed the TV asleep with a connected dot while Devices showed it failed. The hybrid rule (the link is connected when at least one tier is live) existed only inside the activity snapshot, while the device-state model behind the Devices rows, the widget and the hero still derived from the debug link alone; and the remote tier's power report was never cleared when its session died, so a dead session could keep reporting a stale power state. The device-state model and the snapshot now compute the connected flag from the same hybrid fact, a remote-only snapshot never touches the hanging debug shell, and the remote power state dies with its session.
+
+**Download:** [bifrost-1.36.22.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.22/bifrost-1.36.22.apk) (GitHub Releases)
+**SHA-256:** `02c10c6780f9d2a2ea10d54fd772ae5d9346cb5b356ddbbf04428614a60a4103`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 157
+
+versionName: 1.36.22
+
+commit: 826d6de
+
+## 1.36.21 — 2026-12-21
 
 Hybrid transport, second round: a maintained remote session and a wake that cannot be held hostage (PR #57).
 
