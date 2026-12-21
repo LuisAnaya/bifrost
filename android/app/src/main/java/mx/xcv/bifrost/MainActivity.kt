@@ -36,6 +36,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -152,6 +154,8 @@ class MainActivity : Activity() {
     private lateinit var executorDetail: TextView
     private lateinit var executorSpans: TextView
     private lateinit var relayKeyField: EditText
+    @Volatile private var remotePinCode: String? = null
+    @Volatile private var remotePinLatch: CountDownLatch? = null
     private var keyEditing = false
     private var keyShown = false
     private var keyListener: android.text.method.KeyListener? = null
@@ -1179,6 +1183,89 @@ class MainActivity : Activity() {
                     showTvEndpointDialog()
                 }
             ))
+            // Remote v2 spike (design Phase 0): pairing and
+            // a live session against the TV's remote service,
+            // independent of the debug link above.
+            sheet.addView(TextView(this).apply {
+                text = "Remote control (spike)"
+                textSize = 15f
+                setTextColor(textPrimary)
+                setPadding(0, dp(14), 0, 0)
+            })
+            val spikeDetail = deviceDetail()
+            spikeDetail.text = remoteSpikeLine()
+            sheet.addView(spikeDetail)
+            sheet.addView(buttonRow(
+                pillButton("Pair remote") {
+                    thread {
+                        val result = RemoteSpike.pair(
+                            this@MainActivity
+                        ) {
+                            val latch = CountDownLatch(1)
+                            remotePinLatch = latch
+                            remotePinCode = null
+                            runOnUiThread { showRemotePinSheet() }
+                            latch.await(180, TimeUnit.SECONDS)
+                            remotePinCode
+                        }
+                        runOnUiThread {
+                            logOk(result, "tv")
+                            spikeDetail.text = remoteSpikeLine()
+                        }
+                    }
+                },
+                pillButton("Connect remote") {
+                    thread {
+                        val result =
+                            RemoteSpike.connect(this@MainActivity)
+                        runOnUiThread {
+                            logOk(result, "tv")
+                            spikeDetail.text = remoteSpikeLine()
+                        }
+                    }
+                },
+                pillButton("Disconnect remote") {
+                    RemoteSpike.disconnect()
+                    logOk("Remote session closed.", "tv")
+                    spikeDetail.text = remoteSpikeLine()
+                }
+            ))
+            sheet.addView(buttonRow(
+                pillButton("Power") {
+                    spikeKey(RemoteSpike.KEY_POWER)
+                },
+                pillButton("Vol -") {
+                    spikeKey(RemoteSpike.KEY_VOLUME_DOWN)
+                },
+                pillButton("Vol +") {
+                    spikeKey(RemoteSpike.KEY_VOLUME_UP)
+                }
+            ))
+            sheet.addView(buttonRow(
+                pillButton("Up") {
+                    spikeKey(RemoteSpike.KEY_DPAD_UP)
+                },
+                pillButton("OK") {
+                    spikeKey(RemoteSpike.KEY_DPAD_CENTER)
+                },
+                pillButton("Down") {
+                    spikeKey(RemoteSpike.KEY_DPAD_DOWN)
+                }
+            ))
+            sheet.addView(buttonRow(
+                pillButton("Left") {
+                    spikeKey(RemoteSpike.KEY_DPAD_LEFT)
+                },
+                pillButton("Right") {
+                    spikeKey(RemoteSpike.KEY_DPAD_RIGHT)
+                },
+                pillButton("Back") {
+                    spikeKey(RemoteSpike.KEY_BACK)
+                },
+                pillButton("Home") {
+                    spikeKey(RemoteSpike.KEY_HOME)
+                }
+            ))
             sheet.addView(buttonRow(
                 pillButton("Forget TV", danger = true) {
                     activeSheet?.dismiss()
@@ -1200,6 +1287,80 @@ class MainActivity : Activity() {
                 }
             ))
         }
+    }
+
+    /** One-line state of the remote spike for the TV sheet. */
+    private fun remoteSpikeLine(): String {
+        val parts = mutableListOf<String>()
+        parts += if (RemoteSpike.pairedFlag(this)) {
+            "Remote: paired"
+        } else {
+            "Remote: not paired"
+        }
+        if (RemoteSpike.sessionReady) parts += "session live"
+        RemoteSpike.deviceInfo?.let { parts += it }
+        RemoteSpike.volumeInfo?.let { parts += it }
+        RemoteSpike.tvOn?.let {
+            parts += if (it) "TV on" else "TV off"
+        }
+        return parts.joinToString(" \u00b7 ")
+    }
+
+    private fun spikeKey(keyCode: Int) {
+        thread {
+            val result = RemoteSpike.sendKey(keyCode)
+            runOnUiThread {
+                if (result.startsWith("Sent")) {
+                    logOk(result, "tv")
+                } else {
+                    logWarn(result, "tv")
+                }
+            }
+        }
+    }
+
+    /**
+     * The pairing-code sheet for the remote spike: the TV
+     * shows the code, the user types it here, and the
+     * pairing thread waiting on the latch picks it up.
+     */
+    private fun showRemotePinSheet() {
+        lateinit var field: EditText
+        lateinit var dialog: Dialog
+        dialog = bottomSheet(
+            "Remote pairing code",
+            onDismissExtra = {
+                // Any dismissal releases the pairing thread;
+                // a code already submitted stays submitted.
+                remotePinLatch?.countDown()
+            }
+        ) { sheet ->
+            sheet.addView(TextView(this).apply {
+                text = "Enter the code shown on the TV. " +
+                    "It is 6 hexadecimal characters."
+                textSize = 13f
+                setTextColor(textSecondary)
+                setPadding(0, dp(6), 0, 0)
+            })
+            field = sheetField("Code").apply {
+                inputType = InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            }
+            sheet.addView(field)
+            sheet.addView(buttonRow(
+                pillButton("Send code", primary = true) {
+                    remotePinCode = field.text.toString()
+                    remotePinLatch?.countDown()
+                    dialog.dismiss()
+                },
+                pillButton("Cancel") {
+                    remotePinCode = null
+                    remotePinLatch?.countDown()
+                    dialog.dismiss()
+                }
+            ))
+        }
+        activeSheet = dialog
     }
 
     private fun showCameraSheet() {

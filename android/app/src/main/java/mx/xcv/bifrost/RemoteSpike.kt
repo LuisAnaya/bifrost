@@ -1,0 +1,702 @@
+package mx.xcv.bifrost
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.InputStream
+import java.io.OutputStream
+import java.math.BigInteger
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.security.interfaces.RSAPublicKey
+import java.util.Date
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509KeyManager
+import javax.net.ssl.X509TrustManager
+import javax.security.auth.x500.X500Principal
+import kotlin.concurrent.thread
+
+/**
+ * Phase 0 spike for the hybrid TV transport (design doc,
+ * section 8): verifies the Android TV Remote Service v2
+ * protocol against a real TV before any production transport
+ * is built. Pairing speaks the Polo protocol on port 6467
+ * and the session speaks the remote protocol on port 6466,
+ * both protobuf over TLS with varint length framing; the
+ * protobuf codec is hand-rolled below (the app carries no
+ * protobuf runtime) and covers only the messages these two
+ * flows exchange. The client key lives in the Android
+ * Keystore. Server authentication comes from the pairing
+ * exchange itself: the secret the client sends is a hash
+ * over both certificates and the code the TV displays, so
+ * a wrong endpoint cannot complete pairing; the TLS layer
+ * therefore accepts the TV's self-signed certificate as the
+ * reference implementation does.
+ *
+ * The spike is self-contained and best-effort: failures are
+ * reported to the caller, nothing retries silently, and no
+ * other part of the app depends on this file. If the spike
+ * fails its field test the design stops and this file goes
+ * away.
+ */
+object RemoteSpike {
+
+    private const val PAIRING_PORT = 6467
+    private const val SESSION_PORT = 6466
+    private const val KEY_ALIAS = "bifrost_remote_spike"
+    private const val PREFS = "bifrost_remote_spike"
+
+    // Feature bits the session asks for, intersected with
+    // what the TV offers: PING | KEY | POWER | VOLUME |
+    // APP_LINK.
+    private const val FEATURES = 1 or 2 or 32 or 64 or 512
+
+    const val KEY_HOME = 3
+    const val KEY_BACK = 4
+    const val KEY_DPAD_UP = 19
+    const val KEY_DPAD_DOWN = 20
+    const val KEY_DPAD_LEFT = 21
+    const val KEY_DPAD_RIGHT = 22
+    const val KEY_DPAD_CENTER = 23
+    const val KEY_VOLUME_UP = 24
+    const val KEY_VOLUME_DOWN = 25
+    const val KEY_POWER = 26
+    const val KEY_VOLUME_MUTE = 164
+
+    @Volatile
+    var status: String = "Idle"
+        private set
+    @Volatile
+    var deviceInfo: String? = null
+        private set
+    @Volatile
+    var volumeInfo: String? = null
+        private set
+    @Volatile
+    var tvOn: Boolean? = null
+        private set
+
+    @Volatile
+    private var session: Session? = null
+    val sessionReady: Boolean get() = session?.ready == true
+
+    fun pairedFlag(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean("paired", false)
+
+    // -----------------------------------------------------
+    // Client certificate (Android Keystore)
+    // -----------------------------------------------------
+
+    private fun keyEntry(): KeyStore.PrivateKeyEntry {
+        val ks = KeyStore.getInstance("AndroidKeyStore")
+            .apply { load(null) }
+        (ks.getEntry(KEY_ALIAS, null) as? KeyStore.PrivateKeyEntry)
+            ?.let { return it }
+        val now = System.currentTimeMillis()
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
+        )
+            .setDigests(
+                KeyProperties.DIGEST_SHA256,
+                KeyProperties.DIGEST_SHA384,
+                KeyProperties.DIGEST_SHA512
+            )
+            .setSignaturePaddings(
+                KeyProperties.SIGNATURE_PADDING_RSA_PKCS1
+            )
+            .setCertificateSubject(X500Principal("CN=Bifrost Remote"))
+            .setCertificateSerialNumber(BigInteger.ONE)
+            .setCertificateNotBefore(Date(now - 86_400_000L))
+            .setCertificateNotAfter(
+                Date(now + 10L * 365 * 86_400_000L)
+            )
+            .build()
+        KeyPairGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore"
+        ).apply { initialize(spec) }.generateKeyPair()
+        return ks.getEntry(KEY_ALIAS, null)
+            as KeyStore.PrivateKeyEntry
+    }
+
+    private class SpikeKeyManager(
+        private val entry: KeyStore.PrivateKeyEntry
+    ) : X509KeyManager {
+        override fun chooseClientAlias(
+            keyType: Array<out String>?,
+            issuers: Array<out java.security.Principal>?,
+            socket: java.net.Socket?
+        ): String = KEY_ALIAS
+
+        override fun chooseServerAlias(
+            keyType: String?,
+            issuers: Array<out java.security.Principal>?,
+            socket: java.net.Socket?
+        ): String? = null
+
+        override fun getCertificateChain(
+            alias: String?
+        ): Array<X509Certificate> =
+            arrayOf(entry.certificate as X509Certificate)
+
+        override fun getPrivateKey(alias: String?): PrivateKey =
+            entry.privateKey
+
+        override fun getClientAliases(
+            keyType: String?,
+            issuers: Array<out java.security.Principal>?
+        ): Array<String> = arrayOf(KEY_ALIAS)
+
+        override fun getServerAliases(
+            keyType: String?,
+            issuers: Array<out java.security.Principal>?
+        ): Array<String>? = null
+    }
+
+    private fun connectTls(
+        host: String, port: Int, timeoutMs: Int
+    ): SSLSocket {
+        val ctx = SSLContext.getInstance("TLS")
+        val trustAll = object : X509TrustManager {
+            override fun checkClientTrusted(
+                chain: Array<out X509Certificate>?, authType: String?
+            ) {
+            }
+
+            override fun checkServerTrusted(
+                chain: Array<out X509Certificate>?, authType: String?
+            ) {
+            }
+
+            override fun getAcceptedIssuers():
+                Array<X509Certificate> = emptyArray()
+        }
+        ctx.init(
+            arrayOf(SpikeKeyManager(keyEntry())),
+            arrayOf(trustAll),
+            SecureRandom()
+        )
+        val sock = ctx.socketFactory.createSocket() as SSLSocket
+        sock.connect(InetSocketAddress(host, port), timeoutMs)
+        sock.soTimeout = timeoutMs
+        sock.startHandshake()
+        return sock
+    }
+
+    // -----------------------------------------------------
+    // TV address: the host part of the saved ADB endpoint,
+    // private LAN only (same rule as the Cast client).
+    // -----------------------------------------------------
+
+    private fun tvHost(context: Context): String? {
+        val host = Connections.tvEndpoint(context)
+            .substringBefore(":")
+        val ip = try {
+            InetAddress.getByName(host)
+        } catch (e: Exception) {
+            return null
+        }
+        if (ip !is Inet4Address) return null
+        val b = ip.address.map { it.toInt() and 0xFF }
+        val privateLan = b[0] == 10 ||
+            (b[0] == 172 && b[1] in 16..31) ||
+            (b[0] == 192 && b[1] == 168)
+        return if (privateLan) host else null
+    }
+
+    // -----------------------------------------------------
+    // Minimal protobuf codec (varint + length-delimited)
+    // -----------------------------------------------------
+
+    private class ProtoWriter {
+        private val buf = ByteArrayOutputStream()
+
+        fun varint(v: Long): ProtoWriter {
+            var x = v
+            while (true) {
+                val b = (x and 0x7F).toInt()
+                x = x ushr 7
+                if (x == 0L) {
+                    buf.write(b)
+                    break
+                }
+                buf.write(b or 0x80)
+            }
+            return this
+        }
+
+        private fun tag(field: Int, wire: Int): ProtoWriter =
+            varint(((field shl 3) or wire).toLong())
+
+        fun int(field: Int, v: Long): ProtoWriter {
+            tag(field, 0)
+            return varint(v)
+        }
+
+        fun bytes(field: Int, data: ByteArray): ProtoWriter {
+            tag(field, 2)
+            varint(data.size.toLong())
+            buf.write(data)
+            return this
+        }
+
+        fun str(field: Int, s: String): ProtoWriter =
+            bytes(field, s.toByteArray(Charsets.UTF_8))
+
+        fun msg(field: Int, payload: ByteArray): ProtoWriter =
+            bytes(field, payload)
+
+        fun build(): ByteArray = buf.toByteArray()
+    }
+
+    /** A parsed message: field number to values, in order. */
+    private class ProtoMsg(data: ByteArray) {
+        val fields = LinkedHashMap<Int, MutableList<Any>>()
+
+        init {
+            var i = 0
+            fun readVarint(): Long {
+                var result = 0L
+                var shift = 0
+                while (i < data.size) {
+                    val b = data[i].toInt() and 0xFF
+                    i++
+                    result = result or
+                        ((b and 0x7F).toLong() shl shift)
+                    if (b and 0x80 == 0) break
+                    shift += 7
+                    if (shift >= 64) break
+                }
+                return result
+            }
+            while (i < data.size) {
+                val tagVal = readVarint()
+                val field = (tagVal ushr 3).toInt()
+                when (val wire = (tagVal and 0x7).toInt()) {
+                    0 -> fields.getOrPut(field) { mutableListOf() }
+                        .add(readVarint())
+                    1 -> {
+                        fields.getOrPut(field) { mutableListOf() }
+                            .add(data.copyOfRange(i, i + 8))
+                        i += 8
+                    }
+                    2 -> {
+                        val len = readVarint().toInt()
+                        fields.getOrPut(field) { mutableListOf() }
+                            .add(data.copyOfRange(i, i + len))
+                        i += len
+                    }
+                    5 -> {
+                        fields.getOrPut(field) { mutableListOf() }
+                            .add(data.copyOfRange(i, i + 4))
+                        i += 4
+                    }
+                    else -> throw IllegalArgumentException(
+                        "bad wire type $wire"
+                    )
+                }
+            }
+        }
+
+        fun has(field: Int): Boolean = fields.containsKey(field)
+
+        fun long(field: Int): Long? =
+            fields[field]?.firstOrNull() as? Long
+
+        fun bytes(field: Int): ByteArray? =
+            fields[field]?.firstOrNull() as? ByteArray
+
+        fun msg(field: Int): ProtoMsg? =
+            bytes(field)?.let { ProtoMsg(it) }
+
+        fun str(field: Int): String? =
+            bytes(field)?.toString(Charsets.UTF_8)
+    }
+
+    private fun writeDelimited(out: OutputStream, payload: ByteArray) {
+        val w = ProtoWriter()
+        w.varint(payload.size.toLong())
+        out.write(w.build())
+        out.write(payload)
+        out.flush()
+    }
+
+    /** Null on a clean EOF before the first byte. */
+    private fun readDelimited(input: InputStream): ByteArray? {
+        var result = 0L
+        var shift = 0
+        var first = true
+        while (true) {
+            val b = input.read()
+            if (b < 0) {
+                if (first) return null
+                throw EOFException("eof inside length")
+            }
+            first = false
+            result = result or ((b and 0x7F).toLong() shl shift)
+            if (b and 0x80 == 0) break
+            shift += 7
+        }
+        val len = result.toInt()
+        // Protocol messages are small; a corrupt length must
+        // not turn into a giant allocation.
+        if (len < 0 || len > 1_048_576) {
+            throw EOFException("implausible message length $len")
+        }
+        val buf = ByteArray(len)
+        var off = 0
+        while (off < len) {
+            val n = input.read(buf, off, len - off)
+            if (n < 0) throw EOFException("eof inside message")
+            off += n
+        }
+        return buf
+    }
+
+    // -----------------------------------------------------
+    // Pairing (Polo protocol, port 6467)
+    // -----------------------------------------------------
+
+    private fun minimalBytes(v: BigInteger): ByteArray {
+        val b = v.toByteArray()
+        return if (b.size > 1 && b[0] == 0.toByte()) {
+            b.copyOfRange(1, b.size)
+        } else {
+            b
+        }
+    }
+
+    private fun hexToBytes(s: String): ByteArray {
+        require(s.length % 2 == 0) { "odd hex length" }
+        return ByteArray(s.length / 2) { i ->
+            val hi = Character.digit(s[2 * i], 16)
+            val lo = Character.digit(s[2 * i + 1], 16)
+            require(hi >= 0 && lo >= 0) { "not hex" }
+            ((hi shl 4) + lo).toByte()
+        }
+    }
+
+    /**
+     * The Polo secret: SHA-256 over the RSA modulus and
+     * exponent of both certificates (minimal big-endian)
+     * and the last two bytes of the displayed code. The
+     * digest's first byte must equal the code's first byte;
+     * that check is what binds the code to the certificates.
+     */
+    private fun pairingSecret(
+        client: X509Certificate,
+        server: X509Certificate,
+        codeTail: ByteArray
+    ): ByteArray {
+        fun parts(cert: X509Certificate): Pair<ByteArray, ByteArray> {
+            val pk = cert.publicKey as RSAPublicKey
+            return minimalBytes(pk.modulus) to
+                minimalBytes(pk.publicExponent)
+        }
+        val (cm, ce) = parts(client)
+        val (sm, se) = parts(server)
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(cm)
+        md.update(ce)
+        md.update(sm)
+        md.update(se)
+        md.update(codeTail)
+        return md.digest()
+    }
+
+    /**
+     * Runs the pairing handshake on the caller's thread.
+     * [codeProvider] is invoked once the TV is showing the
+     * code; it blocks until the user submits or cancels
+     * (null). Returns a human-readable outcome.
+     */
+    fun pair(
+        context: Context,
+        codeProvider: () -> String?
+    ): String {
+        val host = tvHost(context) ?: return "No TV address: " +
+            "the saved endpoint is not a private LAN address."
+        val entry = keyEntry()
+        var sock: SSLSocket? = null
+        try {
+            sock = connectTls(host, PAIRING_PORT, 12_000)
+            val serverCert = sock.session.peerCertificates
+                .firstOrNull() as? X509Certificate
+                ?: return "The TV presented no certificate."
+            val out = sock.outputStream
+            val inp = sock.inputStream
+            fun baseMsg(): ProtoWriter =
+                ProtoWriter().int(1, 2).int(2, 200)
+            val req = ProtoWriter()
+                .str(1, "atvremote").str(2, "Bifröst").build()
+            writeDelimited(out, baseMsg().msg(10, req).build())
+            status = "Pairing requested"
+            var sentSecret = false
+            while (true) {
+                val raw = readDelimited(inp)
+                    ?: return "The TV closed the pairing connection."
+                val m = try {
+                    ProtoMsg(raw)
+                } catch (e: Exception) {
+                    continue
+                }
+                val st = m.long(2)
+                if (st != null && st != 200L) {
+                    return "The TV answered pairing status $st."
+                }
+                when {
+                    m.has(11) -> {
+                        val enc = ProtoWriter()
+                            .int(1, 3).int(2, 6).build()
+                        val opts = ProtoWriter()
+                            .msg(1, enc).int(3, 1).build()
+                        writeDelimited(
+                            out, baseMsg().msg(20, opts).build()
+                        )
+                    }
+                    m.has(20) -> {
+                        val enc = ProtoWriter()
+                            .int(1, 3).int(2, 6).build()
+                        val cfg = ProtoWriter()
+                            .msg(1, enc).int(2, 1).build()
+                        writeDelimited(
+                            out, baseMsg().msg(30, cfg).build()
+                        )
+                    }
+                    m.has(31) -> {
+                        status = "Waiting for the code on the TV"
+                        val code = codeProvider()?.trim()
+                            ?.uppercase()
+                        if (code.isNullOrEmpty()) {
+                            return "Pairing cancelled."
+                        }
+                        val codeBytes = try {
+                            hexToBytes(code)
+                        } catch (e: Exception) {
+                            return "The code must be 6 hex characters."
+                        }
+                        if (codeBytes.size != 3) {
+                            return "The code must be 6 hex characters."
+                        }
+                        val secret = pairingSecret(
+                            entry.certificate as X509Certificate,
+                            serverCert,
+                            codeBytes.copyOfRange(1, 3)
+                        )
+                        if (secret[0] != codeBytes[0]) {
+                            return "The code did not check out " +
+                                "against the certificates."
+                        }
+                        val sec = ProtoWriter()
+                            .bytes(1, secret).build()
+                        writeDelimited(
+                            out, baseMsg().msg(40, sec).build()
+                        )
+                        sentSecret = true
+                        status = "Code sent, waiting for the TV"
+                    }
+                    m.has(41) -> {
+                        context.getSharedPreferences(
+                            PREFS, Context.MODE_PRIVATE
+                        ).edit().putBoolean("paired", true).apply()
+                        status = "Paired"
+                        return "Paired with the TV."
+                    }
+                    else -> {
+                        if (sentSecret) {
+                            return "The TV did not confirm the pairing."
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            status = "Pairing failed"
+            return "Pairing failed: " +
+                (e.message ?: e.javaClass.simpleName)
+        } finally {
+            try {
+                sock?.close()
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    // -----------------------------------------------------
+    // Session (remote protocol, port 6466)
+    // -----------------------------------------------------
+
+    private class Session(val sock: SSLSocket) {
+        val out: OutputStream = sock.outputStream
+
+        @Volatile
+        var ready = false
+
+        @Volatile
+        var dead = false
+        var activeFeatures: Int = 0
+        val startedLatch = CountDownLatch(1)
+
+        fun send(payload: ByteArray) {
+            synchronized(out) { writeDelimited(out, payload) }
+        }
+
+        fun close() {
+            dead = true
+            try {
+                sock.close()
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    /** Connects on the caller's thread; the read loop then
+     *  runs on its own thread. */
+    fun connect(context: Context): String {
+        disconnect()
+        val host = tvHost(context) ?: return "No TV address: " +
+            "the saved endpoint is not a private LAN address."
+        return try {
+            val sock = connectTls(host, SESSION_PORT, 12_000)
+            sock.soTimeout = 20_000
+            val s = Session(sock)
+            session = s
+            status = "Remote session connecting"
+            thread(name = "remote-spike-session") {
+                sessionLoop(s)
+            }
+            if (s.startedLatch.await(12, TimeUnit.SECONDS) &&
+                s.ready
+            ) {
+                status = "Remote session live"
+                "Remote session is live" +
+                    (deviceInfo?.let { " ($it)" } ?: "") + "."
+            } else {
+                disconnect()
+                "The TV did not complete the remote handshake."
+            }
+        } catch (e: Exception) {
+            status = "Remote connect failed"
+            "Remote connect failed: " +
+                (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun sessionLoop(s: Session) {
+        val inp = s.sock.inputStream
+        try {
+            while (!s.dead) {
+                val raw = readDelimited(inp) ?: break
+                val m = try {
+                    ProtoMsg(raw)
+                } catch (e: Exception) {
+                    continue
+                }
+                when {
+                    m.has(1) -> {
+                        val cfg = m.msg(1)
+                        val supported =
+                            (cfg?.long(1) ?: 0).toInt()
+                        val info = cfg?.msg(2)
+                        val names = listOfNotNull(
+                            info?.str(2)?.takeIf { it.isNotEmpty() },
+                            info?.str(1)?.takeIf { it.isNotEmpty() }
+                        )
+                        val appV = info?.str(6)
+                        deviceInfo = (
+                            names.joinToString(" ") +
+                                (appV?.let { " · Remote $it" }
+                                    ?: "")
+                            ).trim().ifEmpty { null }
+                        s.activeFeatures = FEATURES and supported
+                        val di = ProtoWriter()
+                            .int(3, 1).str(4, "1")
+                            .str(5, "atvremote").str(6, "1.0.0")
+                            .build()
+                        val cfgPayload = ProtoWriter()
+                            .int(1, s.activeFeatures.toLong())
+                            .msg(2, di).build()
+                        s.send(
+                            ProtoWriter().msg(1, cfgPayload).build()
+                        )
+                    }
+                    m.has(2) -> {
+                        val payload = ProtoWriter()
+                            .int(1, s.activeFeatures.toLong())
+                            .build()
+                        s.send(
+                            ProtoWriter().msg(2, payload).build()
+                        )
+                    }
+                    m.has(8) -> {
+                        val v = m.msg(8)?.long(1) ?: 0
+                        val payload = ProtoWriter()
+                            .int(1, v).build()
+                        s.send(
+                            ProtoWriter().msg(9, payload).build()
+                        )
+                    }
+                    m.has(40) -> {
+                        tvOn = (m.msg(40)?.long(1) ?: 0) != 0L
+                        s.ready = true
+                        s.startedLatch.countDown()
+                    }
+                    m.has(50) -> {
+                        val v = m.msg(50)
+                        val level = v?.long(7)
+                        val max = v?.long(6)
+                        val muted = (v?.long(8) ?: 0) != 0L
+                        if (level != null && max != null) {
+                            volumeInfo = "Volume $level/$max" +
+                                if (muted) " · Muted" else ""
+                        }
+                    }
+                    m.has(3) -> {
+                        status = "The TV sent a remote error"
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // The loop ends; the finally block reports it.
+        } finally {
+            s.dead = true
+            if (session === s) {
+                session = null
+                status = "Remote session closed"
+            }
+        }
+    }
+
+    fun sendKey(keyCode: Int): String {
+        val s = session ?: return "No remote session. Connect first."
+        if (!s.ready || s.dead) {
+            return "The remote session is not live."
+        }
+        return try {
+            val inject = ProtoWriter()
+                .int(1, keyCode.toLong()).int(2, 3).build()
+            s.send(ProtoWriter().msg(10, inject).build())
+            "Sent key $keyCode."
+        } catch (e: Exception) {
+            "Send failed: " +
+                (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    fun disconnect() {
+        session?.close()
+        session = null
+    }
+}
