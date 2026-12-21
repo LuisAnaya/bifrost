@@ -11,10 +11,14 @@ import kotlin.concurrent.thread
  * scrape out of raw shell dumps. A snapshot reads the screen state,
  * the foreground app and the current media session (owning app,
  * playback state, title and artist) through the device's own ADB
- * link. describe carries a live snapshot per device; the watchdog
- * samples in the background and emits activity.screen and
- * activity.media events on transitions only, so perception of the
- * room's activity needs no polling.
+ * link. For the TV there is a second media source: content cast
+ * from another device never enters the TV's own media sessions,
+ * so the snapshot also asks the TV's Cast receiver what it is
+ * playing when the session source finds nothing. describe
+ * carries a live snapshot per device; the watchdog samples in
+ * the background and emits activity.screen and activity.media
+ * events on transitions only, so perception of the room's
+ * activity needs no polling.
  */
 object ActivityState {
 
@@ -229,11 +233,47 @@ object ActivityState {
             // the TV, 2026-12-16: a mirror leaves the focus
             // stack empty, local playback holds its package).
             // Fail-open: without an audio dump, keep the media.
+            // A remote-playback session is the exception: when
+            // this device casts to another, the session is the
+            // truth about what plays and its app never holds
+            // local focus, by design (verified live 2026-12-20:
+            // a cast browser session, PLAYING with full metadata,
+            // had no focus request at all while its movie played
+            // on the TV). Android labels such sessions with a
+            // "Casting to" artist string.
             val audioDump = execText(conn, "dumpsys audio")
             if (audioDump != null &&
-                media.optString("app") !in focusHolders(audioDump)
+                media.optString("app") !in focusHolders(audioDump) &&
+                !media.optString("artist").startsWith("Casting to")
             ) {
                 media = null
+            }
+        }
+        if (which == "tv" && media == null) {
+            // The Cast receiver is the TV's second media source:
+            // it plays what other devices send it without ever
+            // publishing a session the dump above could show.
+            media = castMedia(context)
+        }
+        if (which == "tv" && media == null &&
+            foreground?.contains("miracast", ignoreCase = true) == true
+        ) {
+            // Third source: the TV is mirroring the phone (its
+            // foreground is the Miracast sink), so it displays
+            // whatever the phone plays and holds no media data of
+            // its own at all. The phone's session is the only
+            // place the content exists as data; borrow it when
+            // the phone declares it is casting. The app field is
+            // rewritten to "cast": the card and the events then
+            // name the transport, not the phone's player app.
+            val phoneMedia = snapshot(context, "phone")
+                .optJSONObject("media")
+            if (phoneMedia != null &&
+                phoneMedia.optString("artist")
+                    .startsWith("Casting to")
+            ) {
+                media = JSONObject(phoneMedia.toString())
+                    .put("app", "cast")
             }
         }
         if (which == "tv" && screen == "asleep") {
@@ -249,6 +289,54 @@ object ActivityState {
         }
         out.put("media", media ?: JSONObject.NULL)
         return out
+    }
+
+    /**
+     * What the TV's Cast receiver is playing, in the same shape
+     * parseMedia returns, or null when no Cast media session is
+     * active. Verified live 2026-12-20: a movie cast from the
+     * phone's browser left no trace at all in the TV's
+     * media_session dump (only a stale paused session from the
+     * TV's own Spotify app), while the receiver itself reported
+     * the movie over the Cast protocol. An IDLE player state
+     * means the session exists but nothing is loaded, which is
+     * not media. The title falls back to the receiver app's name
+     * when the content carries none.
+     */
+    private fun castMedia(context: Context): JSONObject? {
+        val res = try {
+            CastClient.execute(
+                context, JSONObject().put("action", "media_status")
+            )
+        } catch (e: Exception) {
+            return null
+        }
+        if (!res.optBoolean("ok")) return null
+        val state = when (res.optString("player_state")) {
+            "PLAYING" -> "playing"
+            "PAUSED" -> "paused"
+            "BUFFERING" -> "buffering"
+            else -> return null
+        }
+        val appName = res.optString("app_name", "")
+        val title = res.optString("title", "").ifBlank { null }
+            ?: appName.ifBlank { null }
+            ?: return null
+        val media = JSONObject()
+            .put("app", "cast")
+            .put("state", state)
+            .put("title", title)
+        if (appName.isNotEmpty() && appName != title) {
+            media.put("artist", appName)
+        }
+        if (res.has("current_time")) {
+            media.put(
+                "position_ms",
+                (res.optDouble("current_time") * 1000).toLong()
+            )
+        }
+        media.put("speed", if (state == "playing") 1.0 else 0.0)
+        return media
     }
 
     fun describe(context: Context): JSONObject =
