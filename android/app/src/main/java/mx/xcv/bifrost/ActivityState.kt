@@ -192,6 +192,23 @@ object ActivityState {
         return out
     }
 
+    /**
+     * The TV's power state as the remote tier reports it
+     * ("awake" / "asleep"), or null when the tier has no
+     * reading. Opens the session on demand when none has
+     * reported yet; the transport throttles retries, so a
+     * dark TV costs one bounded attempt, not a hang.
+     */
+    private fun remoteScreen(context: Context): String? {
+        if (!RemoteTransport.isPaired(context)) return null
+        if (RemoteTransport.tvOn == null) {
+            RemoteTransport.ensureSession(context)
+        }
+        return RemoteTransport.tvOn?.let {
+            if (it) "awake" else "asleep"
+        }
+    }
+
     /** A live snapshot of one device ("tv" or "phone"). */
     fun snapshot(context: Context, which: String): JSONObject {
         val up = if (which == "tv") {
@@ -208,12 +225,65 @@ object ActivityState {
         // Awake, because only the watchdog ever wrote the pref).
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!up) {
+            if (which == "tv") {
+                // Hybrid transport (design: REMOTE-TRANSPORT-
+                // DESIGN.md section 3): the link is connected
+                // when at least one tier is live. With the
+                // debug link down, the remote tier still
+                // reports the coarse power state.
+                val rs = remoteScreen(context)
+                if (rs != null) {
+                    prefs.edit()
+                        .putString("screen_$which", rs).apply()
+                    out.put("connected", true)
+                    out.put("screen", rs)
+                    out.put("foreground_app", JSONObject.NULL)
+                    out.put("media", JSONObject.NULL)
+                    return out
+                }
+            }
             prefs.edit().remove("screen_$which").apply()
+            return out
+        }
+        if (which == "tv" && RemoteTransport.isLive() &&
+            RemoteTransport.tvOn == false
+        ) {
+            // The live remote session reports the TV asleep:
+            // authoritative, and free. The debug shell hangs
+            // in that state (2026-12-21) and a sleeping TV
+            // has no foreground or media to report anyway,
+            // so the debug reads are skipped entirely.
+            prefs.edit()
+                .putString("screen_$which", "asleep").apply()
+            out.put("screen", "asleep")
+            out.put("foreground_app", JSONObject.NULL)
+            out.put("media", JSONObject.NULL)
             return out
         }
         val conn = if (which == "tv") Connections.tv else Connections.phone
         val power = execText(conn, "dumpsys power")
-        val screen = power?.let { parseScreen(it) }
+        var screen = power?.let { parseScreen(it) }
+        if (screen == null && which == "tv") {
+            // The debug link's shell hangs on a sleeping TV
+            // while its connection lingers (verified live
+            // 2026-12-21: after a remote power-off, dumpsys
+            // power never answered and the Status card kept
+            // the stale Awake state with a Turn off tile on
+            // a TV that was already off). The remote tier
+            // knows the power state; fall back to it.
+            screen = remoteScreen(context)
+            if (screen != null) {
+                // The remaining reads ride the same dead
+                // shell and would only hang; the remote tier
+                // carries no foreground or media data.
+                prefs.edit()
+                    .putString("screen_$which", screen).apply()
+                out.put("screen", screen)
+                out.put("foreground_app", JSONObject.NULL)
+                out.put("media", JSONObject.NULL)
+                return out
+            }
+        }
         if (screen != null) {
             prefs.edit().putString("screen_$which", screen).apply()
         }

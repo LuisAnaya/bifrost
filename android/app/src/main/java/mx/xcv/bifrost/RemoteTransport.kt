@@ -774,6 +774,7 @@ object RemoteTransport {
                         prefs(context).edit()
                             .putBoolean("paired", true).apply()
                         pairingLost = false
+                        startKeeper(context)
                         status = "Paired"
                         return "Paired with the TV."
                     }
@@ -824,14 +825,91 @@ object RemoteTransport {
         }
     }
 
+    @Volatile
+    private var keeperStarted = false
+
+    /**
+     * Starts the session keeper (idempotent): a daemon
+     * thread that keeps the remote session open whenever the
+     * TV is reachable, reconnecting with backoff (15 s
+     * doubling to 120 s). The design (section 7) counts on
+     * the session surviving into standby, and the field test
+     * of 2026-12-21 proved why: a fresh session cannot be
+     * opened to a TV in deep standby (its remote service
+     * stops accepting connections), while a session opened
+     * while the TV was awake kept delivering keys inside
+     * standby. The wake path therefore depends on the
+     * session already being there when the TV falls asleep,
+     * which only a maintained session guarantees.
+     */
+    fun startKeeper(context: Context) {
+        synchronized(sessionLock) {
+            if (keeperStarted) return
+            keeperStarted = true
+        }
+        val app = context.applicationContext
+        thread(name = "remote-transport-keeper", isDaemon = true) {
+            var backoffMs = 15_000L
+            while (true) {
+                try {
+                    if (!isPaired(app)) {
+                        Thread.sleep(30_000L)
+                        continue
+                    }
+                    if (isLive()) {
+                        backoffMs = 15_000L
+                        Thread.sleep(5_000L)
+                        continue
+                    }
+                    val ok = synchronized(sessionLock) {
+                        if (isLive()) {
+                            true
+                        } else {
+                            lastAttemptMs =
+                                System.currentTimeMillis()
+                            val err = openSession(app)
+                            if (err == null) {
+                                lastError = null
+                                pairingLost = false
+                                true
+                            } else {
+                                lastError = err
+                                false
+                            }
+                        }
+                    }
+                    if (ok) {
+                        backoffMs = 15_000L
+                        Thread.sleep(5_000L)
+                    } else {
+                        Thread.sleep(backoffMs)
+                        backoffMs =
+                            (backoffMs * 2).coerceAtMost(120_000L)
+                    }
+                } catch (e: InterruptedException) {
+                    return@thread
+                } catch (e: Exception) {
+                    try {
+                        Thread.sleep(30_000L)
+                    } catch (ie: InterruptedException) {
+                        return@thread
+                    }
+                }
+            }
+        }
+    }
+
     /**
      * Opens the session if it is not live. Blocking; callers
      * run on background threads. Attempts are throttled after
      * a failure so a dead remote service cannot tax every
      * control action: the ADB tier answers in the meantime
      * and the remote tier retries at most every 15 seconds.
+     * Also starts the keeper, so the session stays up after
+     * this first open.
      */
     fun ensureSession(context: Context): Boolean {
+        startKeeper(context)
         if (isLive()) return true
         if (!isPaired(context)) return false
         synchronized(sessionLock) {

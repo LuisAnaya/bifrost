@@ -53,6 +53,10 @@ class BridgeService : Service() {
         }
 
         startFull()
+        // The remote TV session is maintained, not opened
+        // on demand: it has to already exist when the TV
+        // falls asleep (see RemoteTransport.startKeeper).
+        RemoteTransport.startKeeper(applicationContext)
         // Layer 2: the agent learns the bridge started.
         EventOutbox.emit(applicationContext, "bridge.service_started", "bridge")
     }

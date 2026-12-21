@@ -1025,12 +1025,33 @@ object Connections {
             }
         }
         endpoint ?: return false to "TV unreachable at ${tvEndpoint(context)}"
-        exec(tv, listOf("shell", "input keyevent 224"), binary = false, timeoutSec = 20)
+        exec(tv, listOf("shell", "input keyevent 224"), binary = false, timeoutSec = 10)
+        // A sleeping TV's shell accepts the connection but
+        // never answers (field-verified 2026-12-21: each poll
+        // hung its full timeout and one wake ground through
+        // ten of them for minutes). Two consecutive polls
+        // with no answer at all mean the shell is not coming
+        // back on this attempt; stop instead of holding the
+        // wake (and the executor lane behind it) hostage.
+        var silentPolls = 0
         repeat(10) {
             Thread.sleep(3000)
-            val r = exec(tv, listOf("shell", "dumpsys power"), binary = false, timeoutSec = 20)
-            if (r.rc == 0 && String(r.stdout, Charsets.UTF_8).contains("mWakefulness=Awake")) {
+            val r = exec(tv, listOf("shell", "dumpsys power"), binary = false, timeoutSec = 8)
+            val text = if (r.rc == 0) {
+                String(r.stdout, Charsets.UTF_8)
+            } else {
+                ""
+            }
+            if (text.contains("mWakefulness=Awake")) {
                 return true to endpoint
+            }
+            if (text.isEmpty()) {
+                silentPolls++
+                if (silentPolls >= 2) {
+                    return false to "wake sent via $endpoint but the TV shell is not answering"
+                }
+            } else {
+                silentPolls = 0
             }
         }
         return false to "wake sent via $endpoint but TV did not report Awake"
