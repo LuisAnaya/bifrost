@@ -977,7 +977,37 @@ object Connections {
     // --- wake -------------------------------------------------------------------
 
     /** Wake the TV via its cached endpoint and confirm it reports Awake. */
+    /**
+     * CONTROL-tier key routing for the TV (design:
+     * REMOTE-TRANSPORT-DESIGN.md section 3): the remote
+     * transport delivers when its session is live, the debug
+     * link otherwise. Returns true when either tier delivered.
+     * Deep actions never come through here.
+     */
+    fun tvKey(context: Context, code: Int): Boolean {
+        if (RemoteTransport.sendKey(context, code)) return true
+        val r = exec(
+            tv,
+            listOf("shell", "input", "keyevent", code.toString()),
+            binary = false, timeoutSec = 10
+        )
+        return r.rc == 0
+    }
+
     fun wakeTv(context: Context): Pair<Boolean, String> {
+        // CONTROL tier first: the remote channel answers in
+        // networked standby even when the debug link is dead,
+        // which is the failure this routine exists for. When
+        // the remote tier cannot confirm the wake, the ADB
+        // path below runs unchanged and makes its own verdict.
+        if (RemoteTransport.sendKey(context, 224)) {
+            repeat(4) {
+                Thread.sleep(1500)
+                if (RemoteTransport.tvOn == true) {
+                    return true to "remote"
+                }
+            }
+        }
         var endpoint = ensureTv(context)
         if (endpoint == null && tvHealRunning.get()) {
             // The heal kicked by the failed connect may still

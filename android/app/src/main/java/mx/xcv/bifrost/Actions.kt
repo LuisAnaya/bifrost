@@ -232,7 +232,15 @@ object Actions {
                         "key"
                     )
             }
-            shell(ctx, device, "input keyevent $code")
+            // CONTROL tier (hybrid transport design): TV keys
+            // route through the seam in Connections, which
+            // prefers the remote transport and falls back to
+            // the debug link; other devices keep the shell.
+            if (device == "tv" && Connections.tvKey(ctx, code)) {
+                ok(JSONObject().put("stdout", ""))
+            } else {
+                shell(ctx, device, "input keyevent $code")
+            }
         }
         defs += Def(
             "tap", device,
@@ -387,10 +395,18 @@ object Actions {
                 }
             }
             defs += Def("cec.on", device, emptyList()) { ctx, _ ->
-                shell(ctx, device, "input keyevent 224")
+                if (Connections.tvKey(ctx, 224)) {
+                    ok(JSONObject().put("stdout", ""))
+                } else {
+                    shell(ctx, device, "input keyevent 224")
+                }
             }
             defs += Def("cec.off", device, emptyList()) { ctx, _ ->
-                shell(ctx, device, "input keyevent 223")
+                if (Connections.tvKey(ctx, 223)) {
+                    ok(JSONObject().put("stdout", ""))
+                } else {
+                    shell(ctx, device, "input keyevent 223")
+                }
             }
         }
         return defs

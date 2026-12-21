@@ -862,13 +862,11 @@ class MainActivity : Activity() {
         val qaWake = qaTile(R.drawable.ic_power, "Turn on") {
             thread {
                 if (tvPowerOn) {
-                    val r = Connections.exec(
-                        Connections.tv,
-                        listOf("shell", "input", "keyevent", "26"),
-                        false, 10
+                    val delivered = Connections.tvKey(
+                        this@MainActivity, 26
                     )
                     runOnUiThread {
-                        if (r.rc == 0) logOk("TV off.", "tv")
+                        if (delivered) logOk("TV off.", "tv")
                         else logError("Power off failed.", "tv")
                         delayedRefresh()
                         refreshActivityCards(force = true)
@@ -1183,22 +1181,33 @@ class MainActivity : Activity() {
                     showTvEndpointDialog()
                 }
             ))
-            // Remote v2 spike (design Phase 0): pairing and
-            // a live session against the TV's remote service,
-            // independent of the debug link above.
+            // Hybrid transport (design: REMOTE-TRANSPORT-
+            // DESIGN.md): the remote control tier pairs once
+            // here; afterwards it connects on demand under the
+            // normal TV controls. There is no separate key
+            // panel: power, volume and navigation already live
+            // on the tiles and cards, and the seam routes them.
             sheet.addView(TextView(this).apply {
-                text = "Remote control (spike)"
+                text = "Remote control"
                 textSize = 15f
                 setTextColor(textPrimary)
                 setPadding(0, dp(14), 0, 0)
             })
-            val spikeDetail = deviceDetail()
-            spikeDetail.text = remoteSpikeLine()
-            sheet.addView(spikeDetail)
+            val remoteDetail = deviceDetail()
+            remoteDetail.text =
+                RemoteTransport.stateLine(this@MainActivity)
+            sheet.addView(remoteDetail)
             sheet.addView(buttonRow(
-                pillButton("Pair remote") {
+                pillButton(
+                    if (RemoteTransport.isPaired(this)) {
+                        "Pair remote again"
+                    } else {
+                        "Pair remote"
+                    },
+                    primary = !RemoteTransport.isPaired(this)
+                ) {
                     thread {
-                        val result = RemoteSpike.pair(
+                        val result = RemoteTransport.pair(
                             this@MainActivity
                         ) {
                             val latch = CountDownLatch(1)
@@ -1210,60 +1219,12 @@ class MainActivity : Activity() {
                         }
                         runOnUiThread {
                             logOk(result, "tv")
-                            spikeDetail.text = remoteSpikeLine()
+                            remoteDetail.text =
+                                RemoteTransport.stateLine(
+                                    this@MainActivity
+                                )
                         }
                     }
-                },
-                pillButton("Connect remote") {
-                    thread {
-                        val result =
-                            RemoteSpike.connect(this@MainActivity)
-                        runOnUiThread {
-                            logOk(result, "tv")
-                            spikeDetail.text = remoteSpikeLine()
-                        }
-                    }
-                },
-                pillButton("Disconnect remote") {
-                    RemoteSpike.disconnect()
-                    logOk("Remote session closed.", "tv")
-                    spikeDetail.text = remoteSpikeLine()
-                }
-            ))
-            sheet.addView(buttonRow(
-                pillButton("Power") {
-                    spikeKey(RemoteSpike.KEY_POWER)
-                },
-                pillButton("Vol -") {
-                    spikeKey(RemoteSpike.KEY_VOLUME_DOWN)
-                },
-                pillButton("Vol +") {
-                    spikeKey(RemoteSpike.KEY_VOLUME_UP)
-                }
-            ))
-            sheet.addView(buttonRow(
-                pillButton("Up") {
-                    spikeKey(RemoteSpike.KEY_DPAD_UP)
-                },
-                pillButton("OK") {
-                    spikeKey(RemoteSpike.KEY_DPAD_CENTER)
-                },
-                pillButton("Down") {
-                    spikeKey(RemoteSpike.KEY_DPAD_DOWN)
-                }
-            ))
-            sheet.addView(buttonRow(
-                pillButton("Left") {
-                    spikeKey(RemoteSpike.KEY_DPAD_LEFT)
-                },
-                pillButton("Right") {
-                    spikeKey(RemoteSpike.KEY_DPAD_RIGHT)
-                },
-                pillButton("Back") {
-                    spikeKey(RemoteSpike.KEY_BACK)
-                },
-                pillButton("Home") {
-                    spikeKey(RemoteSpike.KEY_HOME)
                 }
             ))
             sheet.addView(buttonRow(
@@ -1290,37 +1251,8 @@ class MainActivity : Activity() {
     }
 
     /** One-line state of the remote spike for the TV sheet. */
-    private fun remoteSpikeLine(): String {
-        val parts = mutableListOf<String>()
-        parts += if (RemoteSpike.pairedFlag(this)) {
-            "Remote: paired"
-        } else {
-            "Remote: not paired"
-        }
-        if (RemoteSpike.sessionReady) parts += "session live"
-        RemoteSpike.deviceInfo?.let { parts += it }
-        RemoteSpike.volumeInfo?.let { parts += it }
-        RemoteSpike.tvOn?.let {
-            parts += if (it) "TV on" else "TV off"
-        }
-        return parts.joinToString(" \u00b7 ")
-    }
-
-    private fun spikeKey(keyCode: Int) {
-        thread {
-            val result = RemoteSpike.sendKey(keyCode)
-            runOnUiThread {
-                if (result.startsWith("Sent")) {
-                    logOk(result, "tv")
-                } else {
-                    logWarn(result, "tv")
-                }
-            }
-        }
-    }
-
     /**
-     * The pairing-code sheet for the remote spike: the TV
+     * The pairing-code sheet for the remote transport: the TV
      * shows the code, the user types it here, and the
      * pairing thread waiting on the latch picks it up.
      */
@@ -5343,11 +5275,7 @@ ImageView(this).apply {
     /** Media keys to the TV, then a forced activity refresh. */
     private fun tvMediaKey(code: Int) {
         thread {
-            Connections.exec(
-                Connections.tv,
-                listOf("shell", "input", "keyevent", code.toString()),
-                false, 10
-            )
+            Connections.tvKey(this, code)
             Thread.sleep(700)
             runOnUiThread { refreshActivityCards(force = true) }
         }
@@ -5393,7 +5321,9 @@ ImageView(this).apply {
 
     private fun showTvVolumeSheet() {
         bottomSheet("TV volume") { sheet ->
-            if (!Connections.tvIsUp()) {
+            if (!Connections.tvIsUp() &&
+                !RemoteTransport.isPaired(this)
+            ) {
                 sheet.addView(TextView(this).apply {
                     text = "The TV is not connected. Connect it from the Devices tab first."
                     textSize = 13f
@@ -5418,11 +5348,11 @@ ImageView(this).apply {
     private fun tvKeyEvent(code: Int) {
         thread {
             try {
-                Connections.exec(
-                    Connections.tv,
-                    listOf("shell", "input", "keyevent", code.toString()),
-                    false, 10
-                )
+                if (!Connections.tvKey(this, code)) {
+                    runOnUiThread {
+                        logError("Volume key failed: no TV tier is up.", "tv")
+                    }
+                }
             } catch (e: Exception) {
                 runOnUiThread { logError("Volume key failed: ${e.message}", "tv") }
             }
