@@ -1049,6 +1049,9 @@ object RemoteTransport {
             s.dead = true
             if (session === s) {
                 session = null
+                // The power state belonged to this session;
+                // a dead session knows nothing about the TV.
+                tvOn = null
                 status = "Remote session closed"
             }
         }
@@ -1077,5 +1080,6 @@ object RemoteTransport {
     fun disconnect() {
         session?.close()
         session = null
+        tvOn = null
     }
 }
