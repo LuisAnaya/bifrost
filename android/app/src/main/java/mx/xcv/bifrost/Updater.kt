@@ -246,12 +246,25 @@ object Updater {
         thread(name = "bifrost-updater-dl") {
             try {
                 val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-                val target = File(dir, build.assetName)
-                val part = File(dir, build.assetName + ".part")
+                // Only a plain file name and an https URL are
+                // accepted from the release metadata.
+                val assetName = File(build.assetName).name
+                if (assetName.isBlank() ||
+                    !build.assetUrl.startsWith("https://")
+                ) {
+                    done(null, "Refused: bad asset name or non-https URL.")
+                    return@thread
+                }
+                val target = File(dir, assetName)
+                val part = File(dir, assetName + ".part")
                 val conn = URL(build.assetUrl).openConnection() as HttpURLConnection
                 conn.connectTimeout = 20_000
                 conn.readTimeout = 30_000
                 conn.setRequestProperty("User-Agent", "Bifrost-Updater")
+                if (conn.responseCode !in 200..299) {
+                    done(null, "Download failed (HTTP ${conn.responseCode}).")
+                    return@thread
+                }
                 val total = if (build.assetSize > 0) build.assetSize
                 else conn.contentLengthLong
                 val digest = MessageDigest.getInstance("SHA-256")
@@ -278,6 +291,15 @@ object Updater {
                 }
                 val expected = build.assetDigest
                     ?.removePrefix("sha256:")?.lowercase()
+                if (expected.isNullOrBlank()) {
+                    part.delete()
+                    done(
+                        null,
+                        "This release carries no checksum; " +
+                            "download refused."
+                    )
+                    return@thread
+                }
                 if (expected != null) {
                     val actual = digest.digest()
                         .joinToString("") { "%02x".format(it) }
@@ -288,9 +310,21 @@ object Updater {
                     }
                 }
                 if (target.exists()) target.delete()
-                part.renameTo(target)
+                if (!part.renameTo(target)) {
+                    part.delete()
+                    done(null, "Could not store the downloaded update.")
+                    return@thread
+                }
                 done(target, null)
             } catch (e: Exception) {
+                try {
+                    File(
+                        File(context.cacheDir, "updates"),
+                        File(build.assetName).name + ".part"
+                    ).delete()
+                } catch (_: Exception) {
+                    // Best-effort cleanup only.
+                }
                 done(null, e.message ?: "download failed")
             }
         }

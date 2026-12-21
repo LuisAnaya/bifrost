@@ -301,7 +301,7 @@ object CastClient {
                             settled != null &&
                             settled.optString("idleReason") == "ERROR"
                         ) {
-                            error(
+                            return error(
                                 "load failed inside the receiver " +
                                     "(idleReason ERROR): it could not " +
                                     "fetch or play the content"

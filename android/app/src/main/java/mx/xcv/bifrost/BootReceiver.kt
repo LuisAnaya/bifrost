@@ -20,7 +20,13 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED -> {
-                BridgeService.start(context)
+                if (!BridgeService.wasOn(context)) return
+                val unlocked = context
+                    .getSystemService(UserManager::class.java)
+                    ?.isUserUnlocked ?: true
+                if (unlocked) {
+                    BridgeService.start(context)
+                }
             }
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 if (!BridgeService.wasOn(context)) return

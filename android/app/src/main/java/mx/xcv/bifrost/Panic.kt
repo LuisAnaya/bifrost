@@ -39,6 +39,20 @@ object Panic {
                 // connections may not be initialized pre-unlock; ignore
             }
             try {
+                // The TV remote pairing is a live credential too:
+                // drop the session and wipe both pairing stores, or
+                // the pairing silently survives the panic.
+                RemoteTransport.disconnect()
+                app.getSharedPreferences(
+                    "bifrost_remote", Context.MODE_PRIVATE
+                ).edit().clear().apply()
+                app.getSharedPreferences(
+                    "bifrost_remote_spike", Context.MODE_PRIVATE
+                ).edit().clear().apply()
+            } catch (e: Exception) {
+                // best effort: continue with the wipe regardless
+            }
+            try {
                 AdbIdentity.wipe(app)
             } catch (e: Exception) {
                 // identity files may be unavailable; ignore

@@ -100,7 +100,7 @@ class StatusWidget : AppWidgetProvider() {
                 context.packageName, R.layout.widget_status
             )
             val running = BridgeService.isRunning()
-            val tvUp = Connections.tvIsUp()
+            val tvUp = Connections.tvIsUp() || RemoteTransport.isLive()
             val phoneUp = Connections.phoneIsUp()
             val mode = when {
                 !running -> 0
