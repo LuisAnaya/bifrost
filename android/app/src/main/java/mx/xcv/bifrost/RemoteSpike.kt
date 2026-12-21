@@ -289,9 +289,9 @@ object RemoteSpike {
             der(0xA0, derInteger(BigInteger.valueOf(2))) +
                 derInteger(BigInteger.ONE) +
                 sha256WithRsaAlgId() +
-                derSequence(name) +
+                name +
                 validity +
-                derSequence(name) +
+                name +
                 spki +
                 extensions
         )
@@ -621,9 +621,9 @@ object RemoteSpike {
     ): String {
         val host = tvHost(context) ?: return "No TV address: " +
             "the saved endpoint is not a private LAN address."
-        val km = keyMaterial(context)
         var sock: SSLSocket? = null
         try {
+            val km = keyMaterial(context)
             sock = connectTls(context, host, PAIRING_PORT, 12_000)
             val serverCert = sock.session.peerCertificates
                 .firstOrNull() as? X509Certificate
