@@ -201,6 +201,7 @@ object ActivityState {
      */
     private fun remoteScreen(context: Context): String? {
         if (!RemoteTransport.isPaired(context)) return null
+        if (!RemoteTransport.isLive()) return null
         if (RemoteTransport.tvOn == null) {
             RemoteTransport.ensureSession(context)
         }
@@ -211,11 +212,16 @@ object ActivityState {
 
     /** A live snapshot of one device ("tv" or "phone"). */
     fun snapshot(context: Context, which: String): JSONObject {
-        val up = if (which == "tv") {
+        val adbUp = if (which == "tv") {
             Connections.tvIsUp()
         } else {
             Connections.phoneIsUp()
         }
+        // One link fact for every surface: DeviceState.tvLink
+        // reads exactly this. The TV link is connected when at
+        // least one transport tier is live (design section 3).
+        val up = adbUp ||
+            (which == "tv" && RemoteTransport.isLive())
         val out = JSONObject().put("connected", up)
         // The widget renders its device lines from these prefs,
         // so every live snapshot writes its screen state through:
@@ -225,24 +231,23 @@ object ActivityState {
         // Awake, because only the watchdog ever wrote the pref).
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!up) {
-            if (which == "tv") {
-                // Hybrid transport (design: REMOTE-TRANSPORT-
-                // DESIGN.md section 3): the link is connected
-                // when at least one tier is live. With the
-                // debug link down, the remote tier still
-                // reports the coarse power state.
-                val rs = remoteScreen(context)
-                if (rs != null) {
-                    prefs.edit()
-                        .putString("screen_$which", rs).apply()
-                    out.put("connected", true)
-                    out.put("screen", rs)
-                    out.put("foreground_app", JSONObject.NULL)
-                    out.put("media", JSONObject.NULL)
-                    return out
-                }
-            }
             prefs.edit().remove("screen_$which").apply()
+            return out
+        }
+        if (which == "tv" && !adbUp) {
+            // Remote tier only: the debug shell is down, so
+            // never touch it (it hangs on a sleeping TV). The
+            // coarse power state is all this tier knows; when
+            // even that is unknown the screen stays absent and
+            // the line reads Linked.
+            val rs = remoteScreen(context)
+            if (rs != null) {
+                prefs.edit()
+                    .putString("screen_$which", rs).apply()
+                out.put("screen", rs)
+            }
+            out.put("foreground_app", JSONObject.NULL)
+            out.put("media", JSONObject.NULL)
             return out
         }
         if (which == "tv" && RemoteTransport.isLive() &&

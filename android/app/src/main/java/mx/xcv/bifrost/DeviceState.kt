@@ -38,7 +38,13 @@ object DeviceState {
     }
 
     fun tvLink(): Link = when {
-        Connections.tvIsUp() -> Link.CONNECTED
+        // Hybrid transport (design section 3): the TV link is
+        // connected when at least one tier is live. This is
+        // the same fact ActivityState.snapshot reports as its
+        // connected flag, so no surface can disagree with
+        // another about whether the TV is connected.
+        Connections.tvIsUp() || RemoteTransport.isLive() ->
+            Link.CONNECTED
         Connections.tvHadError() -> Link.ERROR
         else -> Link.PAIRED
     }
