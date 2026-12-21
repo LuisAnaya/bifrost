@@ -3,7 +3,23 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.19 — 2026-12-21 (current)
+## 1.36.21 — 2026-12-21 (current)
+
+Hybrid transport, second round: a maintained remote session and a wake that cannot be held hostage (PR #57).
+
+Two field findings on 1.36.19 drove this release. First, the TV screen state came only from the debug link, whose shell hangs on a sleeping TV while its connection lingers, so after a remote power-off the app kept showing the TV as awake with a live Turn off tile. The TV snapshot now falls back to the remote session's own power report, and reports the link connected with that coarse state when the debug link is down but the remote tier is live. Second, a fresh remote session cannot be opened to a TV in deep standby, while a session opened while the TV was awake keeps delivering keys inside standby; the remote session is therefore maintained by a keeper that reconnects with backoff, instead of being opened on demand. The wake routine also stops verifying against an unanswered shell after two silent polls instead of grinding through ten long hangs.
+
+**Download:** [bifrost-1.36.21.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.21/bifrost-1.36.21.apk) (GitHub Releases)
+**SHA-256:** `1e1f0528023e8145d0cd531ee92f246ea92fe276ae61de5524c638df2382fcfa`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 156
+
+versionName: 1.36.21
+
+commit: 6ed16e5
+
+## 1.36.19 — 2026-12-21
 
 Hybrid TV transport: a remote control tier beside the debug link (PR #55).
 
