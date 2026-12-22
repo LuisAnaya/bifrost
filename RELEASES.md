@@ -3,7 +3,21 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.24 — 2026-12-22 (current)
+## 1.36.25 — 2026-12-22 (current)
+
+Removes the divider that 1.36.24 left behind. Hiding the Instruction inbox row removed the access card's last row, but the divider that had separated it from the E2E key row stayed, so the card ended in a dangling separator. The E2E key row now closes the card, matching the linked-devices card, which only places dividers between rows (PR #65).
+
+**Download:** [bifrost-1.36.25.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.25/bifrost-1.36.25.apk) (GitHub Releases)
+**SHA-256:** `31c1446366364b665cb771fc954d5d62890178616d1168c64148efd937104862`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 160
+
+versionName: 1.36.25
+
+commit: e2cefd6
+
+## 1.36.24 — 2026-12-22
 
 The Relay tab no longer shows the Instruction inbox row. The inbox channel is fully plumbed (relay endpoints, end-to-end encrypted bodies, an agent-side client) but nothing uses it yet: no flow originates instructions and the inbox sits empty, so the row only advertised a dormant feature. This removes the row, its info sheet and its state updater. The channel code in the relay client is untouched, and the inbox can resurface when there is a second agent to write to it (PR #63).
 
