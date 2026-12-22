@@ -3,7 +3,23 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.22 — 2026-12-21 (current)
+## 1.36.23 — 2026-12-21 (current)
+
+Priority-1 fixes from a full external code audit (PR #61).
+
+Every finding in the audit was verified against the source before it was fixed. The state sampler and the widget now use the same hybrid link fact as the rest of the app, so a remote-only link no longer wipes the TV state every 45 seconds; boot respects the bridge being left off; a failed Cast load returns its error; relay results fail closed instead of falling back to plaintext when encryption fails; the updater refuses downloads without a SHA-256 checksum or an https URL and validates the asset name, the HTTP status and the final rename; profile ids are restricted to a safe pattern; the update provider checks the canonical parent of the file itself; a panic now also drops the remote session and wipes the TV pairing stores; stored secrets never fall back to a plaintext write and the bridge token never rotates silently; and backups are disabled.
+
+**Download:** [bifrost-1.36.23.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.23/bifrost-1.36.23.apk) (GitHub Releases)
+**SHA-256:** `0a703b0de63650791e6793d11525991b163f4e9fbfac7b279f7636bb1eada53c`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 158
+
+versionName: 1.36.23
+
+commit: ca28ed7
+
+## 1.36.22 — 2026-12-21
 
 One link state for every surface (PR #59).
 
