@@ -39,6 +39,7 @@
     </queries>
 
     <application
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="Bifröst"
         android:theme="@android:style/Theme.Material.NoActionBar"

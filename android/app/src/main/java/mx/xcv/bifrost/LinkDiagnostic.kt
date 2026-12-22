@@ -101,6 +101,7 @@ object LinkProfiles {
     /** Delete a stored profile by id. Returns false when no stored
      *  profile carries that id. */
     fun deleteStored(context: Context, id: String): Boolean {
+        if (!validId(id)) return false
         return try {
             val f = File(File(context.filesDir, "profiles"), "$id.json")
             f.exists() && f.delete()
@@ -109,10 +110,13 @@ object LinkProfiles {
         }
     }
 
+    private fun validId(id: String): Boolean =
+        id.matches(Regex("^[A-Za-z0-9._-]+$")) && !id.contains("..")
+
     private fun parse(text: String): JSONObject? = try {
         val p = JSONObject(text)
         if (p.optInt("schema", -1) != SCHEMA) null
-        else if (p.optString("id").isBlank()) null
+        else if (!validId(p.optString("id"))) null
         else if (p.optJSONArray("steps") == null) null
         else p
     } catch (e: Exception) {

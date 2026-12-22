@@ -448,7 +448,7 @@ object ActivityState {
     private fun tickDevice(context: Context, which: String) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val up = if (which == "tv") {
-            Connections.tvIsUp()
+            Connections.tvIsUp() || RemoteTransport.isLive()
         } else {
             Connections.phoneIsUp()
         }

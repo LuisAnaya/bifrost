@@ -85,7 +85,11 @@ object Connections {
     ) {
         val key = keystoreKey(alias)
         if (key == null) {
-            p.edit().putString(name, value).apply()
+            // No Keystore key: never fall back to a plaintext write.
+            // The value is dropped and any stale plaintext copy is
+            // removed, so the failure stays visible instead of
+            // silently downgrading the secret store.
+            p.edit().remove(name).apply()
             return
         }
         try {
@@ -97,7 +101,8 @@ object Connections {
                 .remove(name)
                 .apply()
         } catch (e: Exception) {
-            p.edit().putString(name, value).apply()
+            // Encryption failed: no plaintext fallback (see above).
+            p.edit().remove(name).apply()
         }
     }
 
@@ -341,6 +346,14 @@ object Connections {
 
     fun token(context: Context): String {
         secretGet(context, "token")?.let { return it }
+        val p = prefs(context)
+        if (p.contains("sec_token") || p.contains("token")) {
+            // A token exists but cannot be read (Keystore failure):
+            // never rotate it silently, or every paired client and
+            // the relay break without a trace. Fail closed with an
+            // unusable value until the credentials are reset.
+            return "!unreadable-token!"
+        }
         val generated = newToken()
         secretPut(context, "token", generated)
         return generated

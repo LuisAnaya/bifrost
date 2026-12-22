@@ -27,7 +27,9 @@ class UpdateProvider : ContentProvider() {
         val name = uri.lastPathSegment ?: throw FileNotFoundException("no name")
         val file = File(dir, name)
         // Only direct children of the updates directory are served.
-        if (file.parentFile?.canonicalPath != dir.canonicalPath) {
+        if (file.canonicalFile.parentFile?.canonicalPath !=
+            dir.canonicalPath
+        ) {
             throw FileNotFoundException("outside updates dir")
         }
         if (!file.isFile) throw FileNotFoundException("not a file")

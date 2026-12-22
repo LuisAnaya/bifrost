@@ -591,6 +591,15 @@ object RelayClient {
         spans: JSONObject?
     ) {
         val envelope = RelayCrypto.encrypt(context, result.toString())
+        if (envelope == null &&
+            Connections.relayKey(context).isNotBlank()
+        ) {
+            // E2E is configured but encryption failed: never fall
+            // back to plaintext. The post is dropped and the caller
+            // times out, so the failure stays visible.
+            status = "error: result encryption failed, not sent"
+            return
+        }
         val payload = if (envelope != null) {
             JSONObject().put("enc", envelope)
         } else {
