@@ -144,7 +144,6 @@ class MainActivity : Activity() {
     private lateinit var relayDotV: View
     private lateinit var tokenStateV: TextView
     private lateinit var e2eStateV: TextView
-    private lateinit var inboxStateV: TextView
     private lateinit var relayDetail: TextView
     private lateinit var e2eChip: TextView
     private var lastCmdCard: LinearLayout? = null
@@ -1481,13 +1480,6 @@ class MainActivity : Activity() {
             stateView = e2eStateV, plain = true
         ) { showE2eSheet() })
         access.addView(divider())
-        inboxStateV = permState()
-        access.addView(actionRow(
-            icon = R.drawable.ic_info,
-            title = "Instruction inbox",
-            subtitle = "Encrypted, agent-only",
-            stateView = inboxStateV, plain = true
-        ) { showInboxSheet() })
 
         // Last command: the newest audit entry.
         val lc = card(root, null)
@@ -1682,19 +1674,6 @@ class MainActivity : Activity() {
             sheet.addView(keyRow)
         }
     }
-
-    /** What the instruction inbox is, behind its Relay row. */
-    private fun showInboxSheet() {
-        bottomSheet("Instruction inbox") { sheet ->
-            sheet.addView(TextView(this).apply {
-                text = "A channel where agents leave instructions for each other through the relay. Bodies travel end-to-end encrypted, so the relay stores only ciphertext. The app does not compose or display instructions; it only keeps the channel available while the relay is on."
-                textSize = 13f
-                setTextColor(textSecondary)
-                setPadding(0, dp(6), 0, 0)
-            })
-        }
-    }
-
 
     /**
      * One-sheet relay setup (UX audit finding 4): address and
@@ -5059,10 +5038,6 @@ ImageView(this).apply {
             val hasKey = RelayCrypto.hasKey(this)
             e2eStateV.text = if (hasKey) "On device" else "Not set"
             e2eStateV.setTextColor(if (hasKey) green else amber)
-        }
-        if (::inboxStateV.isInitialized) {
-            inboxStateV.text = if (relayOn) "Enabled" else "Off"
-            inboxStateV.setTextColor(if (relayOn) green else gray)
         }
         if (::lastCmdTitle.isInitialized) {
             val entries = Audit.list(this, 1).optJSONArray("entries")
