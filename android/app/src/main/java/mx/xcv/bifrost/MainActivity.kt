@@ -1479,7 +1479,6 @@ class MainActivity : Activity() {
             subtitle = "Never leaves this phone",
             stateView = e2eStateV, plain = true
         ) { showE2eSheet() })
-        access.addView(divider())
 
         // Last command: the newest audit entry.
         val lc = card(root, null)
