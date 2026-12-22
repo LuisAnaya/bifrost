@@ -3,7 +3,21 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.23 — 2026-12-21 (current)
+## 1.36.24 — 2026-12-22 (current)
+
+The Relay tab no longer shows the Instruction inbox row. The inbox channel is fully plumbed (relay endpoints, end-to-end encrypted bodies, an agent-side client) but nothing uses it yet: no flow originates instructions and the inbox sits empty, so the row only advertised a dormant feature. This removes the row, its info sheet and its state updater. The channel code in the relay client is untouched, and the inbox can resurface when there is a second agent to write to it (PR #63).
+
+**Download:** [bifrost-1.36.24.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.24/bifrost-1.36.24.apk) (GitHub Releases)
+**SHA-256:** `9a335b480c0189c8c46aba5a06c264a3c3fc2681e905edd96e567def5d627227`
+**Signing:** `bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e` (dedicated Bifröst key)
+
+versionCode: 159
+
+versionName: 1.36.24
+
+commit: a81e26d
+
+## 1.36.23 — 2026-12-21
 
 Priority-1 fixes from a full external code audit (PR #61).
 
