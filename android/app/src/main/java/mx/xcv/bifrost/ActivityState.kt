@@ -205,6 +205,7 @@ object ActivityState {
         if (RemoteTransport.tvOn == null) {
             RemoteTransport.ensureSession(context)
         }
+        if (!RemoteTransport.tvOnFresh()) return null
         return RemoteTransport.tvOn?.let {
             if (it) "awake" else "asleep"
         }
@@ -251,7 +252,8 @@ object ActivityState {
             return out
         }
         if (which == "tv" && RemoteTransport.isLive() &&
-            RemoteTransport.tvOn == false
+            RemoteTransport.tvOn == false &&
+            RemoteTransport.tvOnFresh()
         ) {
             // The live remote session reports the TV asleep:
             // authoritative, and free. The debug shell hangs

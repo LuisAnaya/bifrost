@@ -60,6 +60,7 @@ object RemoteTransport {
 
     private const val PAIRING_PORT = 6467
     private const val SESSION_PORT = 6466
+    private const val TV_ON_FRESH_MS = 600_000L
     private const val PREFS = "bifrost_remote"
     private const val LEGACY_PREFS = "bifrost_remote_spike"
 
@@ -130,6 +131,9 @@ object RemoteTransport {
     @Volatile
     var tvOn: Boolean? = null
         private set
+    @Volatile
+    var tvOnMs: Long = 0L
+        private set
 
     @Volatile
     private var session: Session? = null
@@ -143,6 +147,18 @@ object RemoteTransport {
     fun isLive(): Boolean {
         val s = session
         return s != null && s.ready && !s.dead
+    }
+
+    /** The power reading is trusted only while fresh:
+     *  this firmware does not re-report the power state
+     *  when it changes mid-session, so an old reading is
+     *  history, not current state. The keeper recycles
+     *  the session past the window so a fresh
+     *  remote_start replaces the reading. */
+    fun tvOnFresh(): Boolean {
+        if (tvOn == null) return false
+        return System.currentTimeMillis() - tvOnMs <
+            TV_ON_FRESH_MS
     }
 
     @Volatile
@@ -857,6 +873,14 @@ object RemoteTransport {
                         continue
                     }
                     if (isLive()) {
+                        if (tvOn != null && !tvOnFresh()) {
+                            // The power reading aged out;
+                            // recycle the session so a
+                            // fresh remote_start replaces
+                            // it with the current state.
+                            disconnect()
+                            continue
+                        }
                         backoffMs = 15_000L
                         Thread.sleep(5_000L)
                         continue
@@ -1025,6 +1049,7 @@ object RemoteTransport {
                     }
                     m.has(40) -> {
                         tvOn = (m.msg(40)?.long(1) ?: 0) != 0L
+                        tvOnMs = System.currentTimeMillis()
                         s.ready = true
                         s.startedLatch.countDown()
                     }
@@ -1052,6 +1077,7 @@ object RemoteTransport {
                 // The power state belonged to this session;
                 // a dead session knows nothing about the TV.
                 tvOn = null
+                tvOnMs = 0L
                 status = "Remote session closed"
             }
         }
@@ -1081,5 +1107,6 @@ object RemoteTransport {
         session?.close()
         session = null
         tvOn = null
+        tvOnMs = 0L
     }
 }
