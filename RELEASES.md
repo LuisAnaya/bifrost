@@ -3,7 +3,23 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.27 — 2026-12-23 (current)
+## 1.36.28 — 2026-12-23 (current)
+
+Fixes the TV showing as Awake, with a Turn off tile, long after it fell into deep sleep; only force-closing and reopening the app refreshed the button. Root cause: with the ADB connection lingering (the socket accepts while the sleeping TV's shell never answers), the activity snapshot took the ADB branch, its power read timed out, and the remote tier's power reading was already too old to trust, so the screen came back unknown and the last known Awake value was republished forever. Screen readings are now timestamped, and when the TV's power read dies by timeout and the last known screen is older than three minutes, the snapshot reports the TV asleep and skips the remaining shell reads, which ride the same dead shell. A single slow answer cannot trigger this: the sampler ticks every 45 seconds, so the bound means several dead reads in a row.
+
+**Download:** [bifrost-1.36.28.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.28/bifrost-1.36.28.apk)
+
+**SHA-256:** 636dd034fa96b4633f1aa65337e39ac30603dab6409fbcde7f5d40066018a677
+
+**Signing:** bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e
+
+versionCode: 163
+
+versionName: 1.36.28
+
+commit: b63b2c5
+
+## 1.36.27 — 2026-12-23
 
 The Relay page's Executor card gains a verdict line above its poll, claim and result times: a state word (Connected, Stalled, Error, Off) in the shared palette colors, the age of the last successful poll, and the number of commands in flight (or idle). Until now the card showed three clock times and left the math to the reader, so a stalled or silently stopped executor looked the same as a healthy one; the verdict derives from the same health fact the stall watchdog uses, plus the poll loop's own status for the error and off cases. No behavior changes.
 
