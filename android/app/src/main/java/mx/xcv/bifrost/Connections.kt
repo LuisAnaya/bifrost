@@ -373,6 +373,13 @@ object Connections {
     fun tvEndpoint(context: Context): String =
         prefs(context).getString("tv_endpoint", DEFAULT_TV_ENDPOINT) ?: DEFAULT_TV_ENDPOINT
 
+    /** A TV is configured when an endpoint was saved (the
+     *  key is removed on forget) or a remote pairing exists.
+     *  The wake door needs only this, not a live link. */
+    fun tvConfigured(context: Context): Boolean =
+        prefs(context).contains("tv_endpoint") ||
+            RemoteTransport.isPaired(context)
+
     /** The TV model learned and verified during endpoint self-healing. */
     fun tvModel(context: Context): String? =
         prefs(context).getString("tv_model", null)
