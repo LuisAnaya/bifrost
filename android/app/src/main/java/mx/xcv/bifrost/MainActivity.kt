@@ -4265,6 +4265,7 @@ ImageView(this).apply {
             }
         }.ifEmpty { listOf(0, 1) }
         var target = targetIds.first()
+        lateinit var hostField: EditText
         lateinit var portField: EditText
         lateinit var codeField: EditText
         lateinit var statusRow: LinearLayout
@@ -4273,16 +4274,39 @@ ImageView(this).apply {
         lateinit var pairBtn: TextView
         val dialog = bottomSheet("Pair a device") { sheet ->
             sheet.addView(TextView(this).apply {
-                text = "Open Wireless debugging on the target and choose “Pair device with pairing code”. Enter the port and code it shows."
+                text = "Open Wireless debugging on the target and choose “Pair device with pairing code”. Enter the address, port and code it shows."
                 textSize = 13f
                 setTextColor(textSecondary)
                 setPadding(0, dp(6), 0, 0)
             })
+            hostField = sheetField("IP address")
+            if (target == 0) {
+                hostField.setText("127.0.0.1")
+                hostField.isEnabled = false
+            } else {
+                hostField.setText(
+                    Connections.tvEndpoint(this)
+                        .substringBefore(":")
+                )
+            }
             selectRow(
                 sheet, "Target",
                 targetIds.map { if (it == 0) "This phone" else "TV" },
-                0
-            ) { target = targetIds[it] }
+                targetIds.indexOf(target)
+            ) { sel ->
+                target = targetIds[sel]
+                if (target == 0) {
+                    hostField.setText("127.0.0.1")
+                    hostField.isEnabled = false
+                } else {
+                    hostField.setText(
+                        Connections.tvEndpoint(this)
+                            .substringBefore(":")
+                    )
+                    hostField.isEnabled = true
+                }
+            }
+            sheet.addView(hostField)
             portField = sheetField("Pairing port", number = true)
             sheet.addView(portField)
             codeField = sheetField("6-digit pairing code", number = true)
@@ -4309,9 +4333,13 @@ ImageView(this).apply {
             pairBtn = pillButton("Pair device", primary = true) {
                 val port = portField.text.toString().toIntOrNull()
                 val code = codeField.text.toString().trim()
-                if (port == null || code.length != 6) {
+                val host = hostField.text.toString().trim()
+                if (port == null || code.length != 6 ||
+                    (target != 0 && host.isEmpty())
+                ) {
                     statusIcon.visibility = View.GONE
-                    statusText.text = "Enter the pairing port and the 6-digit code."
+                    statusText.text =
+                        "Enter the address, the pairing port and the 6-digit code."
                     statusText.setTextColor(amber)
                     statusRow.visibility = View.VISIBLE
                 } else {
@@ -4319,11 +4347,12 @@ ImageView(this).apply {
                     pairBtn.alpha = 0.5f
                     portField.isEnabled = false
                     codeField.isEnabled = false
+                    hostField.isEnabled = false
                     statusIcon.visibility = View.GONE
                     statusText.text = "Pairing…"
                     statusText.setTextColor(textSecondary)
                     statusRow.visibility = View.VISIBLE
-                    pair(target == 0, port, code) { ok ->
+                    pair(target == 0, host, port, code) { ok ->
                         if (ok) {
                             statusIcon.visibility = View.VISIBLE
                             statusText.text = "Connected"
@@ -4349,6 +4378,7 @@ ImageView(this).apply {
                             pairBtn.alpha = 1f
                             portField.isEnabled = true
                             codeField.isEnabled = true
+                            hostField.isEnabled = target != 0
                         }
                     }
                 }
@@ -5401,8 +5431,10 @@ ImageView(this).apply {
 
     // --- actions ---------------------------------------------------------------
 
-    private fun pair(isPhone: Boolean, port: Int, code: String, onDone: (Boolean) -> Unit) {
-        val host = if (isPhone) "127.0.0.1" else Connections.tvEndpoint(this).substringBefore(":")
+    private fun pair(isPhone: Boolean, hostIn: String, port: Int, code: String, onDone: (Boolean) -> Unit) {
+        val host = if (isPhone) "127.0.0.1" else hostIn.ifBlank {
+            Connections.tvEndpoint(this).substringBefore(":")
+        }
         val conn = if (isPhone) Connections.phone else Connections.tv
         log("Pairing ${if (isPhone) "phone" else "TV"} at $host:$port ...", if (isPhone) "phone" else "tv")
         thread {
@@ -5412,6 +5444,23 @@ ImageView(this).apply {
                 runOnUiThread { onDone(ok) }
                 if (ok) {
                     Notifier.security(this, "Pairing completed")
+                    if (!isPhone) {
+                        // The address on the TV's pairing
+                        // screen is the TV's real one. If the
+                        // saved endpoint still points
+                        // elsewhere (the factory default after
+                        // a forget, for example), adopt the
+                        // host so the connect and the port
+                        // heal aim at the right machine.
+                        val ep = Connections.tvEndpoint(this)
+                        if (ep.substringBefore(":") != host) {
+                            Connections.setTvEndpoint(
+                                this,
+                                host + ":" +
+                                    ep.substringAfter(":")
+                            )
+                        }
+                    }
                     if (isPhone) testPhone() else testTv()
                 }
             } catch (e: Exception) {
