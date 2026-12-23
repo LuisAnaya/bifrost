@@ -3,7 +3,23 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.28 — 2026-12-23 (current)
+## 1.36.30 — 2026-12-23 (current)
+
+The wake now rings the Cast doorbell first. Field failure of the previous arrangement: with the doorbell placed behind the remote step, the endpoint validation and the shell reads, a wake against a TV in deep sleep never returned a verdict at all, because each of those steps can hang for minutes against a shell that accepts connections and never answers, and the doorbell, the one step proven to work in that state, never rang. wakeTv now checks a fresh remote report for an already-on TV, then rings the doorbell and verifies the wake through the receiver's own status (standby flips off as the set powers up), leaving the debug-link heal and the HOME that exits the launched app as best effort; the previous path (remote key, endpoint heal wait, shell polls) remains as fallback for a receiver that is unreachable but a TV only lightly asleep. One 150-second deadline bounds the whole wake. The power tile is ungated to match: it was enabled only while the debug link was up, which disabled it exactly in deep sleep; it now needs only a configured TV (a saved endpoint or a remote pairing), while the volume tile keeps its link gate.
+
+**Download:** [bifrost-1.36.30.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.30/bifrost-1.36.30.apk)
+
+**SHA-256:** 6e3ccd53550e42a219eb7bfc17fcd054782f242c6cd18d8077fa8d0adf491273
+
+**Signing:** bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e
+
+versionCode: 165
+
+versionName: 1.36.30
+
+commit: 9557200
+
+## 1.36.28 — 2026-12-23
 
 Fixes the TV showing as Awake, with a Turn off tile, long after it fell into deep sleep; only force-closing and reopening the app refreshed the button. Root cause: with the ADB connection lingering (the socket accepts while the sleeping TV's shell never answers), the activity snapshot took the ADB branch, its power read timed out, and the remote tier's power reading was already too old to trust, so the screen came back unknown and the last known Awake value was republished forever. Screen readings are now timestamped, and when the TV's power read dies by timeout and the last known screen is older than three minutes, the snapshot reports the TV asleep and skips the remaining shell reads, which ride the same dead shell. A single slow answer cannot trigger this: the sampler ticks every 45 seconds, so the bound means several dead reads in a row.
 
