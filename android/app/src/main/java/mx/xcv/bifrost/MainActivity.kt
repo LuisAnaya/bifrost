@@ -1117,8 +1117,7 @@ class MainActivity : Activity() {
         showDeviceSheet(
             "This phone", "phone",
             linkStateLine(
-                Connections.phoneIsUp(),
-                Connections.phoneHadError(),
+                DeviceState.phoneLink(),
                 Connections.phoneEndpoint ?: "127.0.0.1 (auto)",
                 phoneModel
             )
@@ -1161,8 +1160,7 @@ class MainActivity : Activity() {
         showDeviceSheet(
             "TV", "tv",
             linkStateLine(
-                Connections.tvIsUp(),
-                Connections.tvHadError(),
+                DeviceState.tvLink(),
                 Connections.tvEndpoint(this@MainActivity),
                 tvModel
             )
@@ -5484,13 +5482,9 @@ ImageView(this).apply {
     }
 
     private fun linkStateLine(
-        up: Boolean, error: Boolean, endpoint: String?, model: String?
+        link: DeviceState.Link, endpoint: String?, model: String?
     ): String {
-        val word = DeviceState.linkLabel(when {
-            up -> DeviceState.Link.CONNECTED
-            error -> DeviceState.Link.ERROR
-            else -> DeviceState.Link.PAIRED
-        })
+        val word = DeviceState.linkLabel(link)
         return listOfNotNull(word, endpoint, model)
             .joinToString(" \u00b7 ")
     }
