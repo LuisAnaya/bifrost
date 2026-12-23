@@ -1,6 +1,7 @@
 package mx.xcv.bifrost
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -25,6 +26,13 @@ object ActivityState {
     private const val PREFS = "bifrost_activity"
     private const val TICK_INTERVAL_MS = 45_000L
 
+    // How old the TV's last successful screen reading may
+    // get before a timed-out power read stops republishing
+    // it and the TV is reported asleep instead. The sampler
+    // ticks every 45 s, so the bound means several dead
+    // reads in a row, never one slow answer.
+    private const val SCREEN_STALE_MS = 180_000L
+
     private val ticking = AtomicBoolean(false)
 
     @Volatile
@@ -33,16 +41,48 @@ object ActivityState {
     private fun execText(
         conn: DeviceConnection,
         command: String
-    ): String? {
+    ): String? = execTextEx(conn, command).first
+
+    /** execText plus whether the read died by timeout. On
+     *  this TV a shell that accepts a command and never
+     *  answers inside the window is the deep-sleep
+     *  signature, so callers need the distinction. */
+    private fun execTextEx(
+        conn: DeviceConnection,
+        command: String
+    ): Pair<String?, Boolean> {
         return try {
             val r = Connections.exec(
                 conn, listOf("shell", command), false, 15
             )
-            if (r.rc != 0 && r.stdout.isEmpty()) null
-            else String(r.stdout, Charsets.UTF_8)
+            val timedOut = r.rc == -1 &&
+                r.stderr.startsWith("timeout")
+            val text = if (r.rc != 0 && r.stdout.isEmpty()) {
+                null
+            } else {
+                String(r.stdout, Charsets.UTF_8)
+            }
+            Pair(text, timedOut)
         } catch (e: Exception) {
-            null
+            Pair(null, false)
         }
+    }
+
+    /** Writes the last-known screen value with its reading
+     *  time; the pair is the freshness record the TV's
+     *  deep-sleep inference reads. */
+    private fun putScreen(
+        prefs: SharedPreferences,
+        which: String,
+        value: String
+    ) {
+        prefs.edit()
+            .putString("screen_$which", value)
+            .putLong(
+                "screen_${which}_at",
+                System.currentTimeMillis()
+            )
+            .apply()
     }
 
     private fun parseScreen(powerDump: String): String? = when {
@@ -232,7 +272,8 @@ object ActivityState {
         // Awake, because only the watchdog ever wrote the pref).
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!up) {
-            prefs.edit().remove("screen_$which").apply()
+            prefs.edit().remove("screen_$which")
+                .remove("screen_${which}_at").apply()
             return out
         }
         if (which == "tv" && !adbUp) {
@@ -243,8 +284,7 @@ object ActivityState {
             // the line reads Linked.
             val rs = remoteScreen(context)
             if (rs != null) {
-                prefs.edit()
-                    .putString("screen_$which", rs).apply()
+                putScreen(prefs, which, rs)
                 out.put("screen", rs)
             }
             out.put("foreground_app", JSONObject.NULL)
@@ -260,15 +300,15 @@ object ActivityState {
             // in that state (2026-12-21) and a sleeping TV
             // has no foreground or media to report anyway,
             // so the debug reads are skipped entirely.
-            prefs.edit()
-                .putString("screen_$which", "asleep").apply()
+            putScreen(prefs, which, "asleep")
             out.put("screen", "asleep")
             out.put("foreground_app", JSONObject.NULL)
             out.put("media", JSONObject.NULL)
             return out
         }
         val conn = if (which == "tv") Connections.tv else Connections.phone
-        val power = execText(conn, "dumpsys power")
+        val (power, powerTimedOut) =
+            execTextEx(conn, "dumpsys power")
         var screen = power?.let { parseScreen(it) }
         if (screen == null && which == "tv") {
             // The debug link's shell hangs on a sleeping TV
@@ -283,16 +323,42 @@ object ActivityState {
                 // The remaining reads ride the same dead
                 // shell and would only hang; the remote tier
                 // carries no foreground or media data.
-                prefs.edit()
-                    .putString("screen_$which", screen).apply()
+                putScreen(prefs, which, screen)
                 out.put("screen", screen)
                 out.put("foreground_app", JSONObject.NULL)
                 out.put("media", JSONObject.NULL)
                 return out
             }
+            if (powerTimedOut) {
+                // The shell accepted the command and never
+                // answered: on this TV that is the deep-sleep
+                // signature (verified live 2026-12-21 and
+                // 2026-12-23), not a transient failure. The
+                // remote tier has no fresh reading either, so
+                // a last-known screen older than the stale
+                // bound stops being published and the TV is
+                // reported asleep; the remaining reads ride
+                // the same dead shell and are skipped.
+                val lastKnown = prefs.getString(
+                    "screen_$which", null
+                )
+                val lastAt = prefs.getLong(
+                    "screen_${which}_at", 0L
+                )
+                if (lastKnown != null && lastAt > 0L &&
+                    System.currentTimeMillis() - lastAt >
+                    SCREEN_STALE_MS
+                ) {
+                    putScreen(prefs, which, "asleep")
+                    out.put("screen", "asleep")
+                    out.put("foreground_app", JSONObject.NULL)
+                    out.put("media", JSONObject.NULL)
+                    return out
+                }
+            }
         }
         if (screen != null) {
-            prefs.edit().putString("screen_$which", screen).apply()
+            putScreen(prefs, which, screen)
         }
         out.put("screen", screen ?: JSONObject.NULL)
         val activities = execText(conn, "dumpsys activity activities")
@@ -459,6 +525,7 @@ object ActivityState {
             prefs.edit()
                 .remove("media_$which")
                 .remove("screen_$which")
+                .remove("screen_${which}_at")
                 .apply()
             StatusWidget.refresh(context)
             return
