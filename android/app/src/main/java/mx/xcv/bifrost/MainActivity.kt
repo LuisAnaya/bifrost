@@ -152,6 +152,7 @@ class MainActivity : Activity() {
     private lateinit var lastCmdState: TextView
     private lateinit var executorDetail: TextView
     private lateinit var executorSpans: TextView
+    private lateinit var executorState: TextView
     private lateinit var relayKeyField: EditText
     @Volatile private var remotePinCode: String? = null
     @Volatile private var remotePinLatch: CountDownLatch? = null
@@ -1538,6 +1539,14 @@ class MainActivity : Activity() {
             )
             setTextColor(textPrimary)
         })
+        executorState = TextView(this).apply {
+            textSize = 12.5f
+            typeface = Typeface.create(
+                "sans-serif-medium", Typeface.NORMAL
+            )
+            setPadding(0, dp(2), 0, 0)
+        }
+        ecTexts.addView(executorState)
         executorDetail = TextView(this).apply {
             textSize = 12f
             setTextColor(textSecondary)
@@ -5088,6 +5097,48 @@ ImageView(this).apply {
             }
         }
         if (::executorDetail.isInitialized) {
+            if (::executorState.isInitialized) {
+                // The executor's health as one verdict line:
+                // until now the card showed three clock times
+                // and the reader had to do the math. The
+                // verdict comes from RelayClient.healthy(),
+                // the same fact the stall watchdog uses.
+                val nowMs = System.currentTimeMillis()
+                val pollAt = RelayClient.lastPollOkAt
+                val ageMs = if (pollAt > 0L) {
+                    nowMs - pollAt
+                } else {
+                    -1L
+                }
+                val ageText = when {
+                    ageMs < 0L -> "no poll yet"
+                    ageMs < 60_000L ->
+                        "poll ${ageMs / 1000} s ago"
+                    ageMs < 3_600_000L ->
+                        "poll ${ageMs / 60_000} min ago"
+                    else -> "poll ${ageMs / 3_600_000} h ago"
+                }
+                val flying = RelayClient.inFlightCount()
+                val flightText = if (flying > 0) {
+                    "$flying in flight"
+                } else {
+                    "idle"
+                }
+                val (word, color) = when {
+                    !RelayClient.isEnabled(this) ||
+                        RelayClient.status == "off" ->
+                        "Off" to gray
+                    RelayClient.healthy() ->
+                        "Connected" to green
+                    RelayClient.status.startsWith("error") ->
+                        "Error" to red
+                    else -> "Stalled" to amber
+                }
+                executorState.text =
+                    listOf(word, ageText, flightText)
+                        .joinToString(" · ")
+                executorState.setTextColor(color)
+            }
             fun hhmmss(ms: Long): String = if (ms > 0L) {
                 java.text.SimpleDateFormat(
                     "HH:mm:ss", java.util.Locale.getDefault()

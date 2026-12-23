@@ -121,6 +121,10 @@ object RelayClient {
     fun healthy(): Boolean =
         running.get() && System.currentTimeMillis() - lastPollOkAt < 20_000L
 
+    /** Commands claimed and not yet resulted, for the
+     *  Relay page's status line. */
+    fun inFlightCount(): Int = inFlight.size
+
     /** Wake the poll loop now, cutting its current sleep short. */
     fun kick() {
         synchronized(wakeMonitor) { wakeMonitor.notifyAll() }
