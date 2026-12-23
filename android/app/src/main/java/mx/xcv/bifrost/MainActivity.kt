@@ -5443,8 +5443,16 @@ ImageView(this).apply {
         val tv = Connections.tvIsUp()
         val phone = Connections.phoneIsUp()
         powerTile?.let {
-            it.isEnabled = tv
-            it.alpha = if (tv) 1f else 0.45f
+            // The power tile is the wake door: since the
+            // Cast doorbell (1.36.30) a wake no longer needs
+            // the debug link, only a configured TV. Gating
+            // it on tvIsUp() disabled it exactly in deep
+            // sleep, the state it exists for (field-found
+            // 2026-12-23: TV Paired, tile dimmed, no way to
+            // ring). Volume still needs the link.
+            val canWake = Connections.tvConfigured(this@MainActivity)
+            it.isEnabled = canWake
+            it.alpha = if (canWake) 1f else 0.45f
         }
         volumeTile?.let {
             it.isEnabled = tv
