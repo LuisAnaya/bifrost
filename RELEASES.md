@@ -3,7 +3,23 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.26 — 2026-12-23 (current)
+## 1.36.27 — 2026-12-23 (current)
+
+The Relay page's Executor card gains a verdict line above its poll, claim and result times: a state word (Connected, Stalled, Error, Off) in the shared palette colors, the age of the last successful poll, and the number of commands in flight (or idle). Until now the card showed three clock times and left the math to the reader, so a stalled or silently stopped executor looked the same as a healthy one; the verdict derives from the same health fact the stall watchdog uses, plus the poll loop's own status for the error and off cases. No behavior changes.
+
+**Download:** [bifrost-1.36.27.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.27/bifrost-1.36.27.apk)
+
+**SHA-256:** aeaf501d6b90ff8fc7959b5bee98b5fc4179d0ebee584bb560f0cb2c68021472
+
+**Signing:** bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e
+
+versionCode: 162
+
+versionName: 1.36.27
+
+commit: 9bc4497
+
+## 1.36.26 — 2026-12-23
 
 The device sheets now read the same link state as every other surface: their headers were built from the raw wireless-debugging state, so the TV sheet could report Failed while the Status page showed the TV connected over its remote session. The pairing sheet gains an address field, prefilled from the saved endpoint, so pairing aims at the address the TV actually shows; after a forget, the endpoint falls back to a factory default and pairing previously ran against that nonexistent host and hung. A successful TV pairing adopts the entered address into the saved endpoint, so the connect and the port heal aim at the right machine. The remote session's power reading is now timestamped and only presented while fresh (10 minutes), and the session keeper recycles the session past that window: the TV does not re-report its power state when it changes mid-session, and a stale reading could keep the TV shown as awake after it had slept.
 
