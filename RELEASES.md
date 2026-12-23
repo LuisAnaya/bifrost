@@ -3,7 +3,23 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.25 — 2026-12-22 (current)
+## 1.36.26 — 2026-12-23 (current)
+
+The device sheets now read the same link state as every other surface: their headers were built from the raw wireless-debugging state, so the TV sheet could report Failed while the Status page showed the TV connected over its remote session. The pairing sheet gains an address field, prefilled from the saved endpoint, so pairing aims at the address the TV actually shows; after a forget, the endpoint falls back to a factory default and pairing previously ran against that nonexistent host and hung. A successful TV pairing adopts the entered address into the saved endpoint, so the connect and the port heal aim at the right machine. The remote session's power reading is now timestamped and only presented while fresh (10 minutes), and the session keeper recycles the session past that window: the TV does not re-report its power state when it changes mid-session, and a stale reading could keep the TV shown as awake after it had slept.
+
+**Download:** [bifrost-1.36.26.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.26/bifrost-1.36.26.apk)
+
+**SHA-256:** 45d18b66c7e2f131830548cad9558add43fb92cbd8854aadb2a791e86c487892
+
+**Signing:** bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e
+
+versionCode: 161
+
+versionName: 1.36.26
+
+commit: f9f326c
+
+## 1.36.25 — 2026-12-22
 
 Removes the divider that 1.36.24 left behind. Hiding the Instruction inbox row removed the access card's last row, but the divider that had separated it from the E2E key row stayed, so the card ended in a dangling separator. The E2E key row now closes the card, matching the linked-devices card, which only places dividers between rows (PR #65).
 
