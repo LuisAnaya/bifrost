@@ -1037,7 +1037,61 @@ object Connections {
                 if (tvIsUp()) endpoint = tvEndpoint(context)
             }
         }
+        var doorbellTried = false
+        if (endpoint == null) {
+            // Neither tier could reach the TV. Ring the
+            // Cast doorbell once before giving up: the
+            // receiver listens in deep standby, when the
+            // heal has nothing to find.
+            doorbellTried = true
+            if (castDoorbell(context)) {
+                endpoint = tvEndpoint(context)
+            }
+        }
         endpoint ?: return false to "TV unreachable at ${tvEndpoint(context)}"
+        return wakeViaAdb(context, endpoint, doorbellTried)
+    }
+
+    // The Cast doorbell (field-verified 2026-12-23): the
+    // TV's Cast receiver listens even in deep standby, when
+    // the debug shell accepts connections and never answers
+    // and the remote service takes no new sessions.
+    // Launching a real receiver app (YouTube, 233637DE)
+    // powers the set on; the backdrop receiver does not.
+    // One ring per wake attempt: on a confirmed launch,
+    // wait for the debug link to heal on its own (the heal
+    // scans the saved host), leave the receiver with HOME
+    // so the wake ends on the launcher, and report whether
+    // the link is back. A TV that is off rather than in
+    // standby refuses the connection and this returns
+    // quickly.
+    private fun castDoorbell(context: Context): Boolean {
+        val res = CastClient.execute(
+            context,
+            JSONObject()
+                .put("action", "launch")
+                .put("app_id", "233637DE")
+        )
+        if (!res.optBoolean("ok")) return false
+        val deadline = System.currentTimeMillis() + 60_000L
+        while (System.currentTimeMillis() < deadline) {
+            if (tvIsUp()) {
+                tvKey(context, 3)
+                return true
+            }
+            Thread.sleep(2000)
+        }
+        return tvIsUp()
+    }
+
+    /** The ADB half of a wake: the wake key over the shell,
+     *  then power polls. doorbellTried bounds the Cast
+     *  doorbell to one ring per wakeTv call. */
+    private fun wakeViaAdb(
+        context: Context,
+        endpoint: String,
+        doorbellTried: Boolean
+    ): Pair<Boolean, String> {
         exec(tv, listOf("shell", "input keyevent 224"), binary = false, timeoutSec = 10)
         // A sleeping TV's shell accepts the connection but
         // never answers (field-verified 2026-12-21: each poll
@@ -1061,6 +1115,17 @@ object Connections {
             if (text.isEmpty()) {
                 silentPolls++
                 if (silentPolls >= 2) {
+                    // The shell accepts and never answers:
+                    // deep sleep. Ring the doorbell once;
+                    // if it revives the link, run one fresh
+                    // verification round on the healed
+                    // endpoint.
+                    if (!doorbellTried && castDoorbell(context)) {
+                        return wakeViaAdb(
+                            context, tvEndpoint(context),
+                            doorbellTried = true
+                        )
+                    }
                     return false to "wake sent via $endpoint but the TV shell is not answering"
                 }
             } else {
