@@ -5758,8 +5758,9 @@ ImageView(this).apply {
                 }
                 val field = sheetField("Type text").apply {
                     layoutParams = LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                        0, dp(56), 1f
                     )
+                    textSize = 16f
                     imeOptions =
                         android.view.inputmethod.EditorInfo
                             .IME_ACTION_SEND
@@ -5781,15 +5782,7 @@ ImageView(this).apply {
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                        dp(44)
-                    ).apply { marginStart = dp(8) }
-                })
-                inputRow.addView(pillButton("\u232b") {
-                    tvKeyEvent(RemoteTransport.KEY_DEL)
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        dp(44)
+                        dp(56)
                     ).apply { marginStart = dp(8) }
                 })
                 area.addView(inputRow)
