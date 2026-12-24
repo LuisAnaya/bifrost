@@ -25,7 +25,9 @@ import kotlin.concurrent.thread
  * server and results are posted back verbatim.
  *
  * Relay protocol (see relay/ in the repo):
+ *   GET  /api/socket           -> WebSocket push-claim (primary channel)
  *   GET  /api/pending          -> 204, or { id, kind, target, args, binary, timeout_ms }
+ *                                 (fallback claim poll while the socket is down)
  *   POST /api/result?id=<uuid> -> the bridge result JSON
  * Auth: X-Relay-Token header with the bridge token; the relay stores only
  * its SHA-256 hash.
@@ -37,6 +39,29 @@ object RelayClient {
     private var execWorker: Thread? = null
     private var fastWorker: Thread? = null
     private var slowWorker: Thread? = null
+    private var socketWorker: Thread? = null
+
+    /** The live push socket, while the push channel is up. */
+    @Volatile
+    private var relaySocket: RelaySocket? = null
+
+    /** True while the WebSocket push channel is connected. */
+    @Volatile
+    var socketUp: Boolean = false
+        private set
+
+    /**
+     * True once any socket has connected to the current relay.
+     * A relay that has never accepted a socket (the previous
+     * poll-only relay, say) keeps the legacy fast fallback
+     * cadence, so pointing the app back at it behaves exactly
+     * as before the push channel existed.
+     */
+    @Volatile
+    private var socketEverUp: Boolean = false
+
+    /** The socket loop's sleeps wait on this so a kick can cut them short. */
+    private val socketMonitor = Object()
 
     /** Lane queues the dispatcher routes decrypted commands into. */
     private val fastQueue = LinkedBlockingQueue<LaneJob>()
@@ -131,6 +156,15 @@ object RelayClient {
     }
 
     /**
+     * Wake the socket loop now and drop the current socket, so
+     * it reconnects at once (new network, edited relay URL).
+     */
+    fun kickSocket() {
+        synchronized(socketMonitor) { socketMonitor.notifyAll() }
+        relaySocket?.close()
+    }
+
+    /**
      * Watchdog hook: the relay is enabled and the loop is running
      * but no poll has succeeded for over 90 seconds, so restart
      * the loop. A wedged thread recovers here. A dead network
@@ -163,8 +197,12 @@ object RelayClient {
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     // Connectivity returned: poll now instead of
-                    // waiting out the current sleep or backoff.
+                    // waiting out the current sleep or backoff,
+                    // and reconnect the push socket on the new
+                    // network instead of waiting out its silence
+                    // window.
                     kick()
+                    kickSocket()
                 }
             }
             cm.registerDefaultNetworkCallback(cb)
@@ -198,6 +236,9 @@ object RelayClient {
 
     fun setUrl(context: Context, url: String) {
         Connections.setRelayUrl(context, url)
+        // A live socket still points at the old relay; drop it
+        // so the socket loop reconnects against the new URL.
+        if (running.get()) kickSocket()
     }
 
     fun start(context: Context) {
@@ -214,6 +255,9 @@ object RelayClient {
         slowWorker = thread(name = "bifrost-relay-slow") {
             laneLoop(appContext, slowQueue, "slow")
         }
+        socketWorker = thread(name = "bifrost-relay-socket") {
+            socketLoop(appContext)
+        }
         watchNetwork(appContext)
     }
 
@@ -228,6 +272,11 @@ object RelayClient {
         fastWorker = null
         slowWorker?.interrupt()
         slowWorker = null
+        relaySocket?.close()
+        relaySocket = null
+        socketUp = false
+        socketWorker?.interrupt()
+        socketWorker = null
         inFlight.clear()
         status = "off"
     }
@@ -236,32 +285,38 @@ object RelayClient {
         status = "polling"
         while (running.get()) {
             try {
+                if (socketUp) {
+                    // The push channel is live: commands arrive
+                    // on the socket, so this loop only keeps the
+                    // event outbox flushed.
+                    try {
+                        EventOutbox.flush(context)
+                    } catch (e: Exception) {
+                        // Events are best-effort; commands keep flowing.
+                    }
+                    sleep(15000)
+                    continue
+                }
                 val command = poll(context)
                 lastPollOkAt = System.currentTimeMillis()
                 if (command == null) {
                     // Idle cycle: flush queued events on EVERY cycle
-                    // so an event is picked up within one poll interval
-                    // (~3 s). Commands keep priority.
+                    // so an event is picked up within one poll interval.
+                    // Commands keep priority. The idle cadence is
+                    // the legacy 3 s until a socket has ever
+                    // connected to this relay; after that the
+                    // socket is the channel and the poll is only
+                    // the slow fallback (60 s).
                     idleCycles++
                     try {
                         EventOutbox.flush(context)
                     } catch (e: Exception) {
                         // Events are best-effort; commands keep flowing.
                     }
-                    sleep(3000)
+                    sleep(if (socketEverUp) 60000 else 3000)
                     continue
                 }
-                val rowId = command.getString("id")
-                if (!inFlight.add(rowId)) {
-                    // Already queued or executing: never run a
-                    // command twice. Wait for the executor to answer
-                    // it instead of spinning on the re-offer.
-                    sleep(1000)
-                    continue
-                }
-                claimTimes[rowId] = System.currentTimeMillis()
-                lastClaimAt = System.currentTimeMillis()
-                execQueue.put(command)
+                offerCommand(command)
             } catch (e: InterruptedException) {
                 break
             } catch (e: Exception) {
@@ -270,6 +325,103 @@ object RelayClient {
             }
         }
         status = "off"
+    }
+
+    /**
+     * Intake shared by the claim poll and the push socket: the
+     * in-flight guard makes a re-offered command impossible to
+     * run twice, whoever delivered it.
+     */
+    private fun offerCommand(command: JSONObject) {
+        val rowId = command.getString("id")
+        if (!inFlight.add(rowId)) return
+        claimTimes[rowId] = System.currentTimeMillis()
+        lastClaimAt = System.currentTimeMillis()
+        execQueue.put(command)
+    }
+
+    /**
+     * The push channel's loop: connect, read until the socket
+     * ends, reconnect with backoff (1 s doubling to 60 s). A kick
+     * cuts the backoff short and drops the live socket, which is
+     * how network changes and URL edits take effect at once.
+     */
+    private fun socketLoop(context: Context) {
+        var backoffMs = 1000L
+        while (running.get()) {
+            var socket: RelaySocket? = null
+            try {
+                val target = socketTarget(context)
+                    ?: throw RuntimeException("relay URL has no socket form")
+                socket = RelaySocket(
+                    target.first, target.second, target.third,
+                    Connections.token(context),
+                    onText = { text -> onSocketText(text) },
+                    onPong = {
+                        lastPollOkAt = System.currentTimeMillis()
+                    }
+                )
+                relaySocket = socket
+                val err = socket.connect()
+                if (err != null) throw RuntimeException(err)
+                socketUp = true
+                socketEverUp = true
+                backoffMs = 1000L
+                lastPollOkAt = System.currentTimeMillis()
+                status = "socket"
+                socket.runReader()
+            } catch (e: InterruptedException) {
+                break
+            } catch (e: Exception) {
+                // The socket is down; the claim poll covers the
+                // gap at the fallback cadence.
+            } finally {
+                socketUp = false
+                if (relaySocket === socket) relaySocket = null
+                socket?.close()
+                if (status == "socket") status = "polling"
+            }
+            if (!running.get()) break
+            var waitCut = false
+            synchronized(socketMonitor) {
+                try {
+                    socketMonitor.wait(backoffMs)
+                } catch (e: InterruptedException) {
+                    waitCut = true
+                }
+            }
+            if (waitCut) break
+            backoffMs = (backoffMs * 2).coerceAtMost(60000L)
+        }
+    }
+
+    /** A pushed command is a claim: feed it to the shared intake. */
+    private fun onSocketText(text: String) {
+        lastPollOkAt = System.currentTimeMillis()
+        val command = try {
+            JSONObject(text)
+        } catch (e: Exception) {
+            return
+        }
+        if (!command.has("id")) return
+        offerCommand(command)
+    }
+
+    /** (host, port, path) for the socket, from the relay URL. */
+    private fun socketTarget(context: Context): Triple<String, Int, String>? {
+        val base = relayUrl(context).trim().trimEnd('/')
+        if (base.isBlank()) return null
+        val url = try {
+            java.net.URL(base)
+        } catch (e: Exception) {
+            return null
+        }
+        // The hand-rolled client speaks TLS only; a plain-http
+        // relay keeps the poll channel and never gets a socket.
+        if (url.protocol != "https") return null
+        val port = if (url.port > 0) url.port else 443
+        val prefix = url.path.trimEnd('/')
+        return Triple(url.host, port, "$prefix/api/socket")
     }
 
     /**
