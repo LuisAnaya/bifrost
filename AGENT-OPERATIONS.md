@@ -191,3 +191,33 @@ even on failure (say what happened, briefly).
 Notes: TV commands only work while the phone is on the home network;
 phone commands work from anywhere through the relay. ADB connect ports
 can rotate after a reboot; /ping tells you what is actually connected.
+
+## The local HTTP surface
+
+All requests need the header `X-Bridge-Token: <token>` (constant-time
+comparison). The token is generated on first run and shown in the app
+(Show token / Copy token).
+
+| Method | Path       | Body / result |
+| ------ | ---------- | ------------- |
+| GET    | `/ping`    | `{ok, tv_connected, tv_endpoint, phone_connected, phone_endpoint}` |
+| POST   | `/adb`     | `{args: [...], binary, timeout, target}` → `{ok, rc, stdout \| stdout_b64, stderr, target_used}` |
+| POST   | `/batch`   | `{steps: [...], stop_on_error, timeout, target}` → `{ok, results: [...], stopped_at, target_used}`; runs key repeats, shell commands, waits, wake and screenshots on the device in one call |
+| POST   | `/cast`    | `{action, ...}` → the TV receiver's own answer; Cast V2 to the paired TV's built-in receiver (fixed LAN destination, port 8009): `volume_get`, `status`, `volume_set` with `level` 0..1 read back from the receiver, `launch` with `app_id`, media transport of the running Cast session (`media_status`, `play`, `pause`, `stop`, `seek` with `position_s`, `load` with `content_id`), and `youtube` with `video_id` |
+| POST   | `/camera`  | `{action, ...}` → the camera's own answer; ONVIF to the one configured camera (set once with the `configure` action: LAN `host` and `password`, the password kept in Keystore-backed storage): `info`, `profiles`, `snapshot` (JPEG as `data_base64`; ONVIF snapshot first, RTSP frame grab as fallback), `stream_url`, `ptz_move` with `direction`, `ptz_stop`, `presets`, `goto_preset`, `show_tv` and `stop_tv` (frames from the RTSP stream shown on the TV's Cast receiver, refreshed every few seconds) |
+| POST   | `/describe`| The bridge's live registry (api 2): its own version and transports, one entry per managed device (host phone, paired Android device or TV, paired ONVIF camera) with connection state and its typed actions (name plus parameter declarations: type, required, allowed values), plus the event surface (types and how many events are queued on-device), each Android device's activity (screen state, foreground app, current media session with playback state, title and artist) and the phone's presence (home or away, and since when, derived on-device from the Wi-Fi network the owner marked as home; the network's identity itself is never included). No secrets are included |
+| POST   | `/act`     | `{device, action, params}` → one typed action from the registry `describe` publishes (input primitives `key`, `tap`, `swipe`, `text`, `launch`, `app_stop`, `screenshot`, `ui_tree`, `ui_tap` on the Android devices; every Cast action as `cast.*`; every camera action as `camera.*`). Calls are validated before anything runs; failures answer `{ok: false, error: {code, message, param?}}` with stable codes (`unknown_device`, `unknown_action`, `missing_param`, `invalid_param`, `device_unavailable`, `not_found`, `ui_unavailable`, `exec_failed`, `approval_denied`, `internal`) |
+| POST   | `/ui`      | `{device, mode?, max_nodes?}` → the target device's UI hierarchy: `interactive` (default) answers the flat list of actionable elements with bounds and tap centers; `tree` answers the compact nested tree |
+| POST   | `/files`   | `{action, ...}` → the data plane over the phone's transfer folder: `list`, `put_start` / `put_chunk` / `put_finish` (SHA-256 verified), `get_start` / `get_chunk`, `delete` (destructive: passes the approval gate) |
+| POST   | `/automation` | `{action, ...}` → on-device scheduling and watchers: `schedule_add` / `schedule_list` / `schedule_cancel`, `watch_add` / `watch_list` / `watch_cancel`, `queue_list` / `queue_clear`. A watcher may carry a `match` object: key/value pairs the event's data must equal for the watcher to fire, so one event type can drive different commands per state (for example `presence.changed` with `{"state": "home"}`). Commands whose target device is asleep wait in a queue (30 min default expiry) instead of failing. A schedule also arms an exact alarm for its minute, so it fires on time even while the phone sleeps (the periodic check remains as a backstop; the exact-alarm permission is offered in More, Permissions). The relay poll restarts itself if it stalls and polls immediately when connectivity returns |
+| POST   | `/audit`   | `{action}` → the on-device audit log of executed commands: `list` (latest entries: time, transport, command, outcome) or `clear` |
+| POST   | `/ble`     | `{action, ...}` → generic BLE GATT surface: `scan`, `connect`, `disconnect`, `services`, `read`, `write`, `subscribe` (values arrive as `ble.value` events), `status`. A peripheral paired in the app (Pair a device → Bluetooth device) appears in Linked devices and in the registry, and can be passed as `device` (its name, index or address) instead of a raw `address`; connections are released after 90 idle seconds |
+| POST   | `/stream`  | `{action, ...}` → serial links: byte-stream sessions to paired targets over Wi-Fi TCP or classic Bluetooth (RFCOMM/SPP): `targets`, `pair`, `unpair`, `scan_classic`, `open`, `send`, `close`, `status`. A session can only be opened against a target paired in the app (Wi-Fi targets under Pair a device → Serial link, classic Bluetooth targets under Pair a device → Bluetooth device) and referenced by id, name or index; `send` writes text or hex and reads until a terminator string (default `>`, the ELM327 prompt), a quiet period, or a timeout. A TCP target may name its own Wi-Fi network, in which case the session binds to that network without changing the phone's default route |
+| POST   | `/wake`    | Wakes the TV via its LAN endpoint and confirms it reports Awake |
+| POST   | `/discover`| Lists ADB mDNS services heard on the local network |
+| POST   | `/panic`   | Confirms, then the bridge destroys itself (see Security model) |
+
+`target` is `"AUTO"` (the TV), `"PHONE"` (this phone), or an explicit
+`host:port`. `args` supports `shell` and `exec-out` commands, which is the
+surface the agent-side client uses (input injection, app launches, dumpsys,
+screencap).
