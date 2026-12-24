@@ -130,6 +130,10 @@ Notes:
   by a VPN (the reference setup uses Tailscale). If the bridge seems dead,
   check the VPN first: it is the most common cause.
 
+Prefer the same steps as a guided walkthrough, including how to
+choose between the same-network, mesh-VPN and cloud-relay routes?
+See [USER-SETUP.md](USER-SETUP.md).
+
 ## Usage
 
 The agent side talks plain HTTP+JSON. Example:
