@@ -5363,10 +5363,17 @@ ImageView(this).apply {
         }
         thread {
             if (tvPowerOn) {
-                val delivered = Connections.tvKey(this, 26)
+                // The app's off is a sleep, not a power off
+                // (Luis, 2026-12-24): key 26 kills this TV's
+                // network within minutes and no wake channel
+                // survives it, while SLEEP (223) leaves the TV
+                // dark but dozing with its network alive, the
+                // state every wake path can reach. A true power
+                // off stays on the TV's own remote and button.
+                val delivered = Connections.tvKey(this, 223)
                 runOnUiThread {
-                    if (delivered) logOk("TV off.", "tv")
-                    else logError("Power off failed.", "tv")
+                    if (delivered) logOk("TV asleep.", "tv")
+                    else logError("Sleep failed.", "tv")
                     delayedRefresh()
                     refreshActivityCards(force = true)
                 }
