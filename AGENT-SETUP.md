@@ -4,9 +4,9 @@ This guide takes an AI agent from nothing to a working relay
 connection: the bridge configured, the agent holding its own copies
 of the credentials, and the event channel verified end to end. It
 covers the relay path only. Driving the bridge (commands, the
-instruction inbox, the direct connection) is covered by the
-[README](README.md), including the copy-paste agent setup prompt;
-consuming the bridge's events is covered by
+instruction inbox, the direct connection) is covered by
+[AGENT-OPERATIONS.md](AGENT-OPERATIONS.md); consuming the bridge's
+events is covered by
 [AGENT-EVENT-POLLING.md](AGENT-EVENT-POLLING.md), with a runnable
 poller in `examples/event_poller.py`.
 

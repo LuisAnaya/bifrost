@@ -146,9 +146,8 @@ How to work through it:
   step until the current one passes. If a step fails, work through
   the guide's troubleshooting table before asking me to change
   anything in the app.
-- When the connection works, read the operations reference in the
-  repository README (the "Operations reference" section) for the
-  command and instruction-inbox APIs, and AGENT-EVENT-POLLING.md for
+- When the connection works, read AGENT-OPERATIONS.md in the repository for the command
+  and instruction-inbox APIs, and AGENT-EVENT-POLLING.md for how
   how bridge events reach you. Then tell me, briefly: how you are
   connected, what you verified, and how events will be delivered.
 ```
