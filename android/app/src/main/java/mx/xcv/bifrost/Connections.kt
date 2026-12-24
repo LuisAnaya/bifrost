@@ -12,8 +12,11 @@ import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.spec.GCMParameterSpec
@@ -1051,63 +1054,144 @@ object Connections {
         ) {
             return true to "remote"
         }
-        // The doorbell goes FIRST (field lesson 2026-12-23):
-        // placed behind the remote step, the endpoint
-        // validation and the shell reads, it never rang in
-        // deep sleep, because each of those can hang for
-        // minutes against a TV whose shell accepts and
-        // never answers. The Cast receiver is the one
-        // channel that answers in deep standby, and its
-        // launch is verified through its own status.
-        val doorbell = castDoorbell(context)
-        if (doorbell == Doorbell.WOKEN) {
-            return true to "cast"
-        }
-        // Fallback, for a TV whose receiver is unreachable
-        // but which the remote tier or the debug link can
-        // still reach (light sleep, or Cast off): the
-        // pre-doorbell path, under the remaining budget.
-        if (RemoteTransport.sendKey(context, 224)) {
-            repeat(4) {
-                Thread.sleep(1500)
-                if (RemoteTransport.tvOn == true) {
-                    return true to "remote"
+        // The tiers race (Luis's call, 2026-12-24). The
+        // serial order burned each tier's window waiting for
+        // the one before it: measured live that morning, the
+        // Cast receiver dies within seconds of a commanded
+        // off, so in that state the doorbell tier is dead
+        // weight while the remote and debug tiers, the only
+        // ones that can still land, wait behind it; and the
+        // wakes that did land took 20-40 s through the stack.
+        // Now all three fire at once and the first VERIFIED
+        // wake wins: the doorbell verifies through the
+        // receiver's own standby flip, the remote tier
+        // through its power report, the debug tier through
+        // the shell's wakefulness. Every tier leaves its
+        // verdict in the result, so a failed wake names what
+        // each channel found instead of returning silence.
+        val winner = AtomicReference<String?>(null)
+        val verdicts = ConcurrentHashMap<String, String>()
+        val finished = CountDownLatch(3)
+        val stop = AtomicBoolean(false)
+        fun race(name: String, body: () -> Boolean) {
+            thread(isDaemon = true) {
+                try {
+                    if (body()) {
+                        if (winner.compareAndSet(null, name)) {
+                            stop.set(true)
+                        }
+                    }
+                } catch (e: Exception) {
+                    verdicts.putIfAbsent(
+                        name, "error: ${e.message ?: "unknown"}"
+                    )
+                } finally {
+                    finished.countDown()
                 }
             }
         }
-        var endpoint = ensureTv(context)
-        if (endpoint == null && tvHealRunning.get()) {
-            // The heal kicked by the failed connect may still
-            // land the link; the wake waits for it (design:
-            // EXECUTOR-LANES-DESIGN.md) instead of failing before
-            // the port is found. Field case 2026-12-19: the heal
-            // connected two minutes after the wake had given up,
-            // and no wake key was ever sent.
-            // When the doorbell found the host itself silent
-            // (no TCP answer on the Cast port), the heal scans
-            // that same silent host and cannot pay off inside
-            // this wake; it keeps running in the background
-            // for the next attempt, but the wake stops waiting
-            // on it. Field case 2026-12-24: receiver silent,
-            // the full stack overran the relay's 180 s and the
-            // wake was flagged stuck with no verdict at all.
-            val healWaitMs = if (doorbell == Doorbell.HOST_SILENT) {
-                0L
-            } else {
-                60_000L
+        race("cast") {
+            val d = castDoorbell(context) { stop.get() }
+            verdicts["cast"] = when (d) {
+                Doorbell.WOKEN -> "woke the TV"
+                Doorbell.NO_ANSWER -> "answered, no wake"
+                Doorbell.HOST_SILENT -> "host silent"
             }
-            val healDeadline = minOf(
-                System.currentTimeMillis() + healWaitMs, deadline
-            )
-            while (endpoint == null &&
-                System.currentTimeMillis() < healDeadline
-            ) {
-                Thread.sleep(1000)
-                if (tvIsUp()) endpoint = tvEndpoint(context)
+            d == Doorbell.WOKEN
+        }
+        race("remote") {
+            var sent = RemoteTransport.sendKey(context, 224)
+            if (!sent && !stop.get()) {
+                // One retry: the keeper may land a session a
+                // few seconds into the race.
+                Thread.sleep(5000)
+                if (!stop.get()) {
+                    sent = RemoteTransport.sendKey(context, 224)
+                }
+            }
+            if (!sent) {
+                verdicts["remote"] = "no session"
+                false
+            } else {
+                var woke = false
+                val pollEnd = minOf(
+                    System.currentTimeMillis() + 45_000L, deadline
+                )
+                while (!stop.get() &&
+                    System.currentTimeMillis() < pollEnd
+                ) {
+                    if (RemoteTransport.tvOn == true) {
+                        woke = true
+                        break
+                    }
+                    Thread.sleep(1500)
+                }
+                verdicts["remote"] = if (woke) {
+                    "woke the TV"
+                } else {
+                    "key delivered, no wake report"
+                }
+                woke
             }
         }
-        endpoint ?: return false to "TV unreachable at ${tvEndpoint(context)}"
-        return wakeViaAdb(context, endpoint, deadline)
+        race("adb") {
+            var endpoint = ensureTv(context)
+            if (endpoint == null && tvHealRunning.get()) {
+                // The heal kicked by the failed connect may
+                // still land the link (field case 2026-12-19:
+                // it connected two minutes after a serial wake
+                // had given up, and no wake key was ever sent).
+                // In the race the wait costs the other tiers
+                // nothing, so it runs under the shared
+                // deadline and the stop flag.
+                while (endpoint == null && !stop.get() &&
+                    System.currentTimeMillis() < deadline
+                ) {
+                    Thread.sleep(1000)
+                    if (tvIsUp()) endpoint = tvEndpoint(context)
+                }
+            }
+            if (endpoint == null) {
+                verdicts["adb"] =
+                    "TV unreachable at ${tvEndpoint(context)}"
+                false
+            } else {
+                val r = wakeViaAdb(context, endpoint, deadline) {
+                    stop.get()
+                }
+                verdicts["adb"] = r.second
+                r.first
+            }
+        }
+        while (winner.get() == null && finished.count > 0 &&
+            System.currentTimeMillis() < deadline
+        ) {
+            finished.await(400, TimeUnit.MILLISECONDS)
+        }
+        stop.set(true)
+        val won = winner.get()
+        if (won != null) {
+            if (won == "cast") {
+                // Best effort, as before: leave the receiver
+                // with HOME so a doorbell wake ends on the
+                // launcher, not inside the launched app.
+                val linkDeadline =
+                    System.currentTimeMillis() + 15_000L
+                while (System.currentTimeMillis() < linkDeadline) {
+                    if (tvIsUp()) {
+                        tvKey(context, 3)
+                        break
+                    }
+                    Thread.sleep(2000)
+                }
+            }
+            return true to won
+        }
+        val summary = listOf("cast", "remote", "adb")
+            .joinToString("; ") {
+                "$it: ${verdicts[it] ?: "no verdict"}"
+            }
+        return false to summary
     }
 
     // The Cast doorbell (field-verified 2026-12-23): the
@@ -1117,9 +1201,8 @@ object Connections {
     // Launching a real receiver app (YouTube, 233637DE)
     // powers the set on; the backdrop receiver does not.
     // On a confirmed launch, the receiver's own status
-    // flipping out of standby is the wake proof; the debug
-    // link healing afterwards (and the HOME that leaves
-    // the receiver on the launcher) is best effort. A TV
+    // flipping out of standby is the wake proof; the
+    // caller's HOME cleanup afterwards is best effort. A TV
     // that is off rather than in standby refuses the
     // connection and this returns quickly.
     /** What the doorbell found: the TV woke, the receiver
@@ -1127,7 +1210,10 @@ object Connections {
      *  no answer at all. */
     private enum class Doorbell { WOKEN, NO_ANSWER, HOST_SILENT }
 
-    private fun castDoorbell(context: Context): Doorbell {
+    private fun castDoorbell(
+        context: Context,
+        cancelled: () -> Boolean = { false }
+    ): Doorbell {
         val res = CastClient.execute(
             context,
             JSONObject()
@@ -1154,7 +1240,9 @@ object Connections {
         // dead shell.)
         val deadline = System.currentTimeMillis() + 30_000L
         var awake = false
-        while (System.currentTimeMillis() < deadline) {
+        while (!cancelled() &&
+            System.currentTimeMillis() < deadline
+        ) {
             val st = CastClient.execute(
                 context,
                 JSONObject().put("action", "status")
@@ -1168,17 +1256,6 @@ object Connections {
             Thread.sleep(2000)
         }
         if (!awake) return Doorbell.NO_ANSWER
-        // Best effort: wait for the debug link to heal and
-        // leave the receiver with HOME, so the wake ends on
-        // the launcher, not inside YouTube.
-        val linkDeadline = System.currentTimeMillis() + 30_000L
-        while (System.currentTimeMillis() < linkDeadline) {
-            if (tvIsUp()) {
-                tvKey(context, 3)
-                break
-            }
-            Thread.sleep(2000)
-        }
         return Doorbell.WOKEN
     }
 
@@ -1187,8 +1264,12 @@ object Connections {
     private fun wakeViaAdb(
         context: Context,
         endpoint: String,
-        deadline: Long
+        deadline: Long,
+        cancelled: () -> Boolean = { false }
     ): Pair<Boolean, String> {
+        if (cancelled()) {
+            return false to "superseded"
+        }
         exec(tv, listOf("shell", "input keyevent 224"), binary = false, timeoutSec = 10)
         // A sleeping TV's shell accepts the connection but
         // never answers (field-verified 2026-12-21: each poll
@@ -1199,6 +1280,9 @@ object Connections {
         // wake (and the executor lane behind it) hostage.
         var silentPolls = 0
         repeat(10) {
+            if (cancelled()) {
+                return false to "superseded"
+            }
             if (System.currentTimeMillis() > deadline) {
                 return false to "wake budget exhausted"
             }
