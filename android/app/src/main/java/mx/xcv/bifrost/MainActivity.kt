@@ -5354,6 +5354,13 @@ ImageView(this).apply {
      *  header button: off by key when the TV reports on, the
      *  full wake (Cast doorbell first) when it does not. */
     private fun tvPowerAction() {
+        if (!tvPowerOn) {
+            // A wake can take a while against a sleeping TV;
+            // say so at press time instead of sitting silent
+            // until the verdict (field report 2026-12-24: the
+            // button read as dead while the wake was working).
+            log("Waking the TV...", "tv")
+        }
         thread {
             if (tvPowerOn) {
                 val delivered = Connections.tvKey(this, 26)
@@ -5406,16 +5413,54 @@ ImageView(this).apply {
         }
     }
 
-    private fun remoteKeyButton(
-        label: String, code: Int,
-        primary: Boolean = false, repeat: Boolean = false
-    ): Button {
-        val b = pillButton(label, primary) { tvKeyEvent(code) }
-        if (repeat) {
-            b.setOnClickListener(null)
-            b.setOnTouchListener(repeatKeyListener(code))
+    /** An icon-only control cell for the remote sheet: a
+     *  rounded plate with a centered glyph (and an optional
+     *  symbol beside it, for the volume pair), one weight in
+     *  its row. Luis, 2026-12-24: iconography over text for
+     *  the control buttons. */
+    private fun iconCell(
+        icon: Int, code: Int, repeat: Boolean = false,
+        primary: Boolean = false, symbol: String? = null
+    ): LinearLayout {
+        val cell = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = pillDrawable(
+                if (primary) solidTint(accent, 38)
+                else Color.rgb(30, 39, 53),
+                if (primary) accent else cardStroke
+            )
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+            isClickable = true
         }
-        return b
+        cell.addView(ImageView(this).apply {
+            setImageResource(icon)
+            setColorFilter(if (primary) accent else textPrimary)
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+        })
+        if (symbol != null) {
+            cell.addView(TextView(this).apply {
+                text = symbol
+                textSize = 18f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(if (primary) accent else textPrimary)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(3) }
+            })
+        }
+        if (repeat) {
+            cell.setOnTouchListener(repeatKeyListener(code))
+        } else {
+            cell.setOnClickListener {
+                it.performHapticFeedback(
+                    android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                )
+                tvKeyEvent(code)
+            }
+        }
+        return cell
     }
 
     private fun padDirection(rotation: Float, code: Int): ImageView {
@@ -5431,16 +5476,21 @@ ImageView(this).apply {
 
     /**
      * The full TV remote (Luis, 2026-12-24), grown from the old
-     * Volume sheet: a circular D-pad, Back/Home/Assistant, the
+     * Volume sheet: a circular D-pad, Back and Home, the
      * volume rocker, and a keyboard area that opens on its own
-     * when the TV asks for text (remote IME show request), with
-     * a manual toggle in the header. Keys ride the tvKey seam
+     * when the TV asks for text (remote IME show request). When
+     *  the phone keyboard is up, the sheet compacts down to the
+     *  text area so the field stays visible above it. Keys ride
+     *  the tvKey seam
      * (remote tier first, debug tier as fallback); text rides
      * the IME channel when the TV has announced a field, with
      * the debug tier's input text behind it.
      */
     private fun showTvRemoteSheet() {
         var kbArea: LinearLayout? = null
+        var sheetRoot: View? = null
+        val compactViews = mutableListOf<View>()
+        var layoutCleanup: (() -> Unit)? = null
         var kbField: EditText? = null
         var kbLabel: TextView? = null
 
@@ -5499,9 +5549,6 @@ ImageView(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(pillButton("Keyboard") {
-            setKbVisible(kbArea?.visibility != View.VISIBLE)
-        })
         header.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_power)
             setColorFilter(if (tvPowerOn) red else green)
@@ -5518,9 +5565,10 @@ ImageView(this).apply {
             }
         })
 
-        bottomSheet(
+        val dialog = bottomSheet(
             "TV remote",
             onDismissExtra = {
+                layoutCleanup?.invoke()
                 if (RemoteTransport.imeListener === listener) {
                     RemoteTransport.imeListener = null
                 }
@@ -5533,6 +5581,7 @@ ImageView(this).apply {
             },
             headerAction = header
         ) { sheet ->
+            sheetRoot = sheet
             if (!Connections.tvConfigured(this)) {
                 sheet.addView(TextView(this).apply {
                     text = "The TV is not connected. Connect it from the Devices tab first."
@@ -5541,12 +5590,14 @@ ImageView(this).apply {
                     setPadding(0, dp(6), 0, 0)
                 })
             } else {
-                sheet.addView(TextView(this).apply {
+                val statusText = TextView(this).apply {
                     text = "Keys ride the TV link. When the TV asks for text, the keyboard opens here."
                     textSize = 13f
                     setTextColor(textSecondary)
                     setPadding(0, dp(6), 0, 0)
-                })
+                }
+                sheet.addView(statusText)
+                compactViews += statusText
 
                 // The D-pad: a circular plate, four chevrons and
                 // the OK in the middle.
@@ -5635,54 +5686,51 @@ ImageView(this).apply {
                     }
                 })
                 sheet.addView(pad)
+                compactViews += pad
 
-                sheet.addView(buttonRow(
-                    pillButton("Back") {
-                        tvKeyEvent(RemoteTransport.KEY_BACK)
-                    },
-                    pillButton("Home") {
-                        tvKeyEvent(RemoteTransport.KEY_HOME)
-                    },
-                    pillButton("Assistant") {
-                        tvKeyEvent(RemoteTransport.KEY_ASSIST)
-                    }
+                val navRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, dp(14), 0, 0)
+                }
+                navRow.addView(iconCell(
+                    R.drawable.ic_back, RemoteTransport.KEY_BACK
                 ))
+                navRow.addView(iconCell(
+                    R.drawable.ic_home, RemoteTransport.KEY_HOME
+                ).apply {
+                    (layoutParams as LinearLayout.LayoutParams)
+                        .marginStart = dp(8)
+                })
+                sheet.addView(navRow)
+                compactViews += navRow
 
-                // Mute and the volume rocker.
+                // Mute and the volume rocker, as icons.
                 val volRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     setPadding(0, dp(10), 0, 0)
                 }
-                volRow.addView(
-                    remoteKeyButton(
-                        "Mute", RemoteTransport.KEY_VOLUME_MUTE
-                    ).apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            0, dp(44), 1f
-                        )
-                    }
-                )
-                volRow.addView(
-                    remoteKeyButton(
-                        "Vol \u2212", RemoteTransport.KEY_VOLUME_DOWN,
-                        repeat = true
-                    ).apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            0, dp(44), 1f
-                        ).apply { marginStart = dp(8) }
-                    }
-                )
-                volRow.addView(
-                    remoteKeyButton(
-                        "Vol +", RemoteTransport.KEY_VOLUME_UP,
-                        primary = true, repeat = true
-                    ).apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            0, dp(44), 1f
-                        ).apply { marginStart = dp(8) }
-                    }
-                )
+                volRow.addView(iconCell(
+                    R.drawable.ic_speaker_mute,
+                    RemoteTransport.KEY_VOLUME_MUTE
+                ))
+                volRow.addView(iconCell(
+                    R.drawable.ic_speaker,
+                    RemoteTransport.KEY_VOLUME_DOWN,
+                    repeat = true, symbol = "\u2212"
+                ).apply {
+                    (layoutParams as LinearLayout.LayoutParams)
+                        .marginStart = dp(8)
+                })
+                volRow.addView(iconCell(
+                    R.drawable.ic_speaker,
+                    RemoteTransport.KEY_VOLUME_UP,
+                    repeat = true, primary = true, symbol = "+"
+                ).apply {
+                    (layoutParams as LinearLayout.LayoutParams)
+                        .marginStart = dp(8)
+                })
                 sheet.addView(volRow)
+                compactViews += volRow
 
                 // The keyboard area: hidden until the TV asks
                 // for text or the header toggle opens it.
@@ -5757,6 +5805,47 @@ ImageView(this).apply {
                 ) {
                     setKbVisible(true)
                 }
+            }
+        }
+
+        // Compact mode (Luis, 2026-12-24): with the phone
+        // keyboard up, the pad and the control rows step aside
+        // so the whole dialog shows the text area above the
+        // keyboard instead of hiding the field behind it.
+        dialog.window?.setSoftInputMode(
+            android.view.WindowManager.LayoutParams
+                .SOFT_INPUT_ADJUST_RESIZE
+        )
+        val root = sheetRoot
+        if (root != null) {
+            var compact = false
+            val layoutListener =
+                android.view.ViewTreeObserver
+                    .OnGlobalLayoutListener {
+                        val rect = android.graphics.Rect()
+                        root.getWindowVisibleDisplayFrame(rect)
+                        val screenH = root.rootView.height
+                        if (screenH > 0) {
+                            val kbH = screenH -
+                                (rect.bottom - rect.top)
+                            val want = kbH > screenH * 0.15
+                            if (want != compact) {
+                                compact = want
+                                for (v in compactViews) {
+                                    v.visibility = if (want) {
+                                        View.GONE
+                                    } else {
+                                        View.VISIBLE
+                                    }
+                                }
+                            }
+                        }
+                    }
+            root.viewTreeObserver
+                .addOnGlobalLayoutListener(layoutListener)
+            layoutCleanup = {
+                root.viewTreeObserver
+                    .removeOnGlobalLayoutListener(layoutListener)
             }
         }
     }

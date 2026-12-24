@@ -1058,7 +1058,8 @@ object Connections {
         // never answers. The Cast receiver is the one
         // channel that answers in deep standby, and its
         // launch is verified through its own status.
-        if (castDoorbell(context)) {
+        val doorbell = castDoorbell(context)
+        if (doorbell == Doorbell.WOKEN) {
             return true to "cast"
         }
         // Fallback, for a TV whose receiver is unreachable
@@ -1081,8 +1082,21 @@ object Connections {
             // the port is found. Field case 2026-12-19: the heal
             // connected two minutes after the wake had given up,
             // and no wake key was ever sent.
+            // When the doorbell found the host itself silent
+            // (no TCP answer on the Cast port), the heal scans
+            // that same silent host and cannot pay off inside
+            // this wake; it keeps running in the background
+            // for the next attempt, but the wake stops waiting
+            // on it. Field case 2026-12-24: receiver silent,
+            // the full stack overran the relay's 180 s and the
+            // wake was flagged stuck with no verdict at all.
+            val healWaitMs = if (doorbell == Doorbell.HOST_SILENT) {
+                0L
+            } else {
+                60_000L
+            }
             val healDeadline = minOf(
-                System.currentTimeMillis() + 60_000L, deadline
+                System.currentTimeMillis() + healWaitMs, deadline
             )
             while (endpoint == null &&
                 System.currentTimeMillis() < healDeadline
@@ -1107,14 +1121,30 @@ object Connections {
     // the receiver on the launcher) is best effort. A TV
     // that is off rather than in standby refuses the
     // connection and this returns quickly.
-    private fun castDoorbell(context: Context): Boolean {
+    /** What the doorbell found: the TV woke, the receiver
+     *  answered but did not wake it, or the host itself gave
+     *  no answer at all. */
+    private enum class Doorbell { WOKEN, NO_ANSWER, HOST_SILENT }
+
+    private fun castDoorbell(context: Context): Doorbell {
         val res = CastClient.execute(
             context,
             JSONObject()
                 .put("action", "launch")
                 .put("app_id", "233637DE")
         )
-        if (!res.optBoolean("ok")) return false
+        if (!res.optBoolean("ok")) {
+            // A connect failure means the host's network stack
+            // itself is silent (off, or gone from the address);
+            // a refused or unanswered launch means the receiver
+            // is alive and the TV is merely not waking for it.
+            val err = res.optString("error")
+            return if (err.contains("failed to connect")) {
+                Doorbell.HOST_SILENT
+            } else {
+                Doorbell.NO_ANSWER
+            }
+        }
         // The launch is confirmed; the wake proof is the
         // receiver's own status, which answers in standby
         // and flips standby off as the set powers up. (The
@@ -1136,7 +1166,7 @@ object Connections {
             }
             Thread.sleep(2000)
         }
-        if (!awake) return false
+        if (!awake) return Doorbell.NO_ANSWER
         // Best effort: wait for the debug link to heal and
         // leave the receiver with HOME, so the wake ends on
         // the launcher, not inside YouTube.
@@ -1148,7 +1178,7 @@ object Connections {
             }
             Thread.sleep(2000)
         }
-        return true
+        return Doorbell.WOKEN
     }
 
     /** The ADB half of a wake: the wake key over the shell,
