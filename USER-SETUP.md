@@ -1,9 +1,9 @@
 # Set up Bifröst, step by step (for the owner)
 
 This is the human walkthrough: everything **you** do, in order, from
-installing the app to handing your agent a working connection. The
-agent has its own guides ([AGENT-SETUP.md](AGENT-SETUP.md) and the
-bootstrap prompt in the [README](README.md)); this one is yours.
+installing the app to handing your agent a working connection. The agent has its own guides (start with
+[AGENT-SETUP.md](AGENT-SETUP.md)); the prompt you hand it is in
+*The handoff*, below. This guide is yours.
 
 You will pick one of three routes for how the agent reaches the
 phone. Everything in Part 0 is common to all three.
@@ -148,7 +148,7 @@ How to work through it:
   anything in the app.
 - When the connection works, read AGENT-OPERATIONS.md in the repository for the command
   and instruction-inbox APIs, and AGENT-EVENT-POLLING.md for how
-  how bridge events reach you. Then tell me, briefly: how you are
+  bridge events reach you. Then tell me, briefly: how you are
   connected, what you verified, and how events will be delivered.
 ```
 
@@ -162,8 +162,20 @@ passwords. An agent that asks you to paste a secret anywhere public,
 or to change a setting before checking its guides, is off script;
 the setup needs no other changes on the phone.
 
-If something does not work, the [README](README.md)'s
-Troubleshooting table covers the common failures, and the agent's
-guides carry their own. The most useful thing you can give a stuck
+If something does not work, the Troubleshooting section below
+covers the common failures, and the agent's guides carry
+their own. The most useful thing you can give a stuck
 agent is the exact message it reported and which step it stopped
 at.
+
+## Troubleshooting
+
+| Symptom | Likely cause and fix |
+| ------- | -------------------- |
+| Bridge unreachable from the agent | VPN disconnected on the phone (check Tailscale), or the server is stopped (open Bifröst, tap Start). A dead port and a live-but-wrong-token request behave differently: wrong token returns `403 {"ok":false,"error":"bad token"}`. |
+| `Pair failed: SSLException ... exportKeyingMaterial` | Platform Conscrypt on Android 17 removed the internal API the pairing protocol needs. Bifröst bundles Conscrypt for this; if you see the error, the build is missing it. |
+| Phone target not found | Wireless debugging is off, or its connect port rotated and auto-discovery was filtered (some vendors filter multicast). Type the current port from the Wireless debugging screen into the Phone connect port field once. |
+| TV not found at cached endpoint | TV is in deep standby with its network off (set its energy mode to the always-connected option), or its endpoint changed. The TV does not advertise mDNS and its connect port can change on reboot; the bridge re-discovers the port automatically by scanning the TV's last known address and verifying the device model, so give it a minute, and re-check the address on the TV's Wireless debugging screen if it stays unresolved. |
+| Server will not start | Port 8377 is already bound, e.g. the retired Termux server is still running. Stop it (`bridge-ctl stop` in Termux) and start Bifröst again. |
+| Connections drop when the phone idles | Exclude Bifröst from battery optimization. The service already holds a wake lock; aggressive vendor power saving can still kill it. |
+| Everything worked, then the phone screen/network glitched after a DeX session | Known environmental quirk of the reference setup: when a USB-C dock/DeX display disconnects, the phone can briefly lose its network (wireless debugging shows "IP address & Port: unavailable") and the VPN drops. Reconnect Wi-Fi and the VPN; the bridge recovers on its own. |

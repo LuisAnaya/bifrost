@@ -17,7 +17,7 @@ is the agent-side twin of the same setup.
 ## What you need
 
 - Bifröst installed on the phone and the bridge started (see
-  Installation in the README).
+  Part 0 of [USER-SETUP.md](USER-SETUP.md)).
 - A deployed cloud relay (the relay is a separate small service;
   the app and the agent both meet there, so neither needs an
   inbound path to the other).
@@ -111,8 +111,8 @@ applies: the agent acknowledges only what it actually handled.
 If the agent runs on the same network as the phone, or both are
 joined by a mesh VPN, it can skip the relay and talk to the bridge
 directly at `http://<phone-ip>:8377`, with the bridge token (Status
-tab in the app) as the `X-Bridge-Token` header; the README's Usage
-section shows the calls. In that case the agent asks the user for
+tab in the app) as the `X-Bridge-Token` header; [AGENT-OPERATIONS.md](AGENT-OPERATIONS.md)
+shows the calls. In that case the agent asks the user for
 the phone's address and the bridge token instead of the relay
 values, and skips Steps 1 to 4. One honest limit: the event channel
 runs through the relay, so a direct-only setup can send commands
