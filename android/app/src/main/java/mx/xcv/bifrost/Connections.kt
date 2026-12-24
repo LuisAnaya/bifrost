@@ -1017,6 +1017,24 @@ object Connections {
         return r.rc == 0
     }
 
+    /**
+     * Text to the TV's focused field: the remote IME channel
+     * first (it works on the CONTROL tier alone, before the
+     * debug link heals), the debug tier's input text as
+     * fallback. Returns the route used ("ime" or "adb"), or
+     * null when neither tier could take it.
+     */
+    fun tvSendText(context: Context, text: String): String? {
+        if (RemoteTransport.sendImeText(text)) return "ime"
+        val quoted = "'" + text.replace("'", "'\\''") + "'"
+        val r = exec(
+            tv,
+            listOf("shell", "input", "text", quoted),
+            binary = false, timeoutSec = 15
+        )
+        return if (r.rc == 0) "adb" else null
+    }
+
     fun wakeTv(context: Context): Pair<Boolean, String> {
         // One budget for the whole wake (field lesson
         // 2026-12-23): the unbounded version could run past

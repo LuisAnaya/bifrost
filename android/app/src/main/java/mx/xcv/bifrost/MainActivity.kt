@@ -120,7 +120,7 @@ class MainActivity : Activity() {
     private var powerTileLabel: TextView? = null
     private var powerTileIcon: ImageView? = null
     private var powerTile: LinearLayout? = null
-    private var volumeTile: LinearLayout? = null
+    private var remoteTile: LinearLayout? = null
     private var castTile: LinearLayout? = null
     private var activityFetchAt = 0L
     private var activityFetching = false
@@ -859,39 +859,17 @@ class MainActivity : Activity() {
             })
             return tile
         }
-        val qaWake = qaTile(R.drawable.ic_power, "Turn on") {
-            thread {
-                if (tvPowerOn) {
-                    val delivered = Connections.tvKey(
-                        this@MainActivity, 26
-                    )
-                    runOnUiThread {
-                        if (delivered) logOk("TV off.", "tv")
-                        else logError("Power off failed.", "tv")
-                        delayedRefresh()
-                        refreshActivityCards(force = true)
-                    }
-                } else {
-                    val (ok, msg) = Connections.wakeTv(this@MainActivity)
-                    runOnUiThread {
-                        if (ok) logOk("TV awake.", "tv")
-                        else logError("Wake failed: $msg", "tv")
-                        delayedRefresh()
-                        refreshActivityCards(force = true)
-                    }
-                }
-            }
-        }
+        val qaWake = qaTile(R.drawable.ic_power, "Turn on") { tvPowerAction() }
         powerTileLabel = qaWake.getChildAt(1) as? TextView
         powerTileIcon = qaWake.getChildAt(0) as? ImageView
         paintPowerTile()
         powerTile = qaWake
         qaWake.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         qaRow.addView(qaWake)
-        val qaVol = qaTile(R.drawable.ic_speaker, "Volume") { showTvVolumeSheet() }
-        volumeTile = qaVol
-        qaVol.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) }
-        qaRow.addView(qaVol)
+        val qaRemote = qaTile(R.drawable.ic_remote, "Remote") { showTvRemoteSheet() }
+        remoteTile = qaRemote
+        qaRemote.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) }
+        qaRow.addView(qaRemote)
         val qaCast = qaTile(R.drawable.ic_cast, "Cast") { showCastSheet() }
         castTile = qaCast
         qaCast.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) }
@@ -5372,11 +5350,190 @@ ImageView(this).apply {
         else -> pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
     }
 
-    private fun showTvVolumeSheet() {
-        bottomSheet("TV volume") { sheet ->
-            if (!Connections.tvIsUp() &&
-                !RemoteTransport.isPaired(this)
-            ) {
+    /** The power tile's action, shared with the remote sheet's
+     *  header button: off by key when the TV reports on, the
+     *  full wake (Cast doorbell first) when it does not. */
+    private fun tvPowerAction() {
+        thread {
+            if (tvPowerOn) {
+                val delivered = Connections.tvKey(this, 26)
+                runOnUiThread {
+                    if (delivered) logOk("TV off.", "tv")
+                    else logError("Power off failed.", "tv")
+                    delayedRefresh()
+                    refreshActivityCards(force = true)
+                }
+            } else {
+                val (ok, msg) = Connections.wakeTv(this)
+                runOnUiThread {
+                    if (ok) logOk("TV awake.", "tv")
+                    else logError("Wake failed: $msg", "tv")
+                    delayedRefresh()
+                    refreshActivityCards(force = true)
+                }
+            }
+        }
+    }
+
+    /** A press-and-hold key: one press on contact, then repeats
+     *  while held (the volume rocker and the D-pad). */
+    private fun repeatKeyListener(code: Int): View.OnTouchListener {
+        val tick = object : Runnable {
+            override fun run() {
+                tvKeyEvent(code)
+                npHandler.postDelayed(this, 110)
+            }
+        }
+        return View.OnTouchListener { v, e ->
+            when (e.action) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    v.performHapticFeedback(
+                        android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                    )
+                    tvKeyEvent(code)
+                    npHandler.postDelayed(tick, 400)
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    npHandler.removeCallbacks(tick)
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun remoteKeyButton(
+        label: String, code: Int,
+        primary: Boolean = false, repeat: Boolean = false
+    ): Button {
+        val b = pillButton(label, primary) { tvKeyEvent(code) }
+        if (repeat) {
+            b.setOnClickListener(null)
+            b.setOnTouchListener(repeatKeyListener(code))
+        }
+        return b
+    }
+
+    private fun padDirection(rotation: Float, code: Int): ImageView {
+        return ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron)
+            this.rotation = rotation
+            setColorFilter(textPrimary)
+            setPadding(dp(13), dp(13), dp(13), dp(13))
+            isClickable = true
+            setOnTouchListener(repeatKeyListener(code))
+        }
+    }
+
+    /**
+     * The full TV remote (Luis, 2026-12-24), grown from the old
+     * Volume sheet: a circular D-pad, Back/Home/Assistant, the
+     * volume rocker, and a keyboard area that opens on its own
+     * when the TV asks for text (remote IME show request), with
+     * a manual toggle in the header. Keys ride the tvKey seam
+     * (remote tier first, debug tier as fallback); text rides
+     * the IME channel when the TV has announced a field, with
+     * the debug tier's input text behind it.
+     */
+    private fun showTvRemoteSheet() {
+        var kbArea: LinearLayout? = null
+        var kbField: EditText? = null
+        var kbLabel: TextView? = null
+
+        fun labelFor(st: RemoteTransport.ImeState?): String =
+            if (st?.label.isNullOrBlank()) {
+                "Text for the TV's focused field"
+            } else {
+                "TV is asking for text \u00b7 ${st?.label}"
+            }
+
+        fun setKbVisible(vis: Boolean) {
+            val area = kbArea ?: return
+            area.visibility = if (vis) View.VISIBLE else View.GONE
+            if (vis) {
+                kbField?.requestFocus()
+                kbField?.postDelayed({
+                    val imm = getSystemService(
+                        android.content.Context.INPUT_METHOD_SERVICE
+                    ) as android.view.inputmethod.InputMethodManager
+                    kbField?.let {
+                        imm.showSoftInput(
+                            it,
+                            android.view.inputmethod.InputMethodManager
+                                .SHOW_IMPLICIT
+                        )
+                    }
+                }, 200)
+            }
+        }
+
+        fun sendKb() {
+            val field = kbField ?: return
+            val text = field.text.toString()
+            if (text.isBlank()) return
+            thread {
+                val route = Connections.tvSendText(this, text)
+                runOnUiThread {
+                    if (route != null) {
+                        field.text.clear()
+                        logOk("Text sent to the TV.", "tv")
+                    } else {
+                        logError("Text failed: no TV tier is up.", "tv")
+                    }
+                }
+            }
+        }
+
+        val listener: (RemoteTransport.ImeState) -> Unit = { st ->
+            runOnUiThread {
+                kbLabel?.text = labelFor(st)
+                setKbVisible(true)
+            }
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(pillButton("Keyboard") {
+            setKbVisible(kbArea?.visibility != View.VISIBLE)
+        })
+        header.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_power)
+            setColorFilter(if (tvPowerOn) red else green)
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                dp(36), dp(36)
+            ).apply { marginStart = dp(8) }
+            isClickable = true
+            setOnClickListener {
+                it.performHapticFeedback(
+                    android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                )
+                tvPowerAction()
+            }
+        })
+
+        bottomSheet(
+            "TV remote",
+            onDismissExtra = {
+                if (RemoteTransport.imeListener === listener) {
+                    RemoteTransport.imeListener = null
+                }
+                val imm = getSystemService(
+                    android.content.Context.INPUT_METHOD_SERVICE
+                ) as android.view.inputmethod.InputMethodManager
+                kbField?.let {
+                    imm.hideSoftInputFromWindow(it.windowToken, 0)
+                }
+            },
+            headerAction = header
+        ) { sheet ->
+            if (!Connections.tvConfigured(this)) {
                 sheet.addView(TextView(this).apply {
                     text = "The TV is not connected. Connect it from the Devices tab first."
                     textSize = 13f
@@ -5385,15 +5542,221 @@ ImageView(this).apply {
                 })
             } else {
                 sheet.addView(TextView(this).apply {
-                    text = "Sent as remote key presses over the TV link."
+                    text = "Keys ride the TV link. When the TV asks for text, the keyboard opens here."
                     textSize = 13f
                     setTextColor(textSecondary)
                     setPadding(0, dp(6), 0, 0)
                 })
+
+                // The D-pad: a circular plate, four chevrons and
+                // the OK in the middle.
+                val pad = FrameLayout(this).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(cardFill)
+                        setStroke(dp(1), cardStroke)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        dp(248), dp(248)
+                    ).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        topMargin = dp(16)
+                    }
+                }
+                pad.addView(
+                    padDirection(180f, RemoteTransport.KEY_DPAD_UP)
+                        .apply {
+                            layoutParams = FrameLayout.LayoutParams(
+                                dp(62), dp(62)
+                            ).apply {
+                                gravity = Gravity.TOP or
+                                    Gravity.CENTER_HORIZONTAL
+                                topMargin = dp(8)
+                            }
+                        }
+                )
+                pad.addView(
+                    padDirection(0f, RemoteTransport.KEY_DPAD_DOWN)
+                        .apply {
+                            layoutParams = FrameLayout.LayoutParams(
+                                dp(62), dp(62)
+                            ).apply {
+                                gravity = Gravity.BOTTOM or
+                                    Gravity.CENTER_HORIZONTAL
+                                bottomMargin = dp(8)
+                            }
+                        }
+                )
+                pad.addView(
+                    padDirection(90f, RemoteTransport.KEY_DPAD_LEFT)
+                        .apply {
+                            layoutParams = FrameLayout.LayoutParams(
+                                dp(62), dp(62)
+                            ).apply {
+                                gravity = Gravity.START or
+                                    Gravity.CENTER_VERTICAL
+                                marginStart = dp(8)
+                            }
+                        }
+                )
+                pad.addView(
+                    padDirection(270f, RemoteTransport.KEY_DPAD_RIGHT)
+                        .apply {
+                            layoutParams = FrameLayout.LayoutParams(
+                                dp(62), dp(62)
+                            ).apply {
+                                gravity = Gravity.END or
+                                    Gravity.CENTER_VERTICAL
+                                marginEnd = dp(8)
+                            }
+                        }
+                )
+                pad.addView(TextView(this).apply {
+                    text = "OK"
+                    textSize = 15f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(accent)
+                    gravity = Gravity.CENTER
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(solidTint(accent, 38))
+                        setStroke(dp(1), accent)
+                    }
+                    layoutParams = FrameLayout.LayoutParams(
+                        dp(74), dp(74)
+                    ).apply { gravity = Gravity.CENTER }
+                    isClickable = true
+                    setOnClickListener {
+                        it.performHapticFeedback(
+                            android.view.HapticFeedbackConstants
+                                .VIRTUAL_KEY
+                        )
+                        tvKeyEvent(RemoteTransport.KEY_DPAD_CENTER)
+                    }
+                })
+                sheet.addView(pad)
+
                 sheet.addView(buttonRow(
-                    pillButton("Volume \u2212") { tvKeyEvent(25) },
-                    pillButton("Volume +", primary = true) { tvKeyEvent(24) }
+                    pillButton("Back") {
+                        tvKeyEvent(RemoteTransport.KEY_BACK)
+                    },
+                    pillButton("Home") {
+                        tvKeyEvent(RemoteTransport.KEY_HOME)
+                    },
+                    pillButton("Assistant") {
+                        tvKeyEvent(RemoteTransport.KEY_ASSIST)
+                    }
                 ))
+
+                // Mute and the volume rocker.
+                val volRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, dp(10), 0, 0)
+                }
+                volRow.addView(
+                    remoteKeyButton(
+                        "Mute", RemoteTransport.KEY_VOLUME_MUTE
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            0, dp(44), 1f
+                        )
+                    }
+                )
+                volRow.addView(
+                    remoteKeyButton(
+                        "Vol \u2212", RemoteTransport.KEY_VOLUME_DOWN,
+                        repeat = true
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            0, dp(44), 1f
+                        ).apply { marginStart = dp(8) }
+                    }
+                )
+                volRow.addView(
+                    remoteKeyButton(
+                        "Vol +", RemoteTransport.KEY_VOLUME_UP,
+                        primary = true, repeat = true
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            0, dp(44), 1f
+                        ).apply { marginStart = dp(8) }
+                    }
+                )
+                sheet.addView(volRow)
+
+                // The keyboard area: hidden until the TV asks
+                // for text or the header toggle opens it.
+                val area = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    visibility = View.GONE
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(14) }
+                }
+                val label = TextView(this).apply {
+                    text = labelFor(RemoteTransport.imeState)
+                    textSize = 13f
+                    setTextColor(textSecondary)
+                }
+                area.addView(label)
+                val inputRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(8) }
+                }
+                val field = sheetField("Type text").apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                    )
+                    imeOptions =
+                        android.view.inputmethod.EditorInfo
+                            .IME_ACTION_SEND
+                    setOnEditorActionListener { _, actionId, _ ->
+                        if (actionId ==
+                            android.view.inputmethod.EditorInfo
+                                .IME_ACTION_SEND
+                        ) {
+                            sendKb()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+                inputRow.addView(field)
+                inputRow.addView(pillButton("Send", primary = true) {
+                    sendKb()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        dp(44)
+                    ).apply { marginStart = dp(8) }
+                })
+                inputRow.addView(pillButton("\u232b") {
+                    tvKeyEvent(RemoteTransport.KEY_DEL)
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        dp(44)
+                    ).apply { marginStart = dp(8) }
+                })
+                area.addView(inputRow)
+                sheet.addView(area)
+                kbArea = area
+                kbField = field
+                kbLabel = label
+
+                RemoteTransport.imeListener = listener
+                val st = RemoteTransport.imeState
+                if (st != null &&
+                    System.currentTimeMillis() - st.atMs < 120_000L
+                ) {
+                    setKbVisible(true)
+                }
             }
         }
     }
@@ -5403,11 +5766,11 @@ ImageView(this).apply {
             try {
                 if (!Connections.tvKey(this, code)) {
                     runOnUiThread {
-                        logError("Volume key failed: no TV tier is up.", "tv")
+                        logError("Remote key failed: no TV tier is up.", "tv")
                     }
                 }
             } catch (e: Exception) {
-                runOnUiThread { logError("Volume key failed: ${e.message}", "tv") }
+                runOnUiThread { logError("Remote key failed: ${e.message}", "tv") }
             }
         }
     }
@@ -5437,8 +5800,8 @@ ImageView(this).apply {
     }
 
     /** Actions follow their devices (Luis, 2026-12-16): no TV,
-     * no power or volume tile; no linked device at all, no Cast
-     * tile either. */
+     *  no power or remote tile; no linked device at all, no Cast
+     *  tile either. */
     private fun paintTiles() {
         val tv = Connections.tvIsUp()
         val phone = Connections.phoneIsUp()
@@ -5449,14 +5812,20 @@ ImageView(this).apply {
             // it on tvIsUp() disabled it exactly in deep
             // sleep, the state it exists for (field-found
             // 2026-12-23: TV Paired, tile dimmed, no way to
-            // ring). Volume still needs the link.
+            // ring).
             val canWake = Connections.tvConfigured(this@MainActivity)
             it.isEnabled = canWake
             it.alpha = if (canWake) 1f else 0.45f
         }
-        volumeTile?.let {
-            it.isEnabled = tv
-            it.alpha = if (tv) 1f else 0.45f
+        remoteTile?.let {
+            // The remote tile gates like the power tile
+            // (2026-12-24): it is the other wake door, since
+            // its sheet carries the power button, so it must
+            // open for a configured TV even in deep sleep.
+            // Its keys then work as soon as any tier is up.
+            val canRemote = Connections.tvConfigured(this@MainActivity)
+            it.isEnabled = canRemote
+            it.alpha = if (canRemote) 1f else 0.45f
         }
         castTile?.let {
             val on = tv || phone

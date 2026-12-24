@@ -103,9 +103,13 @@ object RemoteTransport {
     }
 
     // Feature bits the session asks for, intersected with
-    // what the TV offers: PING | KEY | POWER | VOLUME |
-    // APP_LINK.
-    private const val FEATURES = 1 or 2 or 32 or 64 or 512
+    // what the TV offers: PING(1) | KEY(2) | IME(4) | POWER(32)
+    // | VOLUME(64) | APP_LINK(512). Voice (8) is deliberately
+    // not claimed: this client has no voice channel, and
+    // claiming it would invite voice sessions it cannot serve.
+    // The IME bit is what opens the text channel (spike-verified
+    // 2026-12-24: without it the TV sends no IME messages).
+    private const val FEATURES = 1 or 2 or 4 or 32 or 64 or 512
 
     const val KEY_HOME = 3
     const val KEY_BACK = 4
@@ -118,6 +122,8 @@ object RemoteTransport {
     const val KEY_VOLUME_DOWN = 25
     const val KEY_POWER = 26
     const val KEY_VOLUME_MUTE = 164
+    const val KEY_ASSIST = 219
+    const val KEY_DEL = 67
 
     @Volatile
     var status: String = "Idle"
@@ -1063,6 +1069,32 @@ object RemoteTransport {
                                 if (muted) " · Muted" else ""
                         }
                     }
+                    m.has(20) -> {
+                        val inject = m.msg(20)
+                        inject?.msg(1)?.long(1)?.let {
+                            imeCounter = it.toInt()
+                            hasImeCounter = true
+                        }
+                        inject?.msg(2)?.let { noteImeField(it) }
+                    }
+                    m.has(22) -> {
+                        m.msg(22)?.msg(2)?.let { noteImeField(it) }
+                    }
+                    m.has(21) -> {
+                        val batch = m.msg(21)
+                        if (!hasImeCounter) {
+                            batch?.long(1)?.let {
+                                imeCounter = it.toInt()
+                                hasImeCounter = true
+                            }
+                        }
+                        if (!hasImeFieldCounter) {
+                            batch?.long(2)?.let {
+                                imeFieldCounter = it.toInt()
+                                hasImeFieldCounter = true
+                            }
+                        }
+                    }
                     m.has(3) -> {
                         status = "The TV sent a remote error"
                     }
@@ -1074,12 +1106,111 @@ object RemoteTransport {
             s.dead = true
             if (session === s) {
                 session = null
+                imeState = null
+                hasImeCounter = false
+                hasImeFieldCounter = false
                 // The power state belonged to this session;
                 // a dead session knows nothing about the TV.
                 tvOn = null
                 tvOnMs = 0L
                 status = "Remote session closed"
             }
+        }
+    }
+
+    // --- IME (text) channel -----------------------------------
+    // Once the IME feature is negotiated, the TV announces text
+    // fields on this tier: message 20 carries the app info and
+    // the field status, message 22 is the explicit
+    // show-the-keyboard request carrying the field status, and
+    // edits go back as message 21 batch edits echoing the
+    // announced counters (layout per the public protocol
+    // definition of the TV remote service).
+
+    /** The TV's current text field, as last announced. */
+    class ImeState(
+        val label: String,
+        val value: String,
+        val selectionStart: Int,
+        val selectionEnd: Int,
+        val atMs: Long
+    )
+
+    @Volatile
+    var imeState: ImeState? = null
+        private set
+
+    @Volatile
+    private var imeCounter: Int = 0
+
+    @Volatile
+    private var imeFieldCounter: Int = 0
+
+    @Volatile
+    private var hasImeCounter: Boolean = false
+
+    @Volatile
+    private var hasImeFieldCounter: Boolean = false
+
+    /**
+     * Called on the session thread whenever the TV announces a
+     * text field (messages 20 and 22). The remote sheet listens
+     * while it is open so its keyboard area can open on its own.
+     */
+    @Volatile
+    var imeListener: ((ImeState) -> Unit)? = null
+
+    private fun noteImeField(st: ProtoMsg) {
+        st.long(1)?.let {
+            imeFieldCounter = it.toInt()
+            hasImeFieldCounter = true
+        }
+        val state = ImeState(
+            label = st.str(6) ?: "",
+            value = st.str(2) ?: "",
+            selectionStart = (st.long(3) ?: 0).toInt(),
+            selectionEnd = (st.long(4) ?: 0).toInt(),
+            atMs = System.currentTimeMillis()
+        )
+        imeState = state
+        try {
+            imeListener?.invoke(state)
+        } catch (e: Exception) {
+            // A listener's failure must not kill the session.
+        }
+    }
+
+    /**
+     * Send text over the CONTROL tier's IME channel, inserted at
+     * the field's cursor. False when no session is live or the
+     * TV has not announced a text field this session; the caller
+     * falls back to the debug tier's input text. The edit object
+     * carries the text with start and end at its length, the
+     * construction the reference clients use (insert = 1).
+     */
+    fun sendImeText(text: String): Boolean {
+        if (text.isEmpty()) return false
+        val s = session ?: return false
+        if (s.dead || !hasImeFieldCounter) return false
+        val obj = ProtoWriter()
+            .int(1, text.length.toLong())
+            .int(2, text.length.toLong())
+            .str(3, text)
+            .build()
+        val edit = ProtoWriter()
+            .int(1, 1)
+            .msg(2, obj)
+            .build()
+        val batch = ProtoWriter()
+            .int(1, imeCounter.toLong())
+            .int(2, imeFieldCounter.toLong())
+            .msg(3, edit)
+            .build()
+        return try {
+            s.send(ProtoWriter().msg(21, batch).build())
+            true
+        } catch (e: Exception) {
+            false
         }
     }
 
