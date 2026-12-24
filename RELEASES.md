@@ -3,7 +3,23 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.31 — 2026-12-24 (current)
+## 1.36.32 — 2026-12-24 (current)
+
+The TV volume sheet becomes a full remote sheet. A circular D-pad (with Back and Home beside it), mute and volume keys with repeat-on-hold, and the same power action as the quick tile now live in one sheet, and the remote protocol's native text channel joins them: the TV announces the field it is editing, the sheet opens its keyboard area on its own when the TV asks for text, prefilled with the text the TV already holds, and sending replaces the TV's field content instead of appending to it; until the user edits locally, the field keeps mirroring what the TV announces. The debug link's input text remains the fallback when the native channel is not offered. With the phone keyboard up, the sheet collapses to its header and text row so the input is never covered. The wake gains two field fixes from the same day's testing: pressing Turn On logs the attempt immediately instead of staying silent until a verdict exists, and when the Cast host itself is silent the wake no longer waits on the endpoint heal (the heal keeps running in the background for the next attempt), so a wake against a fully silent TV returns its verdict instead of overrunning its callers.
+
+**Download:** [bifrost-1.36.32.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.32/bifrost-1.36.32.apk)
+
+**SHA-256:** da76bf4ea73f06f359df38b3d7e484f3314db8d73e0e9ecbb66fcd7c0dba626f
+
+**Signing:** bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e
+
+versionCode: 169
+
+versionName: 1.36.32
+
+commit: 100a5a5
+
+## 1.36.31 — 2026-12-24
 
 The relay channel grows a push lane. The app now holds one WebSocket to the relay (GET /api/socket) and commands arrive the moment they are enqueued, pushed and claimed in one step; results keep travelling over HTTPS exactly as before, and the executor behind the channel (intake guard, lanes, budgets) is unchanged. The socket client is hand-rolled over TLS in the same style as the Cast and TV remote transports: the bridge token rides the upgrade request header, liveness is a text ping after 60 seconds of silence with the socket declared dead at 150, and reconnects back off from 1 to 60 seconds, with an immediate reconnect when the network changes or the relay URL is edited. While the socket is up there are no claim polls at all; while it is down, the claim poll covers at a slow 60-second cadence, except that a relay which has never accepted a socket keeps the legacy 3-second cadence, so pointing the app back at a poll-only relay behaves exactly as the previous release did. The relay URL default is now the Cloudflare relay; a URL already saved in the app is untouched, and switching relays (or rolling back) stays a one-field edit in the Relay tab. Field-verified before merge on home Wi-Fi and on mobile data, with command pickup at 0.0 s on both.
 
