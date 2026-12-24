@@ -46,8 +46,8 @@ Your agent runs on a machine joined to your home Wi-Fi.
 1. Find the phone's address on your network: your router's client
    list, or the phone's Wi-Fi settings, show its IP (it looks like
    `192.168.1.20`).
-2. Hand your agent the bootstrap prompt (README, Agent setup,
-   Guided setup). When it asks, give it:
+2. Hand your agent the prompt from *The handoff* below.
+   When it asks, give it:
    - the phone's address, and
    - the bridge token from Part 0.
 3. Done. If the agent later reports the bridge unreachable, check
@@ -67,7 +67,8 @@ WireGuard/Headscale, work exactly the same.
 2. On the phone, open Tailscale and note the phone's Tailscale
    address: a `100.x.y.z` IP shown next to the phone's name. Leave
    Tailscale connected on the phone.
-3. Hand your agent the bootstrap prompt. When it asks, give it:
+3. Hand your agent the prompt from *The handoff* below.
+   When it asks, give it:
    - the phone's Tailscale address, and
    - the bridge token from Part 0.
 4. Done. On this route, "the bridge seems dead" almost always means
@@ -108,11 +109,49 @@ Postgres database works.
    the bridge started.
 5. **Check the relay answers.** Open `https://<your-relay>/api/health`
    in any browser; it should answer that it is up.
-6. **Hand off.** Give your agent the bootstrap prompt. When it
-   asks, give it the same three values: relay URL, relay token,
-   E2E key. It verifies each stage as it goes (health, then
+6. **Hand off.** Give your agent the prompt from *The handoff*
+   below. When it asks, give it the same three values: relay URL,
+   relay token, E2E key. It verifies each stage as it goes (health, then
    authentication, then decryption) and tells you when it is
    connected, including how bridge events will reach it.
+
+## The handoff: give your agent this prompt
+
+Whichever route you took, the handoff is the same single
+step: copy the block below, exactly as written, into your
+agent's instructions or your first message to it. It
+contains no secrets and never changes; the agent follows
+the setup guide it points to and asks you for your route's
+values as it needs them.
+
+```text
+You are going to connect to Bifröst, an Android app that hosts an ADB
+bridge on my phone, so you can operate it on my behalf.
+
+Do not improvise the setup. Follow the setup guide in the Bifröst
+repository, AGENT-SETUP.md, step by step:
+https://github.com/LuisAnaya/bifrost/blob/main/AGENT-SETUP.md
+
+How to work through it:
+- Ask me for each value the guide needs (the relay URL, the relay
+  token and the E2E key, or, for a direct connection, the phone's
+  address and the bridge token), one at a time and only when the
+  guide reaches the step that needs it. I will copy each value from
+  the app as you ask.
+- Store every secret in your own configuration with owner-only
+  permissions. Never print a secret back to me, write one into a
+  project file, or commit one anywhere.
+- Run each verification the guide describes (relay health, token
+  authentication, end-to-end decryption) and do not move to the next
+  step until the current one passes. If a step fails, work through
+  the guide's troubleshooting table before asking me to change
+  anything in the app.
+- When the connection works, read the operations reference in the
+  repository README (the "Operations reference" section) for the
+  command and instruction-inbox APIs, and AGENT-EVENT-POLLING.md for
+  how bridge events reach you. Then tell me, briefly: how you are
+  connected, what you verified, and how events will be delivered.
+```
 
 ## After any route: what your agent may ask you
 
