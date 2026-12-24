@@ -56,5 +56,4 @@ the signing note on that release.)
   - `Updater.kt` / `UpdateProvider.kt` — in-app updates from this
     repo's releases.
   - `Panic.kt` — the self-destruct path.
-- `AGENT-FIRST-SPEC.md` — the agent-first design layers and their state.
 - `RELEASES.md` — version history and downloads.
