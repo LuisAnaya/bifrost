@@ -3,7 +3,23 @@
 Releases before 1.9.2 were published from the project's former private
 repository and are not mirrored here.
 
-## 1.36.30 — 2026-12-23 (current)
+## 1.36.31 — 2026-12-24 (current)
+
+The relay channel grows a push lane. The app now holds one WebSocket to the relay (GET /api/socket) and commands arrive the moment they are enqueued, pushed and claimed in one step; results keep travelling over HTTPS exactly as before, and the executor behind the channel (intake guard, lanes, budgets) is unchanged. The socket client is hand-rolled over TLS in the same style as the Cast and TV remote transports: the bridge token rides the upgrade request header, liveness is a text ping after 60 seconds of silence with the socket declared dead at 150, and reconnects back off from 1 to 60 seconds, with an immediate reconnect when the network changes or the relay URL is edited. While the socket is up there are no claim polls at all; while it is down, the claim poll covers at a slow 60-second cadence, except that a relay which has never accepted a socket keeps the legacy 3-second cadence, so pointing the app back at a poll-only relay behaves exactly as the previous release did. The relay URL default is now the Cloudflare relay; a URL already saved in the app is untouched, and switching relays (or rolling back) stays a one-field edit in the Relay tab. Field-verified before merge on home Wi-Fi and on mobile data, with command pickup at 0.0 s on both.
+
+**Download:** [bifrost-1.36.31.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.31/bifrost-1.36.31.apk)
+
+**SHA-256:** 8ea8e6cc4351989641f6a4590dd16de9e4a9bf60dd9dbf97a8f3301740a1485c
+
+**Signing:** bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e
+
+versionCode: 168
+
+versionName: 1.36.31
+
+commit: 9c00770
+
+## 1.36.30 — 2026-12-23
 
 The wake now rings the Cast doorbell first. Field failure of the previous arrangement: with the doorbell placed behind the remote step, the endpoint validation and the shell reads, a wake against a TV in deep sleep never returned a verdict at all, because each of those steps can hang for minutes against a shell that accepts connections and never answers, and the doorbell, the one step proven to work in that state, never rang. wakeTv now checks a fresh remote report for an already-on TV, then rings the doorbell and verifies the wake through the receiver's own status (standby flips off as the set powers up), leaving the debug-link heal and the HOME that exits the launched app as best effort; the previous path (remote key, endpoint heal wait, shell polls) remains as fallback for a receiver that is unreachable but a TV only lightly asleep. One 150-second deadline bounds the whole wake. The power tile is ungated to match: it was enabled only while the debug link was up, which disabled it exactly in deep sleep; it now needs only a configured TV (a saved endpoint or a remote pairing), while the volume tile keeps its link gate.
 
