@@ -28,6 +28,8 @@ object Connections {
 
     private const val PREFS = "bifrost"
     private const val DEFAULT_TV_ENDPOINT = "192.168.1.100:5555"
+    private const val DEFAULT_RELAY_URL =
+        "https://bifrost.xcv-cloud.workers.dev"
     private const val MAX_OUT = 8 * 1024 * 1024
 
     val phone = DeviceConnection("bifrost")
@@ -821,7 +823,8 @@ object Connections {
     }
 
     fun relayUrl(context: Context): String =
-        prefs(context).getString("relay_url", "") ?: ""
+        prefs(context).getString("relay_url", "")
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_RELAY_URL
 
     fun setRelayUrl(context: Context, url: String) {
         prefs(context).edit().putString("relay_url", url.trim()).apply()
