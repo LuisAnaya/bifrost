@@ -107,7 +107,8 @@ object RemoteTransport {
     // Feature bits the session asks for, intersected with
     // what the TV offers: PING | KEY | POWER | VOLUME |
     // APP_LINK.
-    private const val FEATURES = 1 or 2 or 32 or 64 or 512
+    private const val FEATURES =
+        1 or 2 or 4 or 8 or 16 or 32 or 64 or 512
 
     // SPIKE (temporary, never for release): observe what the TV's
     // remote service actually sends, to learn whether it offers
@@ -118,9 +119,9 @@ object RemoteTransport {
     private var spikeSigs: MutableSet<String> = mutableSetOf()
     private var spikeCount: Int = 0
 
-    private fun spikeEmit(data: JSONObject) {
+    private fun spikeEmit(data: JSONObject, force: Boolean = false) {
         val ctx = spikeCtx ?: return
-        if (spikeCount >= 24) return
+        if (!force && spikeCount >= 24) return
         spikeCount++
         try {
             EventOutbox.emit(ctx, "remote.spike", "tv", data)
@@ -1146,6 +1147,8 @@ object RemoteTransport {
         } finally {
             s.dead = true
             if (session === s) {
+                spikeEmit(JSONObject().put("phase", "closed"),
+                    force = true)
                 session = null
                 // The power state belonged to this session;
                 // a dead session knows nothing about the TV.
