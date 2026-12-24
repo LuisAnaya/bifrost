@@ -5370,7 +5370,7 @@ ImageView(this).apply {
                 // dark but dozing with its network alive, the
                 // state every wake path can reach. A true power
                 // off stays on the TV's own remote and button.
-                val delivered = Connections.tvKey(this, 223)
+                val delivered = Connections.tvSleep(this)
                 runOnUiThread {
                     if (delivered) logOk("TV asleep.", "tv")
                     else logError("Sleep failed.", "tv")
@@ -5500,6 +5500,8 @@ ImageView(this).apply {
         var layoutCleanup: (() -> Unit)? = null
         var kbField: EditText? = null
         var kbLabel: TextView? = null
+        var kbDirty = false
+        var kbSyncing = false
 
         fun labelFor(st: RemoteTransport.ImeState?): String =
             if (st?.label.isNullOrBlank()) {
@@ -5508,9 +5510,23 @@ ImageView(this).apply {
                 "TV is asking for text \u00b7 ${st?.label}"
             }
 
+        /** Mirror the TV's announced field content into the
+         *  sheet's input (Luis, 2026-12-24), unless the user
+         *  has unsent edits of their own sitting in it. */
+        fun syncKbField(st: RemoteTransport.ImeState) {
+            val f = kbField ?: return
+            kbSyncing = true
+            f.setText(st.value)
+            f.setSelection(f.text.length)
+            kbSyncing = false
+        }
+
         fun setKbVisible(vis: Boolean) {
             val area = kbArea ?: return
             area.visibility = if (vis) View.VISIBLE else View.GONE
+            if (vis && !kbDirty) {
+                RemoteTransport.imeState?.let { syncKbField(it) }
+            }
             if (vis) {
                 kbField?.requestFocus()
                 kbField?.postDelayed({
@@ -5531,12 +5547,23 @@ ImageView(this).apply {
         fun sendKb() {
             val field = kbField ?: return
             val text = field.text.toString()
-            if (text.isBlank()) return
+            // An empty send is the delete-everything edit
+            // when the TV's field still holds text; with
+            // nothing on either side it is a no-op.
+            if (text.isEmpty() &&
+                RemoteTransport.imeState?.value.isNullOrEmpty()
+            ) {
+                return
+            }
             thread {
                 val route = Connections.tvSendText(this, text)
                 runOnUiThread {
                     if (route != null) {
-                        field.text.clear()
+                        // The field mirrors the TV's text
+                        // now; keep it (Luis, 2026-12-24)
+                        // instead of clearing it and losing
+                        // the thread of what the TV shows.
+                        kbDirty = false
                         logOk("Text sent to the TV.", "tv")
                     } else {
                         logError("Text failed: no TV tier is up.", "tv")
@@ -5783,6 +5810,27 @@ ImageView(this).apply {
                         }
                     }
                 }
+                field.addTextChangedListener(
+                    object : android.text.TextWatcher {
+                        override fun afterTextChanged(
+                            s: android.text.Editable?
+                        ) {
+                            if (!kbSyncing) kbDirty = true
+                        }
+
+                        override fun beforeTextChanged(
+                            s: CharSequence?, start: Int,
+                            count: Int, after: Int
+                        ) {
+                        }
+
+                        override fun onTextChanged(
+                            s: CharSequence?, start: Int,
+                            before: Int, count: Int
+                        ) {
+                        }
+                    }
+                )
                 inputRow.addView(field)
                 inputRow.addView(pillButton("Send", primary = true) {
                     sendKb()

@@ -1184,17 +1184,24 @@ object RemoteTransport {
      * Send text over the CONTROL tier's IME channel, inserted at
      * the field's cursor. False when no session is live or the
      * TV has not announced a text field this session; the caller
-     * falls back to the debug tier's input text. The edit object
-     * carries the text with start and end at its length, the
-     * construction the reference clients use (insert = 1).
+     * falls back to the debug tier's input text. The edit object spans the announced value's full
+     * range, so a send replaces the field's content
+     * instead of appending behind it.
      */
     fun sendImeText(text: String): Boolean {
-        if (text.isEmpty()) return false
         val s = session ?: return false
         if (s.dead || !hasImeFieldCounter) return false
+        // The edit spans the field's whole current content
+        // (Luis, 2026-12-24): start 0, end at the length of
+        // the value the TV last announced, the new text in
+        // its place. The first version inserted at the end,
+        // so correcting a text stacked the new copy behind
+        // the old one.
+        val oldLen = imeState?.value?.length ?: 0
+        if (text.isEmpty() && oldLen == 0) return false
         val obj = ProtoWriter()
-            .int(1, text.length.toLong())
-            .int(2, text.length.toLong())
+            .int(1, 0)
+            .int(2, oldLen.toLong())
             .str(3, text)
             .build()
         val edit = ProtoWriter()
@@ -1208,6 +1215,14 @@ object RemoteTransport {
             .build()
         return try {
             s.send(ProtoWriter().msg(21, batch).build())
+            // Keep the local mirror at what the TV now
+            // holds, even before its echo status arrives.
+            imeState?.let {
+                imeState = ImeState(
+                    it.label, text, text.length, text.length,
+                    System.currentTimeMillis()
+                )
+            }
             true
         } catch (e: Exception) {
             false

@@ -1018,6 +1018,25 @@ object Connections {
     }
 
     /**
+     * Sleep the TV (key 223) with the debug tier first. The
+     * remote tier reports the key written even when this
+     * TV's remote service drops it (field report 2026-12-24:
+     * the sleep sent remote-first through tvKey never slept
+     * the TV), so the shell's input command, the framework's
+     * own route, goes first and the remote tier is only the
+     * fallback for when the debug link is down.
+     */
+    fun tvSleep(context: Context): Boolean {
+        val r = exec(
+            tv,
+            listOf("shell", "input", "keyevent", "223"),
+            binary = false, timeoutSec = 10
+        )
+        if (r.rc == 0) return true
+        return tvKey(context, 223)
+    }
+
+    /**
      * Text to the TV's focused field: the remote IME channel
      * first (it works on the CONTROL tier alone, before the
      * debug link heals), the debug tier's input text as
