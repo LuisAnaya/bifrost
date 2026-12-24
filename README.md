@@ -146,14 +146,59 @@ The app itself is the control panel: server start/stop, the token, the
 linked devices with live status and per-device tests, pairing, and an About
 section. Day to day, nothing in the app needs touching.
 
-## Agent setup prompt
+## Agent setup
 
-Bifröst is built to be operated by an AI agent. Copy the block below into
-your agent's instructions, fill in the placeholders, and the agent can
-connect and drive the bridge on its own. The token and the E2E key are
-secrets: never commit or publish a filled-in copy of the prompt.
+Bifröst is built to be operated by an AI agent. There are two ways to
+connect one:
 
-Fields to fill in with real values (all of them live in the app):
+- **Guided setup (recommended):** paste the short bootstrap prompt
+  below into your agent. It contains no secrets. The agent follows
+  [AGENT-SETUP.md](AGENT-SETUP.md) step by step, asks you for each
+  value as it needs it, stores the secrets in its own configuration,
+  and verifies the connection as it goes.
+- **Operations reference:** the longer block further down is the API
+  reference an agent uses once it is connected (commands, the
+  instruction inbox, the encryption envelope). It is also what a
+  pre-filled prompt hands an agent directly; if you go that route,
+  fill in the placeholders from the table below and treat the
+  filled-in copy as a secret, because it is one.
+
+### Guided setup
+
+```text
+You are going to connect to Bifröst, an Android app that hosts an ADB
+bridge on my phone, so you can operate it on my behalf.
+
+Do not improvise the setup. Follow the setup guide in the Bifröst
+repository, AGENT-SETUP.md, step by step:
+https://github.com/LuisAnaya/bifrost/blob/main/AGENT-SETUP.md
+
+How to work through it:
+- Ask me for each value the guide needs (the relay URL, the relay
+  token and the E2E key, or, for a direct connection, the phone's
+  address and the bridge token), one at a time and only when the
+  guide reaches the step that needs it. I will copy each value from
+  the app as you ask.
+- Store every secret in your own configuration with owner-only
+  permissions. Never print a secret back to me, write one into a
+  project file, or commit one anywhere.
+- Run each verification the guide describes (relay health, token
+  authentication, end-to-end decryption) and do not move to the next
+  step until the current one passes. If a step fails, work through
+  the guide's troubleshooting table before asking me to change
+  anything in the app.
+- When the connection works, read the operations reference in the
+  repository README (the "Operations reference" section) for the
+  command and instruction-inbox APIs, and AGENT-EVENT-POLLING.md for
+  how bridge events reach you. Then tell me, briefly: how you are
+  connected, what you verified, and how events will be delivered.
+```
+
+### Operations reference
+
+An agent that completed the guided setup already holds these values
+in its own configuration. The table lists where each one lives in
+the app:
 
 | Placeholder | Real value | Where to find it |
 | --- | --- | --- |
@@ -423,10 +468,3 @@ elects **Apache-2.0**.
   - `Panic.kt` — the self-destruct path.
 - `AGENT-FIRST-SPEC.md` — the agent-first design layers and their state.
 - `RELEASES.md` — version history and downloads.
-
-## License
-
-Bifröst is source-available for personal use under the terms in
-[LICENSE](LICENSE): you may install and use it on your own devices for
-personal, non-commercial purposes. Copying, redistribution and
-derivative works are not permitted.

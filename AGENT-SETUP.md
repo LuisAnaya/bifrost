@@ -102,6 +102,19 @@ events. Pick one trigger and stay with it:
 Whichever trigger you choose, the rule from the polling guide
 applies: the agent acknowledges only what it actually handled.
 
+## No relay? The direct connection
+
+If the agent runs on the same network as the phone, or both are
+joined by a mesh VPN, it can skip the relay and talk to the bridge
+directly at `http://<phone-ip>:8377`, with the bridge token (Status
+tab in the app) as the `X-Bridge-Token` header; the README's Usage
+section shows the calls. In that case the agent asks the user for
+the phone's address and the bridge token instead of the relay
+values, and skips Steps 1 to 4. One honest limit: the event channel
+runs through the relay, so a direct-only setup can send commands
+but has no event stream to poll. Add a relay when the agent needs
+to hear the bridge speak first.
+
 ## Troubleshooting
 
 | Symptom | Likely cause and fix |
