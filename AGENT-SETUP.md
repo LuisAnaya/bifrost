@@ -10,6 +10,10 @@ consuming the bridge's events is covered by
 [AGENT-EVENT-POLLING.md](AGENT-EVENT-POLLING.md), with a runnable
 poller in `examples/event_poller.py`.
 
+The owner's own walkthrough, including deploying the relay and
+the mesh-VPN route, is [USER-SETUP.md](USER-SETUP.md); this guide
+is the agent-side twin of the same setup.
+
 ## What you need
 
 - Bifröst installed on the phone and the bridge started (see
