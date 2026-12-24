@@ -5824,10 +5824,22 @@ ImageView(this).apply {
                     .OnGlobalLayoutListener {
                         val rect = android.graphics.Rect()
                         root.getWindowVisibleDisplayFrame(rect)
-                        val screenH = root.rootView.height
+                        // The frame is in screen coordinates
+                        // and the sheet's window is only as
+                        // tall as its content, so measure the
+                        // keyboard from the frame's bottom edge
+                        // against the real display height. The
+                        // first version compared the frame's
+                        // height with the root view's height;
+                        // that pair stays equal in a
+                        // content-sized window, the computed
+                        // keyboard height was always zero and
+                        // compact never engaged (field test
+                        // 2026-12-24).
+                        val screenH = root.resources
+                            .displayMetrics.heightPixels
                         if (screenH > 0) {
-                            val kbH = screenH -
-                                (rect.bottom - rect.top)
+                            val kbH = screenH - rect.bottom
                             val want = kbH > screenH * 0.15
                             if (want != compact) {
                                 compact = want
