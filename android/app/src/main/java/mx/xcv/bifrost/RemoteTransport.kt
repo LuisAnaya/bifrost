@@ -2,6 +2,8 @@ package mx.xcv.bifrost
 
 import android.content.Context
 import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -106,6 +108,68 @@ object RemoteTransport {
     // what the TV offers: PING | KEY | POWER | VOLUME |
     // APP_LINK.
     private const val FEATURES = 1 or 2 or 32 or 64 or 512
+
+    // SPIKE (temporary, never for release): observe what the TV's
+    // remote service actually sends, to learn whether it offers
+    // this client the IME (text) channel. Findings leave the phone
+    // as remote.spike events carrying only field numbers, value
+    // types and lengths, never contents.
+    @Volatile private var spikeCtx: Context? = null
+    private var spikeSigs: MutableSet<String> = mutableSetOf()
+    private var spikeCount: Int = 0
+
+    private fun spikeEmit(data: JSONObject) {
+        val ctx = spikeCtx ?: return
+        if (spikeCount >= 24) return
+        spikeCount++
+        try {
+            EventOutbox.emit(ctx, "remote.spike", "tv", data)
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun spikeObserve(m: ProtoMsg, rawLen: Int) {
+        val sig = m.fields.keys.sorted().joinToString(",")
+        if (!spikeSigs.add(sig)) return
+        val data = JSONObject()
+            .put("phase", "msg")
+            .put("sig", sig)
+            .put("len", rawLen)
+        val unknown = m.fields.keys.filter {
+            it !in setOf(1, 2, 3, 8, 40, 50)
+        }
+        if (unknown.isNotEmpty()) {
+            val shapes = JSONArray()
+            for (f in unknown) {
+                val shape = JSONObject().put("field", f)
+                val sub = try {
+                    m.msg(f)
+                } catch (e: Exception) {
+                    null
+                }
+                if (sub != null) {
+                    shape.put("sub", sub.fields.keys.sorted()
+                        .joinToString(","))
+                    val parts = JSONArray()
+                    for ((sf, vals) in sub.fields) {
+                        for (v in vals) {
+                            parts.put(
+                                JSONObject()
+                                    .put("f", sf)
+                                    .put("t", if (v is Long) "n" else "b")
+                                    .put("l",
+                                        if (v is ByteArray) v.size else -1)
+                            )
+                        }
+                    }
+                    shape.put("parts", parts)
+                }
+                shapes.put(shape)
+            }
+            data.put("unknown", shapes)
+        }
+        spikeEmit(data)
+    }
 
     const val KEY_HOME = 3
     const val KEY_BACK = 4
@@ -864,6 +928,7 @@ object RemoteTransport {
             keeperStarted = true
         }
         val app = context.applicationContext
+        spikeCtx = app
         thread(name = "remote-transport-keeper", isDaemon = true) {
             var backoffMs = 15_000L
             while (true) {
@@ -967,6 +1032,7 @@ object RemoteTransport {
             sock.soTimeout = 20_000
             val s = Session(sock)
             session = s
+            spikeCtx = context.applicationContext
             status = "Remote session connecting"
             thread(name = "remote-transport-session") {
                 sessionLoop(s)
@@ -994,6 +1060,8 @@ object RemoteTransport {
     }
 
     private fun sessionLoop(s: Session) {
+        spikeSigs = mutableSetOf()
+        spikeCount = 0
         val inp = s.sock.inputStream
         try {
             while (!s.dead) {
@@ -1003,6 +1071,7 @@ object RemoteTransport {
                 } catch (e: Exception) {
                     continue
                 }
+                spikeObserve(m, raw.size)
                 when {
                     m.has(1) -> {
                         val cfg = m.msg(1)
@@ -1020,6 +1089,10 @@ object RemoteTransport {
                                     ?: "")
                             ).trim().ifEmpty { null }
                         s.activeFeatures = FEATURES and supported
+                        spikeEmit(JSONObject()
+                            .put("phase", "configure")
+                            .put("supported", supported)
+                            .put("active", s.activeFeatures))
                         val di = ProtoWriter()
                             .int(3, 1).str(4, "1")
                             .str(5, "atvremote").str(6, "1.0.0")
