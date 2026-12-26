@@ -11,6 +11,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -153,6 +154,11 @@ class BridgeServer(private val context: Context) {
     }
 
     private fun route(method: String, path: String, body: JSONObject): JSONObject {
+        val captureLocalCommand = method == "POST" && path in setOf(
+            "/wake", "/adb", "/batch", "/cast", "/camera", "/act", "/ui",
+            "/files", "/automation", "/ble", "/stream"
+        )
+        val dispatchStartedAtMs = if (captureLocalCommand) System.currentTimeMillis() else null
         val resp = when {
             method == "GET" && path == "/ping" -> JSONObject()
                 .put("ok", true)
@@ -185,6 +191,35 @@ class BridgeServer(private val context: Context) {
                 JSONObject().put("ok", true).put("panic", "confirmed")
             }
             else -> JSONObject().put("ok", false).put("error", "not found")
+        }
+        if (captureLocalCommand) {
+            try {
+                val finishedAtMs = System.currentTimeMillis()
+                val elapsedMs = (finishedAtMs - (dispatchStartedAtMs ?: finishedAtMs)).coerceAtLeast(0L)
+                val payloadSnapshot = Sanitizer.sanitize(body, CommandRecordStore.PAYLOAD_CAP_BYTES)
+                val resultSnapshot = Sanitizer.sanitize(resp, CommandRecordStore.RESULT_CAP_BYTES)
+                CommandRecordStore.upsert(
+                    context,
+                    CommandRecord(
+                        id = UUID.randomUUID().toString(),
+                        kind = path.removePrefix("/"),
+                        lane = "local",
+                        source = "local_http",
+                        status = if (resp.optBoolean("ok")) "done" else "failed",
+                        created_at_ms = dispatchStartedAtMs,
+                        finished_at_ms = finishedAtMs,
+                        returned_at_ms = finishedAtMs,
+                        spans_ms = JSONObject().put("exec", elapsedMs).put("total", elapsedMs),
+                        payload = payloadSnapshot.value,
+                        result = resultSnapshot.value,
+                        ok = resp.optBoolean("ok"),
+                        payload_truncated = payloadSnapshot.metadata.truncated,
+                        result_truncated = resultSnapshot.metadata.truncated
+                    )
+                )
+            } catch (_: Exception) {
+                // Local command capture is diagnostic only and must not affect its response.
+            }
         }
         // Layer 7: every executed command lands in the audit log.
         if (method == "POST") {
