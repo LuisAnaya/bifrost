@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -57,15 +58,31 @@ class FlowChartView(context: Context) : View(context) {
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            scale = 1f
-            initializeOffsets()
-            invalidate()
+            resetView()
             return true
         }
     })
     private var lastX = 0f
     private var lastY = 0f
     private var dragging = false
+    private var downX = 0f
+    private var downY = 0f
+    private var recenterDown = false
+    private var touchMoved = false
+    private val recenterRadius get() = 18f * density
+    private val recenterMargin get() = 12f * density
+    private val recenterCenterX get() = width - recenterMargin - recenterRadius
+    private val recenterCenterY get() = height - recenterMargin - recenterRadius
+
+    private fun inRecenterButton(x: Float, y: Float): Boolean =
+        x >= recenterCenterX - recenterRadius && x <= recenterCenterX + recenterRadius &&
+            y >= recenterCenterY - recenterRadius && y <= recenterCenterY + recenterRadius
+
+    private fun resetView() {
+        scale = 1f
+        initializeOffsets()
+        invalidate()
+    }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -182,6 +199,26 @@ class FlowChartView(context: Context) : View(context) {
             drawEllipsized(canvas, node.detail, left, r.top + 39f*density, nodeW - 30f*density, detailPaint)
         }
         canvas.restore()
+        val cx = recenterCenterX
+        val cy = recenterCenterY
+        val radius = recenterRadius
+        fill.color = Color.rgb(22, 28, 38); fill.alpha = 255
+        canvas.drawCircle(cx, cy, radius, fill)
+        stroke.color = Color.rgb(42, 52, 68); stroke.alpha = 255
+        stroke.strokeWidth = density; stroke.pathEffect = null
+        canvas.drawCircle(cx, cy, radius - density / 2f, stroke)
+        val glyphRadius = radius * 0.4f
+        val accent = Color.rgb(56, 225, 255)
+        stroke.color = accent; stroke.alpha = 255; stroke.strokeWidth = 1.5f * density
+        canvas.drawCircle(cx, cy, glyphRadius, stroke)
+        fill.color = accent; fill.alpha = 255
+        canvas.drawCircle(cx, cy, 1.8f * density, fill)
+        val tickInner = glyphRadius - density
+        val tickOuter = glyphRadius + 3f * density
+        canvas.drawLine(cx, cy - tickOuter, cx, cy - tickInner, stroke)
+        canvas.drawLine(cx, cy + tickInner, cx, cy + tickOuter, stroke)
+        canvas.drawLine(cx - tickOuter, cy, cx - tickInner, cy, stroke)
+        canvas.drawLine(cx + tickInner, cy, cx + tickOuter, cy, stroke)
     }
 
     private fun drawEllipsized(canvas: Canvas, text: String, x: Float, baseline: Float, maxWidth: Float, paint: Paint) {
@@ -194,12 +231,23 @@ class FlowChartView(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true); lastX = event.x; lastY = event.y; dragging = true
+                downX = event.x; downY = event.y
+                recenterDown = inRecenterButton(event.x, event.y); touchMoved = false
             }
             MotionEvent.ACTION_MOVE -> if (dragging && !scaleDetector.isInProgress) {
+                if (kotlin.math.hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()) > 4f * density) touchMoved = true
                 offsetX += event.x - lastX; offsetY += event.y - lastY; clampOffsets(); invalidate()
                 lastX = event.x; lastY = event.y
             } else { lastX = event.x; lastY = event.y }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val movedAtUp = kotlin.math.hypot(
+                    (event.x - downX).toDouble(), (event.y - downY).toDouble()
+                ) > 4f * density
+                if (event.actionMasked == MotionEvent.ACTION_UP && recenterDown && !touchMoved && !movedAtUp && inRecenterButton(event.x, event.y)) {
+                    resetView()
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                }
+                recenterDown = false
                 dragging = false; parent?.requestDisallowInterceptTouchEvent(false)
             }
         }

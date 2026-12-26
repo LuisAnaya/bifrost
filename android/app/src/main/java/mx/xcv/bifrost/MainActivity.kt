@@ -1578,7 +1578,10 @@ class MainActivity : Activity() {
         obsTexts.addView(obsEntrySubtitle)
         obsRow.addView(obsTexts)
         obsCard.addView(obsRow)
-        obsCard.setOnClickListener { showObservabilitySheet() }
+        obsCard.setOnClickListener {
+            it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            showObservabilitySheet()
+        }
     }
 
     private var obsEntrySubtitle: TextView? = null
@@ -1622,6 +1625,7 @@ class MainActivity : Activity() {
                 setPadding(dp(12), dp(16), dp(12), dp(10))
                 isClickable = true
                 setOnClickListener {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                     isEnabled = false
                     thread(name = "bifrost-clear-history-approval") {
                         val approved = ApprovalGate.await(this@MainActivity, "Clear command history")
@@ -1664,7 +1668,10 @@ class MainActivity : Activity() {
                         gravity = Gravity.CENTER
                         setPadding(0, dp(14), 0, dp(14))
                         isClickable = true
-                        setOnClickListener { rebuild(false) }
+                        setOnClickListener {
+                            performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                            rebuild(false)
+                        }
                     }
                     moreButton = more
                     content.addView(more)
@@ -1672,7 +1679,10 @@ class MainActivity : Activity() {
                 content.removeView(clearHistory)
                 content.addView(clearHistory)
             }
-            refresh.setOnClickListener { rebuild(true) }
+            refresh.setOnClickListener {
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                rebuild(true)
+            }
             rebuild(true)
         }
     }
@@ -1799,7 +1809,10 @@ class MainActivity : Activity() {
     private fun addRecordRow(root: LinearLayout, record: CommandRecord, click: () -> Unit) {
         val row = commandRowView(record, false)
         row.isClickable = true
-        row.setOnClickListener { click() }
+        row.setOnClickListener {
+            it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            click()
+        }
         root.addView(row)
     }
 
@@ -1896,6 +1909,7 @@ class MainActivity : Activity() {
         val caption = TextView(this).apply { text = "On this phone only"; textSize = 11f; setTextColor(textSecondary) }
         val data = TextView(this).apply { textSize = 12f; setTextColor(textPrimary); visibility = View.GONE; setTextIsSelectable(true); typeface = Typeface.MONOSPACE }
         toggle.setOnClickListener {
+            it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
             val reveal = data.visibility != View.VISIBLE
             data.visibility = if (reveal) View.VISIBLE else View.GONE
             toggle.text = if (reveal) "Tap to hide" else "Hidden · tap to reveal"
@@ -5438,7 +5452,10 @@ ImageView(this).apply {
                         .joinToString(" · ")
                     lastCmdState.text = newest.status?.replace('_', ' ')?.replaceFirstChar { it.uppercase() } ?: "—"
                     lastCmdState.setTextColor(commandStatusColor(newest.status))
-                    lastCmdCard?.setOnClickListener { showCommandDetail(newest) }
+                    lastCmdCard?.setOnClickListener {
+                        it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                        showCommandDetail(newest)
+                    }
                 } else {
                     val audit = last!!
                     val atMs = audit.optLong("at", 0L)
@@ -5452,7 +5469,10 @@ ImageView(this).apply {
                     val okCmd = audit.optBoolean("ok", false)
                     lastCmdState.text = if (okCmd) "OK" else "Failed"
                     lastCmdState.setTextColor(if (okCmd) green else red)
-                    lastCmdCard?.setOnClickListener { showObservabilitySheet() }
+                    lastCmdCard?.setOnClickListener {
+                        it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                        showObservabilitySheet()
+                    }
                 }
             }
         }
