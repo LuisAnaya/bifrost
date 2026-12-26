@@ -147,9 +147,6 @@ class MainActivity : Activity() {
     private lateinit var e2eStateV: TextView
     private lateinit var relayDetail: TextView
     private lateinit var e2eChip: TextView
-    private lateinit var executorDetail: TextView
-    private lateinit var executorSpans: TextView
-    private lateinit var executorState: TextView
     private lateinit var relayKeyField: EditText
     @Volatile private var remotePinCode: String? = null
     @Volatile private var remotePinLatch: CountDownLatch? = null
@@ -1464,52 +1461,6 @@ class MainActivity : Activity() {
             setTextColor(textSecondary)
             setPadding(dp(4), dp(16), 0, dp(6))
         })
-
-        // Executor health (observability phase 3): the poll loop's
-        // heartbeat and the newest command's spans, both kept by
-        // RelayClient. An idle executor still proves it is alive by its last poll.
-        val ec = card(root, null)
-        val ecRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        ecRow.addView(iconChip(R.drawable.ic_nav_relay, pink, 38))
-        val ecTexts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            )
-        }
-        ecTexts.addView(TextView(this).apply {
-            text = "Executor"
-            textSize = 14.5f
-            typeface = Typeface.create(
-                "sans-serif-medium", Typeface.NORMAL
-            )
-            setTextColor(textPrimary)
-        })
-        executorState = TextView(this).apply {
-            textSize = 12.5f
-            typeface = Typeface.create(
-                "sans-serif-medium", Typeface.NORMAL
-            )
-            setPadding(0, dp(2), 0, 0)
-        }
-        ecTexts.addView(executorState)
-        executorDetail = TextView(this).apply {
-            textSize = 12f
-            setTextColor(textSecondary)
-            setPadding(0, dp(2), 0, 0)
-        }
-        ecTexts.addView(executorDetail)
-        executorSpans = TextView(this).apply {
-            textSize = 12f
-            setTextColor(textSecondary)
-            setPadding(0, dp(2), 0, 0)
-        }
-        ecTexts.addView(executorSpans)
-        ecRow.addView(ecTexts)
-        ec.addView(ecRow)
 
         val obsCard = card(root, null)
         obsCard.isClickable = true
@@ -5410,75 +5361,6 @@ ImageView(this).apply {
             e2eStateV.setTextColor(if (hasKey) green else amber)
         }
         obsEntrySubtitle?.text = "${CommandRecordStore.size(this)} commands · on this phone only"
-        if (::executorDetail.isInitialized) {
-            if (::executorState.isInitialized) {
-                // The executor's health as one verdict line:
-                // until now the card showed three clock times
-                // and the reader had to do the math. The
-                // verdict comes from RelayClient.healthy(),
-                // the same fact the stall watchdog uses.
-                val nowMs = System.currentTimeMillis()
-                val pollAt = RelayClient.lastPollOkAt
-                val ageMs = if (pollAt > 0L) {
-                    nowMs - pollAt
-                } else {
-                    -1L
-                }
-                val ageText = when {
-                    ageMs < 0L -> "no poll yet"
-                    ageMs < 60_000L ->
-                        "poll ${ageMs / 1000} s ago"
-                    ageMs < 3_600_000L ->
-                        "poll ${ageMs / 60_000} min ago"
-                    else -> "poll ${ageMs / 3_600_000} h ago"
-                }
-                val flying = RelayClient.inFlightCount()
-                val flightText = if (flying > 0) {
-                    "$flying in flight"
-                } else {
-                    "idle"
-                }
-                val (word, color) = when {
-                    !RelayClient.isEnabled(this) ||
-                        RelayClient.status == "off" ->
-                        "Off" to gray
-                    RelayClient.healthy() ->
-                        "Connected" to green
-                    RelayClient.status.startsWith("error") ->
-                        "Error" to red
-                    else -> "Stalled" to amber
-                }
-                executorState.text =
-                    listOf(word, ageText, flightText)
-                        .joinToString(" · ")
-                executorState.setTextColor(color)
-            }
-            fun hhmmss(ms: Long): String = if (ms > 0L) {
-                java.text.SimpleDateFormat(
-                    "HH:mm:ss", java.util.Locale.getDefault()
-                ).format(java.util.Date(ms))
-            } else {
-                "\u2014"
-            }
-            executorDetail.text = listOf(
-                "Poll ${hhmmss(RelayClient.lastPollOkAt)}",
-                "Claim ${hhmmss(RelayClient.lastClaimAt)}",
-                "Result ${hhmmss(RelayClient.lastResultAt)}"
-            ).joinToString(" \u00b7 ")
-            val sp = RelayClient.lastSpans
-            executorSpans.text = if (sp == null) {
-                "No relay command executed yet"
-            } else {
-                listOf(
-                    sp.optString("kind").ifBlank { "command" },
-                    "total ${sp.optLong("total_ms")} ms",
-                    "queue ${sp.optLong("queue_ms")}",
-                    "decrypt ${sp.optLong("decrypt_ms")}",
-                    "exec ${sp.optLong("exec_ms")}",
-                    "post ${sp.optLong("post_ms")}"
-                ).joinToString(" \u00b7 ")
-            }
-        }
         if (::relayAddress.isInitialized) {
             val url = Connections.relayUrl(this)
             if (url.isBlank()) {
