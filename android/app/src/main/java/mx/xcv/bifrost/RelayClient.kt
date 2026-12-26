@@ -87,8 +87,15 @@ object RelayClient {
         val claimedAt: Long,
         val decryptMs: Long,
         val lane: String,
+        val source: String,
+        val offeredAt: Long,
+        val dispatchAt: Long,
         val posted: AtomicBoolean = AtomicBoolean(false)
     )
+
+    private data class OfferInfo(val source: String, val atMs: Long)
+    private val offers = ConcurrentHashMap<String, OfferInfo>()
+    private val liveRecords = ConcurrentHashMap<String, CommandRecord>()
 
     /** Commands claimed from the relay, waiting for the executor. */
     private val execQueue = LinkedBlockingQueue<JSONObject>()
@@ -142,6 +149,8 @@ object RelayClient {
     /** Phone-clock claim time per in-flight command id, so the
      * executor can report how long a command waited in the queue. */
     private val claimTimes = ConcurrentHashMap<String, Long>()
+    private val nonTerminalStatuses = setOf("received", "queued", "running", "decrypting")
+    @Volatile private var lastReconcileAt = 0L
 
     fun healthy(): Boolean =
         running.get() && System.currentTimeMillis() - lastPollOkAt < 20_000L
@@ -149,6 +158,23 @@ object RelayClient {
     /** Commands claimed and not yet resulted, for the
      *  Relay page's status line. */
     fun inFlightCount(): Int = inFlight.size
+
+    fun queueDepths(): Pair<Int, Int> = fastQueue.size to slowQueue.size
+
+    private inline fun recordSafe(block: () -> Unit) {
+        try { block() } catch (_: Exception) { /* best-effort capture */ }
+    }
+
+    private fun saveRecord(context: Context, record: CommandRecord) {
+        val current = CommandRecordStore.get(context, record.id)
+        val terminalStatuses = setOf("done", "failed", "rejected", "budget_exceeded", "post_failed", "expired")
+        if (current != null && current.status in terminalStatuses && record.status != current.status) return
+        liveRecords[record.id] = record
+        CommandRecordStore.upsert(context, record)
+        if (record.status in terminalStatuses) {
+            liveRecords.remove(record.id, record)
+        }
+    }
 
     /** Wake the poll loop now, cutting its current sleep short. */
     fun kick() {
@@ -186,6 +212,38 @@ object RelayClient {
         stop()
         start(context)
         LinkRestore.pulse(context, "relay")
+    }
+
+    fun reconcileRecords(context: Context, forceAll: Boolean = false) {
+        recordSafe {
+            val now = System.currentTimeMillis()
+            if (!forceAll && now - lastReconcileAt < 60_000L) return@recordSafe
+            lastReconcileAt = now
+            val candidates = CommandRecordStore.list(context, 200)
+                .filter { it.status in nonTerminalStatuses }
+            for (record in candidates) {
+                val referenceAt = record.started_at_ms ?: record.claimed_at_ms
+                    ?: record.offered_at_ms ?: record.created_at_ms
+                if (referenceAt != null) {
+                    val budget = when {
+                        record.lane == "fast" -> 30_000L
+                        record.kind == "wake" -> 300_000L
+                        record.lane == "local" -> 300_000L
+                        else -> 180_000L
+                    }
+                    val deadline = referenceAt + (if (forceAll) 0L else budget) + 60_000L
+                    if (now > deadline) {
+                        recordSafe { updateJobRecord(context, record.id) { current ->
+                            if (current.status in nonTerminalStatuses) current.copy(
+                                status = "expired", ok = false,
+                                finished_at_ms = now,
+                                error = "Execution never returned; marked expired by reconciliation"
+                            ) else current
+                        } }
+                    }
+                }
+            }
+        }
     }
 
     private fun watchNetwork(context: Context) {
@@ -316,7 +374,7 @@ object RelayClient {
                     sleep(if (socketEverUp) 60000 else 3000)
                     continue
                 }
-                offerCommand(command)
+                offerCommand(command, "poll")
             } catch (e: InterruptedException) {
                 break
             } catch (e: Exception) {
@@ -332,10 +390,12 @@ object RelayClient {
      * in-flight guard makes a re-offered command impossible to
      * run twice, whoever delivered it.
      */
-    private fun offerCommand(command: JSONObject) {
+    private fun offerCommand(command: JSONObject, source: String) {
         val rowId = command.getString("id")
         if (!inFlight.add(rowId)) return
-        claimTimes[rowId] = System.currentTimeMillis()
+        val offeredAt = System.currentTimeMillis()
+        claimTimes[rowId] = offeredAt
+        offers[rowId] = OfferInfo(source, offeredAt)
         lastClaimAt = System.currentTimeMillis()
         execQueue.put(command)
     }
@@ -404,7 +464,7 @@ object RelayClient {
             return
         }
         if (!command.has("id")) return
-        offerCommand(command)
+        offerCommand(command, "socket")
     }
 
     /** (host, port, path) for the socket, from the relay URL. */
@@ -451,8 +511,15 @@ object RelayClient {
             } catch (e: Exception) {
                 status = "error: ${e.message?.take(60)}"
                 if (rowId.isNotEmpty()) {
+                    recordSafe {
+                        val current = liveRecords[rowId] ?: CommandRecordStore.get(context, rowId)
+                        if (current != null) saveRecord(context, current.copy(
+                            status = "failed", error = safeRecordError(e)
+                        ))
+                    }
                     inFlight.remove(rowId)
                     claimTimes.remove(rowId)
+                    offers.remove(rowId)
                 }
             }
         }
@@ -464,11 +531,21 @@ object RelayClient {
         val id = command.getString("id")
         val claimedAt = claimTimes.remove(id)
             ?: System.currentTimeMillis()
+        val offer = offers.remove(id) ?: OfferInfo("poll", claimedAt)
+        val dispatchAt = System.currentTimeMillis()
+        var record = CommandRecord(
+            id = id, kind = command.optString("kind").takeIf { it.isNotBlank() },
+            source = offer.source, status = "received", created_at_ms = offer.atMs,
+            offered_at_ms = offer.atMs, claimed_at_ms = claimedAt
+        )
+        recordSafe { saveRecord(context, record) }
         var decryptMs = 0L
         val enc = command.optJSONObject("enc")
         if (enc == null && RelayCrypto.hasKey(context) &&
             command.optString("kind") != "panic"
         ) {
+            record = record.copy(status = "rejected", error = "plaintext relay command refused (E2E key configured)")
+            recordSafe { saveRecord(context, record) }
             // With an E2E key configured, plaintext relay commands
             // are refused: a database-level injection must not be
             // able to make the phone execute anything. Panic is the
@@ -488,6 +565,8 @@ object RelayClient {
             val plain = RelayCrypto.decrypt(context, enc)
             decryptMs = System.currentTimeMillis() - tDecrypt
             if (plain == null) {
+                record = record.copy(status = "failed", error = "e2e decrypt failed (key missing or wrong)")
+                recordSafe { saveRecord(context, record) }
                 postResult(
                     context, id,
                     JSONObject().put("ok", false)
@@ -508,7 +587,15 @@ object RelayClient {
                 else parsed.put("id", id)
         }
         val lane = laneOf(command)
-        val job = LaneJob(command, id, claimedAt, decryptMs, lane)
+        val snapshot = Sanitizer.sanitize(command, CommandRecordStore.PAYLOAD_CAP_BYTES)
+        record = record.copy(
+            kind = command.optString("kind").takeIf { it.isNotBlank() } ?: record.kind, lane = lane,
+            status = "queued", decrypted_at_ms = System.currentTimeMillis(),
+            spans_ms = JSONObject().put("decrypt", decryptMs), payload = snapshot.value,
+            payload_truncated = snapshot.metadata.truncated
+        )
+        recordSafe { saveRecord(context, record) }
+        val job = LaneJob(command, id, claimedAt, decryptMs, lane, offer.source, offer.atMs, dispatchAt)
         (if (lane == "fast") fastQueue else slowQueue).put(job)
     }
 
@@ -563,6 +650,14 @@ object RelayClient {
                 break
             } ?: continue
             try {
+                val startedAt = System.currentTimeMillis()
+                recordSafe { updateJobRecord(context, job.id) { it.copy(
+                    status = "running", started_at_ms = startedAt,
+                    spans_ms = (it.spans_ms ?: JSONObject())
+                        .put("pickup", (job.dispatchAt - job.offeredAt).coerceAtLeast(0L))
+                        .put("queue", (startedAt - job.claimedAt).coerceAtLeast(0L))
+                        .put("decrypt", job.decryptMs)
+                ) } }
                 val future = execPool.submit(
                     java.util.concurrent.Callable {
                         runExecution(context, job)
@@ -577,6 +672,10 @@ object RelayClient {
                     // errors are normally posted by runExecution);
                     // this guard is the last resort.
                     try {
+                        recordSafe { updateJobRecord(context, job.id) { it.copy(
+                            status = "failed", finished_at_ms = System.currentTimeMillis(),
+                            error = safeRecordError(e)
+                        ) } }
                         postOnce(
                             context, job,
                             JSONObject().put("ok", false)
@@ -594,10 +693,23 @@ object RelayClient {
                 }
             } catch (e: Exception) {
                 status = "error: ${e.message?.take(60)}"
+                recordSafe { updateJobRecord(context, job.id) { it.copy(
+                    status = "failed", finished_at_ms = System.currentTimeMillis(), error = safeRecordError(e)
+                ) } }
             } finally {
                 inFlight.remove(job.id)
             }
         }
+    }
+
+    private fun safeRecordError(e: Exception): String =
+        (e.javaClass.simpleName + (e.message?.let { ": $it" } ?: "")).take(200)
+
+    private inline fun updateJobRecord(
+        context: Context, id: String, transform: (CommandRecord) -> CommandRecord
+    ) {
+        val current = liveRecords[id] ?: CommandRecordStore.get(context, id) ?: return
+        saveRecord(context, transform(current))
     }
 
     /**
@@ -608,13 +720,14 @@ object RelayClient {
     private fun postOnce(
         context: Context, job: LaneJob, result: JSONObject,
         spans: JSONObject?
-    ) {
-        if (!job.posted.compareAndSet(false, true)) return
+    ): Boolean {
+        if (!job.posted.compareAndSet(false, true)) return false
         if (spans != null) {
             postResult(context, job.id, result, spans)
         } else {
             postResult(context, job.id, result)
         }
+        return true
     }
 
     private fun postBudgetResult(context: Context, job: LaneJob) {
@@ -628,16 +741,34 @@ object RelayClient {
             .put("decrypt_ms", job.decryptMs)
             .put("exec_ms", budgetMs(job))
             .put("budget_exceeded", true)
+        val budgetResult = JSONObject().put("ok", false).put("error", "exec budget exceeded")
+        val postStartedAt = System.currentTimeMillis()
+        var posted = false
+        var postError: String? = null
         try {
-            postOnce(
+            posted = postOnce(
                 context, job,
-                JSONObject().put("ok", false)
-                    .put("error", "exec budget exceeded"),
+                budgetResult,
                 spans
             )
         } catch (e: Exception) {
-            // The relay copy expires on its claim TTL; the local
-            // spans still record the outcome.
+            postError = safeRecordError(e)
+        }
+        if (posted || postError != null) {
+            val snap = Sanitizer.sanitize(budgetResult, CommandRecordStore.RESULT_CAP_BYTES)
+            val at = System.currentTimeMillis()
+            recordSafe { updateJobRecord(context, job.id) { it.copy(
+                status = "budget_exceeded", budget_exceeded = true,
+                finished_at_ms = at, returned_at_ms = if (posted) at else null, ok = false,
+                error = postError?.let { "exec budget exceeded; result post failed: $it" },
+                result = snap.value, result_truncated = snap.metadata.truncated,
+                spans_ms = JSONObject()
+                    .put("pickup", (job.dispatchAt - job.offeredAt).coerceAtLeast(0L))
+                    .put("queue", ((it.started_at_ms ?: job.claimedAt) - job.claimedAt).coerceAtLeast(0L))
+                    .put("decrypt", job.decryptMs).put("exec", budgetMs(job))
+                    .put("return", (at - postStartedAt).coerceAtLeast(0L))
+                    .put("total", (at - job.offeredAt).coerceAtLeast(0L))
+            ) } }
         }
         lastSpans = JSONObject(spans.toString())
             .put("post_ms", 0)
@@ -669,9 +800,25 @@ object RelayClient {
                 .put("queue_ms", queueMs)
                 .put("decrypt_ms", job.decryptMs)
                 .put("exec_ms", execMs)
+            val resultSnapshot = Sanitizer.sanitize(result, CommandRecordStore.RESULT_CAP_BYTES)
+            val finishedAt = System.currentTimeMillis()
             val tPost = System.currentTimeMillis()
             try {
-                postOnce(context, job, result, spans)
+                val posted = postOnce(context, job, result, spans)
+                if (posted) {
+                    val returnedAt = System.currentTimeMillis()
+                    recordSafe { updateJobRecord(context, job.id) { it.copy(
+                        status = "done", finished_at_ms = finishedAt, returned_at_ms = returnedAt,
+                        result = resultSnapshot.value, result_truncated = resultSnapshot.metadata.truncated,
+                        ok = result.optBoolean("ok"),
+                        spans_ms = JSONObject()
+                            .put("pickup", (job.dispatchAt - job.offeredAt).coerceAtLeast(0L))
+                            .put("queue", ((it.started_at_ms ?: job.claimedAt) - job.claimedAt).coerceAtLeast(0L))
+                            .put("decrypt", job.decryptMs).put("exec", execMs)
+                            .put("return", (returnedAt - tPost).coerceAtLeast(0L))
+                            .put("total", (returnedAt - job.offeredAt).coerceAtLeast(0L))
+                    ) } }
+                }
             } finally {
                 val postMs = System.currentTimeMillis() - tPost
                 lastSpans = JSONObject(spans.toString())
@@ -704,6 +851,12 @@ object RelayClient {
             }
         } catch (e: Exception) {
             status = "error: ${e.message?.take(60)}"
+            recordSafe { updateJobRecord(context, job.id) { current ->
+                if (current.status == "budget_exceeded") current else current.copy(
+                    status = "failed", finished_at_ms = System.currentTimeMillis(),
+                    error = safeRecordError(e)
+                )
+            } }
         }
         status = "polling"
     }

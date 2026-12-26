@@ -57,6 +57,8 @@ object Panic {
             } catch (e: Exception) {
                 // identity files may be unavailable; ignore
             }
+            CommandRecordStore.clear(app)
+            Audit.clear(app)
             try {
                 Connections.setRelayKey(app, "")
                 Connections.regenerateToken(app)

@@ -36,6 +36,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -146,13 +147,6 @@ class MainActivity : Activity() {
     private lateinit var e2eStateV: TextView
     private lateinit var relayDetail: TextView
     private lateinit var e2eChip: TextView
-    private var lastCmdCard: LinearLayout? = null
-    private lateinit var lastCmdTitle: TextView
-    private lateinit var lastCmdDetail: TextView
-    private lateinit var lastCmdState: TextView
-    private lateinit var executorDetail: TextView
-    private lateinit var executorSpans: TextView
-    private lateinit var executorState: TextView
     private lateinit var relayKeyField: EditText
     @Volatile private var remotePinCode: String? = null
     @Volatile private var remotePinLatch: CountDownLatch? = null
@@ -1457,88 +1451,385 @@ class MainActivity : Activity() {
             stateView = e2eStateV, plain = true
         ) { showE2eSheet() })
 
-        // Last command: the newest audit entry.
-        val lc = card(root, null)
-        lastCmdCard = lc
-        val lcRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        lcRow.addView(iconChip(R.drawable.ic_clock, pink, 38))
-        val lcTexts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            )
-        }
-        lastCmdTitle = TextView(this).apply {
-            text = "Last command"
-            textSize = 14.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(textPrimary)
-        }
-        lcTexts.addView(lastCmdTitle)
-        lastCmdDetail = TextView(this).apply {
-            textSize = 12f
+        // Observability group header: same label style as the More tab's
+        // card titles (SECURITY, PERMISSIONS), above all three cards.
+        root.addView(TextView(this).apply {
+            text = "OBSERVABILITY"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.18f
             setTextColor(textSecondary)
-            setPadding(0, dp(2), 0, 0)
-        }
-        lcTexts.addView(lastCmdDetail)
-        lcRow.addView(lcTexts)
-        lastCmdState = TextView(this).apply {
-            textSize = 12.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        }
-        lcRow.addView(lastCmdState)
-        lc.addView(lcRow)
-        lc.visibility = View.GONE
+            setPadding(dp(4), dp(16), 0, dp(6))
+        })
 
-        // Executor health (observability phase 3): the poll loop's
-        // heartbeat and the newest command's spans, both kept by
-        // RelayClient. Always visible, unlike Last command: an idle
-        // executor still proves it is alive by its last poll.
-        val ec = card(root, null)
-        val ecRow = LinearLayout(this).apply {
+        val obsCard = card(root, null)
+        obsCard.isClickable = true
+        val obsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        ecRow.addView(iconChip(R.drawable.ic_nav_relay, pink, 38))
-        val ecTexts = LinearLayout(this).apply {
+        obsRow.addView(iconChip(R.drawable.ic_file, pink, 38))
+        val obsTexts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             )
         }
-        ecTexts.addView(TextView(this).apply {
-            text = "Executor"
+        obsTexts.addView(TextView(this).apply {
+            text = "Command log"
             textSize = 14.5f
-            typeface = Typeface.create(
-                "sans-serif-medium", Typeface.NORMAL
-            )
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(textPrimary)
         })
-        executorState = TextView(this).apply {
+        obsEntrySubtitle = TextView(this).apply {
+            text = "0 commands · on this phone only"
+            textSize = 12f
+            setTextColor(textSecondary)
+            setPadding(0, dp(2), 0, 0)
+        }
+        obsTexts.addView(obsEntrySubtitle)
+        obsRow.addView(obsTexts)
+        obsCard.addView(obsRow)
+        obsCard.setOnClickListener {
+            it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            showObservabilitySheet()
+        }
+    }
+
+    private var obsEntrySubtitle: TextView? = null
+
+
+    private fun showObservabilitySheet() {
+        val refresh = ImageView(this).apply {
+            setImageResource(R.drawable.ic_refresh)
+            setColorFilter(accent)
+            contentDescription = "Refresh"
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+        }
+        bottomSheet("Observability", headerAction = refresh, fillHeight = true) { sheet ->
+            val scroll = ScrollView(this).apply {
+                isFillViewport = true
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                ).apply { topMargin = dp(8) }
+            }
+            val content = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, 0, 0, dp(18))
+            }
+            scroll.addView(content)
+            sheet.addView(scroll)
+            var shown = 0
+            var exhausted = false
+            var historyRows: LinearLayout? = null
+            var moreButton: TextView? = null
+            lateinit var rebuild: (Boolean) -> Unit
+            val clearHistory = TextView(this).apply {
+                text = "Clear history"
+                textSize = 14f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(red)
+                setPadding(dp(12), dp(16), dp(12), dp(10))
+                isClickable = true
+                setOnClickListener {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    isEnabled = false
+                    thread(name = "bifrost-clear-history-approval") {
+                        val approved = ApprovalGate.await(this@MainActivity, "Clear command history")
+                        runOnUiThread {
+                            if (approved) {
+                                CommandRecordStore.clear(this@MainActivity)
+                                rebuild(true)
+                            }
+                            isEnabled = true
+                        }
+                    }
+                }
+            }
+            rebuild = { reset ->
+                if (reset) {
+                    shown = 0
+                    exhausted = false
+                    content.removeAllViews()
+                    buildObservabilitySummary(content)
+                    buildObservabilityFlow(content)
+                    addSectionTitle(content, "History")
+                    val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                    historyRows = rows
+                    content.addView(rows)
+                }
+                moreButton?.let { content.removeView(it) }
+                val records = CommandRecordStore.list(this, 20, shown)
+                if (records.size < 20) exhausted = true
+                if (shown == 0 && records.isEmpty()) addInfoRow(historyRows!!, "No command records yet")
+                records.forEach { record ->
+                    addRecordRow(historyRows!!, record) { showCommandDetail(record) }
+                }
+                shown += records.size
+                if (!exhausted) {
+                    val more = TextView(this).apply {
+                        text = "Show more"
+                        textSize = 13f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setTextColor(accent)
+                        gravity = Gravity.CENTER
+                        setPadding(0, dp(14), 0, dp(14))
+                        isClickable = true
+                        setOnClickListener {
+                            performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                            rebuild(false)
+                        }
+                    }
+                    moreButton = more
+                    content.addView(more)
+                }
+                content.removeView(clearHistory)
+                content.addView(clearHistory)
+            }
+            refresh.setOnClickListener {
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                rebuild(true)
+            }
+            rebuild(true)
+        }
+    }
+
+    private fun buildObservabilitySummary(root: LinearLayout) {
+        addSectionTitle(root, "Summary")
+        val card = card(root, null)
+        val enabled = RelayClient.isEnabled(this) && RelayClient.status != "off"
+        val (verdict, verdictColor) = when {
+            !enabled -> "Off" to gray
+            RelayClient.healthy() -> "Connected" to green
+            RelayClient.status.startsWith("error") -> "Error" to red
+            else -> "Stalled" to amber
+        }
+        addInfoRow(card, "Executor · $verdict", verdictColor)
+        val socketPoll = when (RelayClient.status) {
+            "socket" -> "Socket connected"
+            "polling" -> "Polling · last ${relativeTime(RelayClient.lastPollOkAt)}"
+            else -> "Relay ${RelayClient.status.ifBlank { "Off" }}"
+        }
+        addInfoRow(card, socketPoll, if (RelayClient.status == "socket") green else textSecondary)
+        val (fast, slow) = RelayClient.queueDepths()
+        val count = CommandRecordStore.size(this)
+        val inFlight = CommandRecordStore.list(this, 200, 0).count {
+            it.status in setOf("received", "queued", "running")
+        }
+        addInfoRow(card, "Fast $fast · Slow $slow · $inFlight in flight")
+        addInfoRow(card, "$count commands stored · on this phone only")
+        if (CommandRecordStore.droppedSnapshots > 0) {
+            addInfoRow(card, "${CommandRecordStore.droppedSnapshots} snapshots dropped", amber)
+        }
+    }
+
+    private fun buildObservabilityFlow(root: LinearLayout) {
+        addSectionTitle(root, "Live flow")
+        val localActive = BridgeService.isRunning()
+        val active = when (RelayClient.status) {
+            "socket" -> "Socket"
+            "polling" -> "Poll"
+            else -> if (localActive) "Local" else "Off"
+        }
+        val connected = RelayClient.isEnabled(this) && RelayClient.status != "off" && RelayClient.healthy()
+        val (verdict, verdictColor) = when {
+            !RelayClient.isEnabled(this) || RelayClient.status == "off" -> "Off" to gray
+            RelayClient.healthy() -> "Connected" to green
+            RelayClient.status.startsWith("error") -> "Error" to red
+            else -> "Stalled" to amber
+        }
+        val (fast, slow) = RelayClient.queueDepths()
+        val records = CommandRecordStore.list(this, 200, 0)
+        val inFlight = records.filter {
+            it.status in setOf("received", "queued", "running")
+        }.take(10)
+        val now = System.currentTimeMillis()
+        val recentFinishedByLane = records.filter { record ->
+            record.status in setOf("done", "failed", "rejected", "post_failed", "budget_exceeded") &&
+                record.finished_at_ms != null && now - record.finished_at_ms <= 15_000L &&
+                (record.lane == "fast" || record.lane == "slow" || record.lane == "local")
+        }.groupBy { it.lane }.mapValues { (_, laneRecords) -> laneRecords.maxOf { it.finished_at_ms ?: 0L } }
+        val fastBusy = inFlight.any { it.lane == "fast" }
+        val slowBusy = inFlight.any { it.lane == "slow" || it.lane == "local" }
+        val fastActive = fastBusy || recentFinishedByLane.containsKey("fast")
+        val slowActive = slowBusy || recentFinishedByLane.containsKey("slow") || recentFinishedByLane.containsKey("local")
+        val flowActive = fastActive || slowActive || inFlight.isNotEmpty()
+        val nodes = mutableListOf(
+            FlowChartView.Node("source", 0, "Source", active, if (connected) green else gray),
+            FlowChartView.Node("intake", 1, "Intake", "decrypt", textSecondary),
+            FlowChartView.Node("lane_fast", 2, "Fast", "depth $fast", if (fast > 0 || fastBusy) accent else gray),
+            FlowChartView.Node("lane_slow", 2, "Slow", "depth $slow · wake here", if (slow > 0 || slowBusy) accent else gray)
+        )
+        if (inFlight.isEmpty()) {
+            nodes.add(FlowChartView.Node("cmd_idle", 3, "Idle", "no commands in flight", gray))
+        } else inFlight.forEach { record ->
+            val status = record.status ?: "received"
+            val lane = record.lane ?: "—"
+            nodes.add(FlowChartView.Node(
+                "cmd_${record.id}", 3, record.kind ?: "Command",
+                "$lane · $status · ${recordAgeSeconds(record)}s",
+                when (status) { "running" -> green; "queued" -> amber; else -> gray }
+            ))
+        }
+        nodes.add(FlowChartView.Node("executor", 4, "Executor", verdict, verdictColor))
+        val links = mutableListOf(
+            FlowChartView.Link("source", "intake", flowActive),
+            FlowChartView.Link("intake", "lane_fast", fastActive),
+            FlowChartView.Link("intake", "lane_slow", slowActive)
+        )
+        if (inFlight.isEmpty()) {
+            links += FlowChartView.Link("lane_fast", "cmd_idle", false)
+            links += FlowChartView.Link("lane_slow", "cmd_idle", false)
+            links += FlowChartView.Link("cmd_idle", "executor", false)
+        } else inFlight.forEach { record ->
+            val commandId = "cmd_${record.id}"
+            val laneId = if (record.lane == "fast") "lane_fast" else "lane_slow"
+            links += FlowChartView.Link(laneId, commandId, true)
+            links += FlowChartView.Link(commandId, "executor", true)
+        }
+        val chart = FlowChartView(this).apply {
+            setModel(nodes, links)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320))
+        }
+        root.addView(chart)
+    }
+
+    private fun addSectionTitle(root: LinearLayout, title: String) {
+        root.addView(TextView(this).apply {
+            text = title
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(textPrimary)
+            setPadding(0, dp(16), 0, dp(8))
+        })
+    }
+
+    private fun addInfoRow(root: LinearLayout, text: String, color: Int = textSecondary, indent: Int = 0) {
+        root.addView(TextView(this).apply {
+            this.text = text
             textSize = 12.5f
-            typeface = Typeface.create(
-                "sans-serif-medium", Typeface.NORMAL
-            )
-            setPadding(0, dp(2), 0, 0)
+            setTextColor(color)
+            setPadding(indent, dp(4), 0, dp(4))
+        })
+    }
+
+    private fun addRecordRow(root: LinearLayout, record: CommandRecord, click: () -> Unit) {
+        val row = commandRowView(record, false)
+        row.isClickable = true
+        row.setOnClickListener {
+            it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            click()
         }
-        ecTexts.addView(executorState)
-        executorDetail = TextView(this).apply {
-            textSize = 12f
-            setTextColor(textSecondary)
-            setPadding(0, dp(2), 0, 0)
+        root.addView(row)
+    }
+
+    private fun commandRowView(record: CommandRecord, live: Boolean): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(cardFill); cornerRadius = dp(12).toFloat(); setStroke(dp(1), cardStroke)
+            }
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            }
         }
-        ecTexts.addView(executorDetail)
-        executorSpans = TextView(this).apply {
-            textSize = 12f
-            setTextColor(textSecondary)
-            setPadding(0, dp(2), 0, 0)
+        val status = record.status?.replace('_', ' ')?.replaceFirstChar { it.uppercase() } ?: "—"
+        val color = commandStatusColor(record.status)
+        val ms = spanValue(record, "total") ?: record.spans_ms?.let { obj ->
+            obj.keys().asSequence().mapNotNull { obj.optLong(it).takeIf { v -> obj.has(it) } }.maxOrNull()
         }
-        ecTexts.addView(executorSpans)
-        ecRow.addView(ecTexts)
-        ec.addView(ecRow)
+        val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        line.addView(TextView(this).apply {
+            text = record.kind ?: "Command"; textSize = 13.5f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary); layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        line.addView(TextView(this).apply { text = status; textSize = 12f; setTextColor(color) })
+        row.addView(line)
+        val clock = record.created_at_ms?.let { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(it)) } ?: "—"
+        val meta = if (live) listOf(record.source ?: "—", record.lane ?: "—", status, "${recordAgeSeconds(record)} s")
+            else listOf(record.lane ?: "—", ms?.let { "$it ms" } ?: "—", clock)
+        addInfoRow(row, meta.joinToString(" · "))
+        return row
+    }
+
+    private fun commandStatusColor(status: String?): Int = when (status) {
+        "done" -> green
+        "failed", "rejected", "post_failed", "expired" -> red
+        "budget_exceeded" -> amber
+        "running", "queued", "received", "decrypting" -> amber
+        else -> textSecondary
+    }
+
+    private fun spanValue(record: CommandRecord, key: String): Long? = record.spans_ms?.let {
+        if (it.has(key) && !it.isNull(key)) it.optLong(key) else null
+    }
+
+    private fun recordAgeSeconds(record: CommandRecord): Long {
+        val at = record.offered_at_ms ?: record.created_at_ms ?: System.currentTimeMillis()
+        return ((System.currentTimeMillis() - at).coerceAtLeast(0) / 1000)
+    }
+
+    private fun relativeTime(at: Long): String = if (at <= 0) "never" else "${((System.currentTimeMillis() - at).coerceAtLeast(0) / 1000)} s ago"
+
+    private fun showCommandDetail(record: CommandRecord) {
+        bottomSheet(record.kind ?: "Command", fillHeight = true) { sheet ->
+            val scroll = ScrollView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+                )
+            }
+            val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(10), 0, dp(14)) }
+            scroll.addView(body); sheet.addView(scroll)
+            val detail = card(body, null)
+            addInfoRow(detail, "Status · ${record.status ?: "—"}", commandStatusColor(record.status))
+            addInfoRow(detail, "Source · ${record.source ?: "—"} · Lane · ${record.lane ?: "—"}")
+            addSectionTitle(detail, "Timing · ms")
+            listOf("pickup", "queue", "decrypt", "exec", "return", "total").forEach { key ->
+                addInfoRow(detail, "$key · ${spanValue(record, key)?.toString() ?: "—"}")
+            }
+            addSectionTitle(detail, "Timestamps")
+            listOf("created" to record.created_at_ms, "offered" to record.offered_at_ms, "claimed" to record.claimed_at_ms,
+                "decrypted" to record.decrypted_at_ms, "started" to record.started_at_ms, "finished" to record.finished_at_ms,
+                "returned" to record.returned_at_ms).forEach { (name, at) ->
+                val value = at?.let { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(it)) } ?: "—"
+                addInfoRow(detail, "$name · $value")
+            }
+            if (!record.error.isNullOrBlank()) addInfoRow(detail, "Error · ${record.error}", red)
+            if (record.budget_exceeded) addInfoRow(detail, "Budget exceeded", amber)
+            addRevealSection(body, "Payload", record.payload, record.payload_truncated)
+            addRevealSection(body, "Result", record.result, record.result_truncated)
+        }
+    }
+
+    private fun addRevealSection(root: LinearLayout, title: String, json: JSONObject?, truncated: Boolean) {
+        addSectionTitle(root, title)
+        val box = card(root, null)
+        if (json == null) {
+            addInfoRow(box, "Not stored")
+            if (truncated) addInfoRow(box, "Content was truncated or omitted", amber)
+            return
+        }
+        val toggle = TextView(this).apply {
+            text = "Hidden · tap to reveal"
+            textSize = 13f; setTextColor(accent); setPadding(0, dp(4), 0, dp(8)); isClickable = true
+        }
+        val caption = TextView(this).apply { text = "On this phone only"; textSize = 11f; setTextColor(textSecondary) }
+        val data = TextView(this).apply { textSize = 12f; setTextColor(textPrimary); visibility = View.GONE; setTextIsSelectable(true); typeface = Typeface.MONOSPACE }
+        toggle.setOnClickListener {
+            it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            val reveal = data.visibility != View.VISIBLE
+            data.visibility = if (reveal) View.VISIBLE else View.GONE
+            toggle.text = if (reveal) "Tap to hide" else "Hidden · tap to reveal"
+            if (reveal) data.text = json.toString(2)
+        }
+        box.addView(toggle); box.addView(caption); box.addView(data)
+        if (truncated) addInfoRow(box, "Some content was truncated or omitted", amber)
     }
 
     /** The bridge token, behind its Relay row. */
@@ -2995,6 +3286,7 @@ class MainActivity : Activity() {
         title: String,
         onDismissExtra: (() -> Unit)? = null,
         headerAction: View? = null,
+        fillHeight: Boolean = false,
         build: (LinearLayout) -> Unit
     ): Dialog {
         val dialog = Dialog(this)
@@ -3095,11 +3387,26 @@ class MainActivity : Activity() {
         sheet.isClickable = true
         backdrop.addView(
             sheet,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM
-            )
+            if (fillHeight) {
+                // Fill the window between a 6% top gap and the
+                // nav-bar margin the insets listener applies. An
+                // absolute pixel height overflowed the window once
+                // the margin was added and clipped the grab strip
+                // off the top (Luis, 2026-12-26).
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.BOTTOM
+                ).apply {
+                    topMargin = (resources.displayMetrics.heightPixels * 0.06f).toInt()
+                }
+            } else {
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM
+                )
+            }
         )
         backdrop.setOnClickListener { dialog.dismiss() }
         // Keep the panel clear of the navigation bar: the
@@ -5053,96 +5360,7 @@ ImageView(this).apply {
             e2eStateV.text = if (hasKey) "On device" else "Not set"
             e2eStateV.setTextColor(if (hasKey) green else amber)
         }
-        if (::lastCmdTitle.isInitialized) {
-            val entries = Audit.list(this, 1).optJSONArray("entries")
-            val last = if (entries != null && entries.length() > 0) entries.optJSONObject(0) else null
-            if (last == null) {
-                lastCmdCard?.visibility = View.GONE
-            } else {
-                lastCmdCard?.visibility = View.VISIBLE
-                lastCmdTitle.text = "Last command"
-                val atMs = last.optLong("at", 0L)
-                val whenStr = if (atMs > 0L) java.text.SimpleDateFormat(
-                    "HH:mm:ss", java.util.Locale.getDefault()
-                ).format(java.util.Date(atMs)) else ""
-                lastCmdDetail.text = listOf(
-                    last.optString("label").ifBlank { "Command" },
-                    last.optString("transport"), whenStr
-                ).filter { it.isNotBlank() }.joinToString(" \u00b7 ")
-                val okCmd = last.optBoolean("ok", false)
-                lastCmdState.text = if (okCmd) "OK" else "Failed"
-                lastCmdState.setTextColor(if (okCmd) green else red)
-            }
-        }
-        if (::executorDetail.isInitialized) {
-            if (::executorState.isInitialized) {
-                // The executor's health as one verdict line:
-                // until now the card showed three clock times
-                // and the reader had to do the math. The
-                // verdict comes from RelayClient.healthy(),
-                // the same fact the stall watchdog uses.
-                val nowMs = System.currentTimeMillis()
-                val pollAt = RelayClient.lastPollOkAt
-                val ageMs = if (pollAt > 0L) {
-                    nowMs - pollAt
-                } else {
-                    -1L
-                }
-                val ageText = when {
-                    ageMs < 0L -> "no poll yet"
-                    ageMs < 60_000L ->
-                        "poll ${ageMs / 1000} s ago"
-                    ageMs < 3_600_000L ->
-                        "poll ${ageMs / 60_000} min ago"
-                    else -> "poll ${ageMs / 3_600_000} h ago"
-                }
-                val flying = RelayClient.inFlightCount()
-                val flightText = if (flying > 0) {
-                    "$flying in flight"
-                } else {
-                    "idle"
-                }
-                val (word, color) = when {
-                    !RelayClient.isEnabled(this) ||
-                        RelayClient.status == "off" ->
-                        "Off" to gray
-                    RelayClient.healthy() ->
-                        "Connected" to green
-                    RelayClient.status.startsWith("error") ->
-                        "Error" to red
-                    else -> "Stalled" to amber
-                }
-                executorState.text =
-                    listOf(word, ageText, flightText)
-                        .joinToString(" · ")
-                executorState.setTextColor(color)
-            }
-            fun hhmmss(ms: Long): String = if (ms > 0L) {
-                java.text.SimpleDateFormat(
-                    "HH:mm:ss", java.util.Locale.getDefault()
-                ).format(java.util.Date(ms))
-            } else {
-                "\u2014"
-            }
-            executorDetail.text = listOf(
-                "Poll ${hhmmss(RelayClient.lastPollOkAt)}",
-                "Claim ${hhmmss(RelayClient.lastClaimAt)}",
-                "Result ${hhmmss(RelayClient.lastResultAt)}"
-            ).joinToString(" \u00b7 ")
-            val sp = RelayClient.lastSpans
-            executorSpans.text = if (sp == null) {
-                "No relay command executed yet"
-            } else {
-                listOf(
-                    sp.optString("kind").ifBlank { "command" },
-                    "total ${sp.optLong("total_ms")} ms",
-                    "queue ${sp.optLong("queue_ms")}",
-                    "decrypt ${sp.optLong("decrypt_ms")}",
-                    "exec ${sp.optLong("exec_ms")}",
-                    "post ${sp.optLong("post_ms")}"
-                ).joinToString(" \u00b7 ")
-            }
-        }
+        obsEntrySubtitle?.text = "${CommandRecordStore.size(this)} commands · on this phone only"
         if (::relayAddress.isInitialized) {
             val url = Connections.relayUrl(this)
             if (url.isBlank()) {

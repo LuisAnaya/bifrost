@@ -34,6 +34,7 @@ class BridgeService : Service() {
             ActivityState.tick(applicationContext)
             Automation.tick(applicationContext)
             RelayClient.restartIfStalled(applicationContext)
+            RelayClient.reconcileRecords(applicationContext)
             BleClient.tick()
             LinkRestore.pulse(applicationContext, "watchdog")
             watchdogHandler.postDelayed(this, 15_000)
@@ -63,6 +64,7 @@ class BridgeService : Service() {
 
     private fun startFull() {
         AdbIdentity.init(this)
+        RelayClient.reconcileRecords(applicationContext, forceAll = true)
         if (server == null) {
             server = BridgeServer(applicationContext)
         }

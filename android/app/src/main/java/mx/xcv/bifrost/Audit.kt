@@ -23,6 +23,16 @@ object Audit {
     private fun file(context: Context): File =
         File(context.filesDir, "audit.jsonl")
 
+    fun clear(context: Context) {
+        try {
+            synchronized(lock) {
+                file(context).delete()
+            }
+        } catch (e: Exception) {
+            // Clearing the audit log must never break the caller.
+        }
+    }
+
     fun record(
         context: Context, transport: String, label: String, ok: Boolean
     ) {
@@ -86,11 +96,7 @@ object Audit {
         return when (body.optString("action")) {
             "list" -> list(context, body.optInt("limit", 50))
             "clear" -> {
-                try {
-                    file(context).delete()
-                } catch (e: Exception) {
-                    // Already gone.
-                }
+                clear(context)
                 JSONObject().put("ok", true)
             }
             else -> Actions.fail(
