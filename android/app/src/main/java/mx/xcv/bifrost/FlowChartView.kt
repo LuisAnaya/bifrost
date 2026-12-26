@@ -15,6 +15,8 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.ceil
+import kotlin.math.floor
 
 class FlowChartView(context: Context) : View(context) {
     data class Node(val id: String, val column: Int, val title: String, val detail: String, val dotColor: Int)
@@ -33,6 +35,7 @@ class FlowChartView(context: Context) : View(context) {
     private var offsetX = 0f
     private var offsetY = 0f
     private var initialized = false
+    private var userInteracted = false
     private var shown = true
     private var animating = false
     private val handler = Handler(Looper.getMainLooper())
@@ -47,6 +50,7 @@ class FlowChartView(context: Context) : View(context) {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             val old = scale
             scale = (scale * detector.scaleFactor).coerceIn(0.5f, 1.5f)
+            userInteracted = true
             val factor = scale / old
             offsetX = detector.focusX - (detector.focusX - offsetX) * factor
             offsetY = detector.focusY - (detector.focusY - offsetY) * factor
@@ -86,6 +90,10 @@ class FlowChartView(context: Context) : View(context) {
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(42, 52, 68)
+        alpha = 160
+    }
     private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(234, 242, 250); textSize = 13f * resources.displayMetrics.scaledDensity
         typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
@@ -103,7 +111,7 @@ class FlowChartView(context: Context) : View(context) {
         val rows = max(1, counts.maxOrNull() ?: 1)
         contentW = 4f * pitchX + nodeW
         contentH = (rows - 1) * pitchY + nodeH
-        initialized = false
+        if (!userInteracted && width > 0 && height > 0) initializeOffsets()
         syncAnimation()
         invalidate()
     }
@@ -132,9 +140,15 @@ class FlowChartView(context: Context) : View(context) {
     }
 
     private fun initializeOffsets() {
+        if (width <= 0 || height <= 0) return
         offsetX = if (contentW * scale <= width) (width - contentW * scale) / 2f else 8f * density
         offsetY = if (contentH * scale <= height) (height - contentH * scale) / 2f else 8f * density
         clampOffsets(); initialized = true
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) initializeOffsets()
     }
 
     private fun clampOffsets() {
@@ -156,7 +170,29 @@ class FlowChartView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (!initialized) initializeOffsets()
+        val contentLeft = offsetX
+        val contentTop = offsetY
+        val contentRight = offsetX + contentW * scale
+        val contentBottom = offsetY + contentH * scale
+        if (contentRight <= 0f || contentBottom <= 0f || contentLeft >= width || contentTop >= height) {
+            initializeOffsets()
+        }
         canvas.save(); canvas.translate(offsetX, offsetY); canvas.scale(scale, scale)
+        val visibleLeft = (0f - offsetX) / scale
+        val visibleTop = (0f - offsetY) / scale
+        val visibleRight = (width.toFloat() - offsetX) / scale
+        val visibleBottom = (height.toFloat() - offsetY) / scale
+        val spacing = 24f * density
+        val firstGridX = ceil(visibleLeft / spacing).toInt()
+        val lastGridX = floor(visibleRight / spacing).toInt()
+        val firstGridY = ceil(visibleTop / spacing).toInt()
+        val lastGridY = floor(visibleBottom / spacing).toInt()
+        for (gx in firstGridX..lastGridX) {
+            val x = gx * spacing
+            for (gy in firstGridY..lastGridY) {
+                canvas.drawCircle(x, gy * spacing, 1.2f * density, gridPaint)
+            }
+        }
         val bounds = nodes.mapIndexed { i, n -> n.id to nodeBounds(n, i, 0) }.toMap()
         val now = SystemClock.uptimeMillis()
         links.forEachIndexed { index, link ->
@@ -235,7 +271,10 @@ class FlowChartView(context: Context) : View(context) {
                 recenterDown = inRecenterButton(event.x, event.y); touchMoved = false
             }
             MotionEvent.ACTION_MOVE -> if (dragging && !scaleDetector.isInProgress) {
-                if (kotlin.math.hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()) > 4f * density) touchMoved = true
+                if (kotlin.math.hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()) > 4f * density) {
+                    touchMoved = true
+                    userInteracted = true
+                }
                 offsetX += event.x - lastX; offsetY += event.y - lastY; clampOffsets(); invalidate()
                 lastX = event.x; lastY = event.y
             } else { lastX = event.x; lastY = event.y }

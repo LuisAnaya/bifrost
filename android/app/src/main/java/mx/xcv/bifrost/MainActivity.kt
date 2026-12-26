@@ -147,10 +147,6 @@ class MainActivity : Activity() {
     private lateinit var e2eStateV: TextView
     private lateinit var relayDetail: TextView
     private lateinit var e2eChip: TextView
-    private var lastCmdCard: LinearLayout? = null
-    private lateinit var lastCmdTitle: TextView
-    private lateinit var lastCmdDetail: TextView
-    private lateinit var lastCmdState: TextView
     private lateinit var executorDetail: TextView
     private lateinit var executorSpans: TextView
     private lateinit var executorState: TextView
@@ -1469,46 +1465,9 @@ class MainActivity : Activity() {
             setPadding(dp(4), dp(16), 0, dp(6))
         })
 
-        // Last command: the newest audit entry.
-        val lc = card(root, null)
-        lastCmdCard = lc
-        val lcRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        lcRow.addView(iconChip(R.drawable.ic_clock, pink, 38))
-        val lcTexts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            )
-        }
-        lastCmdTitle = TextView(this).apply {
-            text = "Last command"
-            textSize = 14.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(textPrimary)
-        }
-        lcTexts.addView(lastCmdTitle)
-        lastCmdDetail = TextView(this).apply {
-            textSize = 12f
-            setTextColor(textSecondary)
-            setPadding(0, dp(2), 0, 0)
-        }
-        lcTexts.addView(lastCmdDetail)
-        lcRow.addView(lcTexts)
-        lastCmdState = TextView(this).apply {
-            textSize = 12.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        }
-        lcRow.addView(lastCmdState)
-        lc.addView(lcRow)
-        lc.visibility = View.GONE
-
         // Executor health (observability phase 3): the poll loop's
         // heartbeat and the newest command's spans, both kept by
-        // RelayClient. Always visible, unlike Last command: an idle
-        // executor still proves it is alive by its last poll.
+        // RelayClient. An idle executor still proves it is alive by its last poll.
         val ec = card(root, null)
         val ecRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1868,10 +1827,11 @@ class MainActivity : Activity() {
     private fun relativeTime(at: Long): String = if (at <= 0) "never" else "${((System.currentTimeMillis() - at).coerceAtLeast(0) / 1000)} s ago"
 
     private fun showCommandDetail(record: CommandRecord) {
-        bottomSheet(record.kind ?: "Command") { sheet ->
+        bottomSheet(record.kind ?: "Command", fillHeight = true) { sheet ->
             val scroll = ScrollView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(-1,
-                    (resources.displayMetrics.heightPixels - dp(150)).coerceAtLeast(dp(320)))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+                )
             }
             val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(10), 0, dp(14)) }
             scroll.addView(body); sheet.addView(scroll)
@@ -5437,46 +5397,6 @@ ImageView(this).apply {
             val hasKey = RelayCrypto.hasKey(this)
             e2eStateV.text = if (hasKey) "On device" else "Not set"
             e2eStateV.setTextColor(if (hasKey) green else amber)
-        }
-        if (::lastCmdTitle.isInitialized) {
-            val newest = CommandRecordStore.list(this, 1, 0).firstOrNull()
-            val entries = if (newest == null) Audit.list(this, 1).optJSONArray("entries") else null
-            val last = if (entries != null && entries.length() > 0) entries.optJSONObject(0) else null
-            if (newest == null && last == null) {
-                lastCmdCard?.visibility = View.GONE
-            } else {
-                lastCmdCard?.visibility = View.VISIBLE
-                lastCmdTitle.text = "Last command"
-                if (newest != null) {
-                    val atMs = newest.created_at_ms ?: newest.offered_at_ms ?: 0L
-                    val total = spanValue(newest, "total")?.let { "$it ms" } ?: "—"
-                    lastCmdDetail.text = listOf(newest.kind ?: "Command", total, relativeTime(atMs))
-                        .joinToString(" · ")
-                    lastCmdState.text = newest.status?.replace('_', ' ')?.replaceFirstChar { it.uppercase() } ?: "—"
-                    lastCmdState.setTextColor(commandStatusColor(newest.status))
-                    lastCmdCard?.setOnClickListener {
-                        it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-                        showCommandDetail(newest)
-                    }
-                } else {
-                    val audit = last!!
-                    val atMs = audit.optLong("at", 0L)
-                    val whenStr = if (atMs > 0L) java.text.SimpleDateFormat(
-                        "HH:mm:ss", java.util.Locale.getDefault()
-                    ).format(java.util.Date(atMs)) else ""
-                    lastCmdDetail.text = listOf(
-                        audit.optString("label").ifBlank { "Command" },
-                        audit.optString("transport"), whenStr
-                    ).filter { it.isNotBlank() }.joinToString(" · ")
-                    val okCmd = audit.optBoolean("ok", false)
-                    lastCmdState.text = if (okCmd) "OK" else "Failed"
-                    lastCmdState.setTextColor(if (okCmd) green else red)
-                    lastCmdCard?.setOnClickListener {
-                        it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-                        showObservabilitySheet()
-                    }
-                }
-            }
         }
         obsEntrySubtitle?.text = "${CommandRecordStore.size(this)} commands · on this phone only"
         if (::executorDetail.isInitialized) {
