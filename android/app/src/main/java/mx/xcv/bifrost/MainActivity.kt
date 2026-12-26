@@ -3436,15 +3436,26 @@ class MainActivity : Activity() {
         sheet.isClickable = true
         backdrop.addView(
             sheet,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                if (fillHeight) {
-                    (resources.displayMetrics.heightPixels * 0.94f).toInt()
-                } else {
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                },
-                Gravity.BOTTOM
-            )
+            if (fillHeight) {
+                // Fill the window between a 6% top gap and the
+                // nav-bar margin the insets listener applies. An
+                // absolute pixel height overflowed the window once
+                // the margin was added and clipped the grab strip
+                // off the top (Luis, 2026-12-26).
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.BOTTOM
+                ).apply {
+                    topMargin = (resources.displayMetrics.heightPixels * 0.06f).toInt()
+                }
+            } else {
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM
+                )
+            }
         )
         backdrop.setOnClickListener { dialog.dismiss() }
         // Keep the panel clear of the navigation bar: the
