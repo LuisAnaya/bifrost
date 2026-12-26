@@ -1458,6 +1458,17 @@ class MainActivity : Activity() {
             stateView = e2eStateV, plain = true
         ) { showE2eSheet() })
 
+        // Observability group header: same label style as the More tab's
+        // card titles (SECURITY, PERMISSIONS), above all three cards.
+        root.addView(TextView(this).apply {
+            text = "OBSERVABILITY"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.18f
+            setTextColor(textSecondary)
+            setPadding(dp(4), dp(16), 0, dp(6))
+        })
+
         // Last command: the newest audit entry.
         val lc = card(root, null)
         lastCmdCard = lc
@@ -1540,15 +1551,6 @@ class MainActivity : Activity() {
         ecTexts.addView(executorSpans)
         ecRow.addView(ecTexts)
         ec.addView(ecRow)
-
-        root.addView(TextView(this).apply {
-            text = "Observability"
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.18f
-            setTextColor(textSecondary)
-            setPadding(dp(4), dp(16), 0, dp(6))
-        })
 
         val obsCard = card(root, null)
         obsCard.isClickable = true
