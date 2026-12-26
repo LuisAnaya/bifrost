@@ -1760,7 +1760,7 @@ class MainActivity : Activity() {
 
     private fun commandStatusColor(status: String?): Int = when (status) {
         "done" -> green
-        "failed", "rejected", "post_failed" -> red
+        "failed", "rejected", "post_failed", "expired" -> red
         "budget_exceeded" -> amber
         "running", "queued", "received", "decrypting" -> amber
         else -> textSecondary
