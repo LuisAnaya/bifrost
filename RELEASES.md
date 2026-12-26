@@ -1,4 +1,16 @@
-## 1.36.33 — 2026-12-24 (current)
+## 1.36.34 — 2026-12-26 (current)
+
+The Relay tab gains an on-device command log. Every command the bridge runs, whether it arrives over the relay or the local HTTP interface, is recorded on the phone with sanitized, size-capped snapshots of its payload and result. The log opens from the Command log entry in the Relay tab: a flow view of the pipeline (Source, Intake, Lanes, Commands), per-command detail with timing segments and the decrypted payload and result masked until tapped to reveal (decrypted data never leaves the phone; the relay still carries metadata only), and a Clear history action that also wipes the legacy audit file. A panic now wipes the command records too. Records reconcile themselves: a command left in a non-terminal state past its lane budget is marked Expired instead of showing Running forever, and a budget-exceeded record is now saved even when posting its result to the relay fails.
+
+**Download:** [bifrost-1.36.34.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.34/bifrost-1.36.34.apk)
+**SHA-256:** c52f61227461a836650cc779f924b828fab0ae856af09194f3b86c9b13293f6c
+**Signing:** bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e
+
+versionCode: 172
+versionName: 1.36.34
+commit: 405f00b
+
+## 1.36.33 — 2026-12-24
 
 Version-only release: the code is exactly 1.36.32, including the serial Cast-doorbell-first TV wake. The version code moves to 171, past the pr-88 test build (170), so devices that installed that test build can return to the stable channel by installing this release over it, with no uninstall and no loss of pairings or settings.
 
