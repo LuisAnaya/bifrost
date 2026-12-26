@@ -1541,39 +1541,66 @@ class MainActivity : Activity() {
         ecRow.addView(ecTexts)
         ec.addView(ecRow)
 
+        root.addView(TextView(this).apply {
+            text = "Observability"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.18f
+            setTextColor(textSecondary)
+            setPadding(dp(4), dp(16), 0, dp(6))
+        })
+
         val obsCard = card(root, null)
         obsCard.isClickable = true
+        val obsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        obsRow.addView(iconChip(R.drawable.ic_file, pink, 38))
+        val obsTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        obsTexts.addView(TextView(this).apply {
+            text = "Command log"
+            textSize = 14.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(textPrimary)
+        })
         obsEntrySubtitle = TextView(this).apply {
             text = "0 commands · on this phone only"
             textSize = 12f
             setTextColor(textSecondary)
+            setPadding(0, dp(2), 0, 0)
         }
-        obsCard.addView(actionRow(
-            icon = R.drawable.ic_info,
-            title = "Observability",
-            subtitleView = obsEntrySubtitle,
-            plain = true
-        ) { showObservabilitySheet() })
+        obsTexts.addView(obsEntrySubtitle)
+        obsRow.addView(obsTexts)
+        obsCard.addView(obsRow)
+        obsCard.setOnClickListener { showObservabilitySheet() }
     }
 
     private var obsEntrySubtitle: TextView? = null
 
 
     private fun showObservabilitySheet() {
-        val refresh = TextView(this).apply {
-            text = "Refresh"
-            textSize = 13f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(accent)
-            setPadding(dp(12), dp(8), 0, dp(8))
+        val refresh = ImageView(this).apply {
+            setImageResource(R.drawable.ic_refresh)
+            setColorFilter(accent)
+            contentDescription = "Refresh"
             isClickable = true
+            isFocusable = true
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
         }
-        bottomSheet("Observability", headerAction = refresh) { sheet ->
+        bottomSheet("Observability", headerAction = refresh, fillHeight = true) { sheet ->
             val scroll = ScrollView(this).apply {
                 isFillViewport = true
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    (resources.displayMetrics.heightPixels - dp(150)).coerceAtLeast(dp(320))
+                    0,
+                    1f
                 ).apply { topMargin = dp(8) }
             }
             val content = LinearLayout(this).apply {
@@ -1681,33 +1708,73 @@ class MainActivity : Activity() {
 
     private fun buildObservabilityFlow(root: LinearLayout) {
         addSectionTitle(root, "Live flow")
-        val card = card(root, null)
         val localActive = BridgeService.isRunning()
         val active = when (RelayClient.status) {
             "socket" -> "Socket"
             "polling" -> "Poll"
-            else -> if (localActive) "Local" else ""
+            else -> if (localActive) "Local" else "Off"
         }
-        listOf("Socket", "Poll", "Local").forEach { source ->
-            addInfoRow(card, "Source · $source", if (source == active) green else textSecondary)
+        val connected = RelayClient.isEnabled(this) && RelayClient.status != "off" && RelayClient.healthy()
+        val (verdict, verdictColor) = when {
+            !RelayClient.isEnabled(this) || RelayClient.status == "off" -> "Off" to gray
+            RelayClient.healthy() -> "Connected" to green
+            RelayClient.status.startsWith("error") -> "Error" to red
+            else -> "Stalled" to amber
         }
-        addInfoRow(card, "Intake · decrypt")
         val (fast, slow) = RelayClient.queueDepths()
-        addInfoRow(card, "Lanes")
-        addInfoRow(card, "Fast · depth $fast", textPrimary, dp(12))
-        addInfoRow(card, "Slow · depth $slow", textPrimary, dp(12))
-        addInfoRow(card, "wake runs here · 300 s budget", textSecondary, dp(24))
-        val inFlight = CommandRecordStore.list(this, 200, 0).filter {
+        val records = CommandRecordStore.list(this, 200, 0)
+        val inFlight = records.filter {
             it.status in setOf("received", "queued", "running")
         }.take(10)
+        val now = System.currentTimeMillis()
+        val recentFinishedByLane = records.filter { record ->
+            record.status in setOf("done", "failed", "rejected", "post_failed", "budget_exceeded") &&
+                record.finished_at_ms != null && now - record.finished_at_ms <= 15_000L &&
+                (record.lane == "fast" || record.lane == "slow" || record.lane == "local")
+        }.groupBy { it.lane }.mapValues { (_, laneRecords) -> laneRecords.maxOf { it.finished_at_ms ?: 0L } }
+        val fastBusy = inFlight.any { it.lane == "fast" }
+        val slowBusy = inFlight.any { it.lane == "slow" || it.lane == "local" }
+        val fastActive = fastBusy || recentFinishedByLane.containsKey("fast")
+        val slowActive = slowBusy || recentFinishedByLane.containsKey("slow") || recentFinishedByLane.containsKey("local")
+        val flowActive = fastActive || slowActive || inFlight.isNotEmpty()
+        val nodes = mutableListOf(
+            FlowChartView.Node("source", 0, "Source", active, if (connected) green else gray),
+            FlowChartView.Node("intake", 1, "Intake", "decrypt", textSecondary),
+            FlowChartView.Node("lane_fast", 2, "Fast", "depth $fast", if (fast > 0 || fastBusy) accent else gray),
+            FlowChartView.Node("lane_slow", 2, "Slow", "depth $slow · wake here", if (slow > 0 || slowBusy) accent else gray)
+        )
         if (inFlight.isEmpty()) {
-            addInfoRow(card, "idle", textSecondary, dp(12))
+            nodes.add(FlowChartView.Node("cmd_idle", 3, "Idle", "no commands in flight", gray))
         } else inFlight.forEach { record ->
-            val row = commandRowView(record, true)
-            row.setPadding(dp(12), dp(8), dp(12), dp(8))
-            row.setOnClickListener { showCommandDetail(record) }
-            card.addView(row)
+            val status = record.status ?: "received"
+            val lane = record.lane ?: "—"
+            nodes.add(FlowChartView.Node(
+                "cmd_${record.id}", 3, record.kind ?: "Command",
+                "$lane · $status · ${recordAgeSeconds(record)}s",
+                when (status) { "running" -> green; "queued" -> amber; else -> gray }
+            ))
         }
+        nodes.add(FlowChartView.Node("executor", 4, "Executor", verdict, verdictColor))
+        val links = mutableListOf(
+            FlowChartView.Link("source", "intake", flowActive),
+            FlowChartView.Link("intake", "lane_fast", fastActive),
+            FlowChartView.Link("intake", "lane_slow", slowActive)
+        )
+        if (inFlight.isEmpty()) {
+            links += FlowChartView.Link("lane_fast", "cmd_idle", false)
+            links += FlowChartView.Link("lane_slow", "cmd_idle", false)
+            links += FlowChartView.Link("cmd_idle", "executor", false)
+        } else inFlight.forEach { record ->
+            val commandId = "cmd_${record.id}"
+            val laneId = if (record.lane == "fast") "lane_fast" else "lane_slow"
+            links += FlowChartView.Link(laneId, commandId, true)
+            links += FlowChartView.Link(commandId, "executor", true)
+        }
+        val chart = FlowChartView(this).apply {
+            setModel(nodes, links)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320))
+        }
+        root.addView(chart)
     }
 
     private fun addSectionTitle(root: LinearLayout, title: String) {
@@ -3292,6 +3359,7 @@ class MainActivity : Activity() {
         title: String,
         onDismissExtra: (() -> Unit)? = null,
         headerAction: View? = null,
+        fillHeight: Boolean = false,
         build: (LinearLayout) -> Unit
     ): Dialog {
         val dialog = Dialog(this)
@@ -3394,7 +3462,11 @@ class MainActivity : Activity() {
             sheet,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                if (fillHeight) {
+                    (resources.displayMetrics.heightPixels * 0.94f).toInt()
+                } else {
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                },
                 Gravity.BOTTOM
             )
         )
