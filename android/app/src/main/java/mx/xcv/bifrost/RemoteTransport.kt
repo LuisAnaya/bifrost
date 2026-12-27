@@ -19,6 +19,7 @@ import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.security.cert.CertificateException
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.interfaces.RSAPublicKey
 import java.util.Date
@@ -95,6 +96,7 @@ object RemoteTransport {
                         }
                         e.apply()
                     }
+                    legacy.edit().clear().apply()
                 }
             }
             migrationDone = true
@@ -275,7 +277,7 @@ object RemoteTransport {
 
     private fun generateKeyMaterial(): KeyMaterial {
         val kpg = KeyPairGenerator.getInstance("RSA")
-        kpg.initialize(2048)
+        kpg.initialize(2048, SecureRandom())
         val kp = kpg.generateKeyPair()
         return KeyMaterial(kp.private, buildSelfSignedCert(kp))
     }
@@ -379,7 +381,7 @@ object RemoteTransport {
         )
         val tbs = derSequence(
             der(0xA0, derInteger(BigInteger.valueOf(2))) +
-                derInteger(BigInteger.ONE) +
+                derInteger(BigInteger(128, SecureRandom())) +
                 sha256WithRsaAlgId() +
                 name +
                 validity +
@@ -448,15 +450,29 @@ object RemoteTransport {
         context: Context, host: String, port: Int, timeoutMs: Int
     ): SSLSocket {
         val ctx = SSLContext.getInstance("TLS")
-        val trustAll = object : X509TrustManager {
+        val pinnedTrust = object : X509TrustManager {
             override fun checkClientTrusted(
                 chain: Array<out X509Certificate>?, authType: String?
-            ) {
-            }
+            ) = Unit
 
             override fun checkServerTrusted(
                 chain: Array<out X509Certificate>?, authType: String?
             ) {
+                if (port != SESSION_PORT) return
+                val cert = chain?.firstOrNull()
+                    ?: throw CertificateException("TV certificate missing")
+                val expected = prefs(context).getString("tv_cert_sha256", null)
+                    ?: throw CertificateException("TV certificate pin missing; pair again")
+                val actual = MessageDigest.getInstance("SHA-256")
+                    .digest(cert.encoded)
+                    .joinToString("") { "%02x".format(it) }
+                if (!MessageDigest.isEqual(
+                        expected.toByteArray(Charsets.US_ASCII),
+                        actual.toByteArray(Charsets.US_ASCII)
+                    )
+                ) {
+                    throw CertificateException("TV certificate pin mismatch")
+                }
             }
 
             override fun getAcceptedIssuers():
@@ -464,13 +480,28 @@ object RemoteTransport {
         }
         ctx.init(
             arrayOf(SpikeKeyManager(keyMaterial(context))),
-            arrayOf(trustAll),
+            arrayOf(pinnedTrust),
             SecureRandom()
         )
-        val sock = ctx.socketFactory.createSocket() as SSLSocket
-        sock.connect(InetSocketAddress(host, port), timeoutMs)
-        sock.soTimeout = timeoutMs
-        sock.startHandshake()
+        var rawSocket: java.net.Socket? = null
+        var tlsSocket: SSLSocket? = null
+        try {
+            val connectedRaw = java.net.Socket()
+            rawSocket = connectedRaw
+            connectedRaw.connect(InetSocketAddress(host, port), timeoutMs)
+            val wrapped = ctx.socketFactory.createSocket(
+                connectedRaw, host, port, true
+            ) as SSLSocket
+            tlsSocket = wrapped
+            rawSocket = null
+            wrapped.soTimeout = timeoutMs
+            wrapped.startHandshake()
+        } catch (e: Exception) {
+            try { tlsSocket?.close() } catch (_: Exception) { }
+            try { rawSocket?.close() } catch (_: Exception) { }
+            throw e
+        }
+        val sock = tlsSocket ?: throw IllegalStateException("TLS socket unavailable")
         tlsInfo = try {
             "${sock.session.protocol}/" +
                 sock.session.cipherSuite
@@ -555,15 +586,20 @@ object RemoteTransport {
             fun readVarint(): Long {
                 var result = 0L
                 var shift = 0
+                var terminated = false
                 while (i < data.size) {
                     val b = data[i].toInt() and 0xFF
                     i++
                     result = result or
                         ((b and 0x7F).toLong() shl shift)
-                    if (b and 0x80 == 0) break
+                    if (b and 0x80 == 0) {
+                        terminated = true
+                        break
+                    }
                     shift += 7
-                    if (shift >= 64) break
+                    if (shift >= 64) throw IllegalArgumentException("varint too long")
                 }
+                if (!terminated) throw IllegalArgumentException("truncated varint")
                 return result
             }
             while (i < data.size) {
@@ -573,17 +609,27 @@ object RemoteTransport {
                     0 -> fields.getOrPut(field) { mutableListOf() }
                         .add(readVarint())
                     1 -> {
+                        if (i < 0 || data.size - i < 8) {
+                            throw IllegalArgumentException("truncated fixed64 field")
+                        }
                         fields.getOrPut(field) { mutableListOf() }
                             .add(data.copyOfRange(i, i + 8))
                         i += 8
                     }
                     2 -> {
-                        val len = readVarint().toInt()
+                        val lenLong = readVarint()
+                        if (lenLong < 0 || lenLong > (data.size - i).toLong()) {
+                            throw IllegalArgumentException("invalid length-delimited field")
+                        }
+                        val len = lenLong.toInt()
                         fields.getOrPut(field) { mutableListOf() }
                             .add(data.copyOfRange(i, i + len))
                         i += len
                     }
                     5 -> {
+                        if (i < 0 || data.size - i < 4) {
+                            throw IllegalArgumentException("truncated fixed32 field")
+                        }
                         fields.getOrPut(field) { mutableListOf() }
                             .add(data.copyOfRange(i, i + 4))
                         i += 4
@@ -633,13 +679,14 @@ object RemoteTransport {
             result = result or ((b and 0x7F).toLong() shl shift)
             if (b and 0x80 == 0) break
             shift += 7
+            if (shift >= 35) throw EOFException("length varint too long")
+        }
+        // Validate before narrowing to Int: a 33–35 bit value
+        // must not wrap into a small positive allocation.
+        if (result < 0L || result > 1_048_576L) {
+            throw EOFException("implausible message length $result")
         }
         val len = result.toInt()
-        // Protocol messages are small; a corrupt length must
-        // not turn into a giant allocation.
-        if (len < 0 || len > 1_048_576) {
-            throw EOFException("implausible message length $len")
-        }
         val buf = ByteArray(len)
         var off = 0
         while (off < len) {
@@ -794,6 +841,12 @@ object RemoteTransport {
                     }
                     m.has(41) -> {
                         prefs(context).edit()
+                            .putString(
+                                "tv_cert_sha256",
+                                MessageDigest.getInstance("SHA-256")
+                                    .digest(serverCert.encoded)
+                                    .joinToString("") { "%02x".format(it) }
+                            )
                             .putBoolean("paired", true).apply()
                         pairingLost = false
                         startKeeper(context)
@@ -1252,6 +1305,9 @@ object RemoteTransport {
     fun disconnect() {
         session?.close()
         session = null
+        imeState = null
+        hasImeCounter = false
+        hasImeFieldCounter = false
         tvOn = null
         tvOnMs = 0L
     }
