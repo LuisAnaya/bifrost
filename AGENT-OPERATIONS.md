@@ -164,7 +164,7 @@ Base URL: <RELAY_URL>   Headers: X-Relay-Token: <BRIDGE_TOKEN>
   becomes {"status":"done","result":{...the /adb or /ping response...}}.
 - If an E2E key is configured, the app REFUSES plaintext commands (panic
   excepted). Then wrap every command in an encrypted envelope instead:
-  POST /api/commands with {"kind":"enc","payload":<ENVELOPE>}, and decrypt
+  POST /api/commands with {"enc":<ENVELOPE>}, and decrypt
   the result envelope the same way. ENVELOPE format (AES-256-GCM, key =
   the base64-decoded E2E key, fresh random 12-byte nonce per message):
     {"v":1,"nonce":"<base64>","ct":"<base64 ciphertext including tag>"}
