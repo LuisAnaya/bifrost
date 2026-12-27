@@ -67,18 +67,25 @@ jobs:
 
       - name: Collect build info
         id: info
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           APK=android/app/build/outputs/apk/release/app-release.apk
           AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)
           BADGING=$("$AAPT" dump badging "$APK" | head -1)
           VC=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
           VN=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            NAME="bifrost-pr${{ github.event.pull_request.number }}.apk"
-            TAG="pr-${{ github.event.pull_request.number }}"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            NAME="bifrost-pr${PR_NUMBER}.apk"
+            TAG="pr-${PR_NUMBER}"
+            TITLE="PR #${PR_NUMBER}: ${PR_TITLE}"
           else
-            NAME="bifrost-ci${{ github.run_number }}.apk"
-            TAG="ci-${{ github.run_number }}"
+            NAME="bifrost-ci${RUN_NUMBER}.apk"
+            TAG="ci-${RUN_NUMBER}"
+            TITLE="Manual build ${RUN_NUMBER}"
           fi
           cp "$APK" "$NAME"
           {
@@ -94,11 +101,12 @@ jobs:
           # format() string with its {0}/{1} braces inline in the
           # step's "name:" made GitHub's workflow parser report an
           # unclosed expression and refuse to start the run.
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "title=PR #${{ github.event.pull_request.number }}: ${{ github.event.pull_request.title }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "title=Manual build ${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-          fi
+          EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
+          {
+            echo "title<<$EOF"
+            printf '%s\n' "$TITLE"
+            echo "$EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Publish prerelease
         uses: softprops/action-gh-release@v2
