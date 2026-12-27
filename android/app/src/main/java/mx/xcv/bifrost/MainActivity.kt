@@ -1743,11 +1743,23 @@ class MainActivity : Activity() {
             links += FlowChartView.Link(laneId, commandId, true)
             links += FlowChartView.Link(commandId, "executor", true)
         }
-        val chart = FlowChartView(this).apply {
+        var inspectorDialog: Dialog? = null
+        lateinit var chart: FlowChartView
+        chart = FlowChartView(this).apply {
             setModel(nodes, links)
             onNodeSelected = { node ->
-                if (node != null) {
-                    bottomSheet("Live Flow · ${node.title}") { sheet ->
+                if (node == null) {
+                    inspectorDialog?.dismiss()
+                    inspectorDialog = null
+                } else {
+                    inspectorDialog?.dismiss()
+                    inspectorDialog = bottomSheet(
+                        "Live Flow · ${node.title}",
+                        onDismissExtra = {
+                            chart.clearSelection()
+                            inspectorDialog = null
+                        }
+                    ) { sheet ->
                         sheet.addView(TextView(this@MainActivity).apply {
                             text = "Full node details"
                             textSize = 11f
@@ -1755,18 +1767,23 @@ class MainActivity : Activity() {
                             setTextColor(textSecondary)
                             setPadding(0, dp(4), 0, dp(6))
                         })
-                        sheet.addView(TextView(this@MainActivity).apply {
-                            text = node.detail.ifBlank { "No additional details available." }
-                            textSize = 14f
-                            setTextColor(textPrimary)
-                            setTextIsSelectable(true)
-                            setLineSpacing(dp(3).toFloat(), 1f)
-                            setPadding(0, 0, 0, dp(12))
-                            layoutParams = LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT
-                            )
-                        })
+                        val detailScroll = ScrollView(this@MainActivity).apply {
+                            isFillViewport = false
+                            isVerticalScrollBarEnabled = true
+                            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                            addView(TextView(this@MainActivity).apply {
+                                text = node.detail.ifBlank { "No additional details available." }
+                                textSize = 14f
+                                setTextColor(textPrimary)
+                                setTextIsSelectable(true)
+                                setLineSpacing(dp(3).toFloat(), 1f)
+                                setPadding(0, 0, 0, dp(12))
+                            })
+                        }
+                        sheet.addView(detailScroll, LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            (resources.displayMetrics.heightPixels * 0.42f).toInt()
+                        ))
                     }
                 }
             }
