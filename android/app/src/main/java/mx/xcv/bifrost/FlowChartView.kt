@@ -125,7 +125,9 @@ class FlowChartView(context: Context) : View(context) {
         val centerContentY = if (initialized && height > 0) (height / 2f - offsetY) / scale else 0f
         this.nodes = nodes.toList()
         this.links = links.toList()
-        selectedNodeId = selectedNodeId?.takeIf { id -> this.nodes.any { it.id == id } }
+        val previousSelectedNodeId = selectedNodeId
+        selectedNodeId = previousSelectedNodeId?.takeIf { id -> this.nodes.any { it.id == id } }
+        if (previousSelectedNodeId != null && selectedNodeId == null) onNodeSelected?.invoke(null)
         val counts = IntArray(5)
         this.nodes.forEach { if (it.column in 0..4) counts[it.column]++ }
         val rows = max(1, counts.maxOrNull() ?: 1)
