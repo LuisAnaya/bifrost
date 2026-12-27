@@ -1570,6 +1570,7 @@ class MainActivity : Activity() {
             var historyRows: LinearLayout? = null
             var moreButton: TextView? = null
             var lastFingerprint: Fingerprint? = null
+            var liveFlowChart: FlowChartView? = null
             lateinit var rebuild: (Boolean) -> Unit
             val clearHistory = TextView(this).apply {
                 text = "Clear history"
@@ -1599,7 +1600,7 @@ class MainActivity : Activity() {
                     exhausted = false
                     content.removeAllViews()
                     buildObservabilitySummary(content)
-                    buildObservabilityFlow(content)
+                    liveFlowChart = buildObservabilityFlow(content, liveFlowChart)
                     addSectionTitle(content, "History")
                     val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                     historyRows = rows
@@ -1679,7 +1680,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun buildObservabilityFlow(root: LinearLayout) {
+    private fun buildObservabilityFlow(root: LinearLayout, existingChart: FlowChartView? = null): FlowChartView {
         addSectionTitle(root, "Live flow")
         val localActive = BridgeService.isRunning()
         val active = when (RelayClient.status) {
@@ -1743,52 +1744,70 @@ class MainActivity : Activity() {
             links += FlowChartView.Link(laneId, commandId, true)
             links += FlowChartView.Link(commandId, "executor", true)
         }
-        var inspectorDialog: Dialog? = null
-        lateinit var chart: FlowChartView
-        chart = FlowChartView(this).apply {
-            setModel(nodes, links)
-            onNodeSelected = { node ->
-                if (node == null) {
-                    inspectorDialog?.dismiss()
-                    inspectorDialog = null
-                } else {
-                    inspectorDialog = bottomSheet(
-                        "Live Flow · ${node.title}",
-                        onDismissExtra = {
-                            chart.clearSelection()
-                            inspectorDialog = null
+        val chart = existingChart ?: run {
+            var inspectorDialog: Dialog? = null
+            var inspectorDetailView: TextView? = null
+            lateinit var newChart: FlowChartView
+            newChart = FlowChartView(this).apply {
+                setModel(nodes, links)
+                onNodeSelected = { node ->
+                    if (node == null) {
+                        inspectorDialog?.dismiss()
+                        inspectorDialog = null
+                        inspectorDetailView = null
+                    } else if (inspectorDialog?.isShowing == true) {
+                        // Keep an already-open inspector in sync with refreshed node data.
+                        val nextDetail = node.detail.ifBlank { "No additional details available." }
+                        if (inspectorDetailView?.text?.toString() != nextDetail) {
+                            inspectorDetailView?.text = nextDetail
                         }
-                    ) { sheet ->
-                        sheet.addView(TextView(this@MainActivity).apply {
-                            text = "Full node details"
-                            textSize = 11f
-                            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                            setTextColor(textSecondary)
-                            setPadding(0, dp(4), 0, dp(6))
-                        })
-                        val detailScroll = ScrollView(this@MainActivity).apply {
-                            isFillViewport = false
-                            isVerticalScrollBarEnabled = true
-                            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-                            addView(TextView(this@MainActivity).apply {
+                    } else {
+                        inspectorDialog = bottomSheet(
+                            "Live Flow · ${node.title}",
+                            onDismissExtra = {
+                                newChart.clearSelection()
+                                inspectorDialog = null
+                                inspectorDetailView = null
+                            }
+                        ) { sheet ->
+                            sheet.addView(TextView(this@MainActivity).apply {
+                                text = "Full node details"
+                                textSize = 11f
+                                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                                setTextColor(textSecondary)
+                                setPadding(0, dp(4), 0, dp(6))
+                            })
+                            val detailText = TextView(this@MainActivity).apply {
                                 text = node.detail.ifBlank { "No additional details available." }
                                 textSize = 14f
                                 setTextColor(textPrimary)
                                 setTextIsSelectable(true)
                                 setLineSpacing(dp(3).toFloat(), 1f)
                                 setPadding(0, 0, 0, dp(12))
-                            })
+                            }
+                            inspectorDetailView = detailText
+                            val detailScroll = ScrollView(this@MainActivity).apply {
+                                isFillViewport = false
+                                isVerticalScrollBarEnabled = true
+                                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                                addView(detailText)
+                            }
+                            sheet.addView(detailScroll, LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                (resources.displayMetrics.heightPixels * 0.42f).toInt()
+                            ))
                         }
-                        sheet.addView(detailScroll, LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            (resources.displayMetrics.heightPixels * 0.42f).toInt()
-                        ))
                     }
                 }
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320))
             }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320))
+            newChart
         }
+        if (existingChart != null) chart.setModel(nodes, links)
+        // Keep this helper safe if the chart is ever reused with a different parent.
+        (chart.parent as? ViewGroup)?.removeView(chart)
         root.addView(chart)
+        return chart
     }
 
     private fun addSectionTitle(root: LinearLayout, title: String) {
