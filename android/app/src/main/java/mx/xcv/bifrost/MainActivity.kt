@@ -52,7 +52,7 @@ import kotlin.concurrent.thread
 class MainActivity : Activity() {
 
     private val bg = Color.rgb(11, 14, 19)
-    private val cardFill = Color.rgb(22, 28, 38)
+    private val cardFill = Color.rgb(27, 34, 47)
     private val cardStroke = Color.rgb(42, 52, 68)
     private val fieldFill = Color.rgb(16, 21, 29)
     private val navFill = Color.rgb(15, 20, 27)
@@ -209,7 +209,9 @@ class MainActivity : Activity() {
         window.navigationBarColor = navFill
 
         val root = FrameLayout(this)
-        root.addView(BackdropView(this))
+        val source = BlurSource(this, bg).apply { setBackgroundColor(bg) }
+        root.addView(source)
+        screenRoot = root
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(
@@ -217,7 +219,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        root.addView(column)
+        source.addView(column)
 
         // Header: title + live status pill. Built here, but NOT
         // added to the column: buildStatusPage puts it at the top
@@ -264,16 +266,18 @@ class MainActivity : Activity() {
 
         // Bottom navigation: a pill bar docked in the layout flow
         // under the pages (never floating over content).
-        column.addView(buildNav())
+        root.addView(buildNav(source))
         root.setOnApplyWindowInsetsListener { _, insets ->
             val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
             column.setPadding(0, bars.top, 0, 0)
+            // Room to scroll the last card clear of the floating bar.
+            pages.forEach { it.getChildAt(0).setPadding(dp(20), dp(4), dp(20), dp(106) + bars.bottom) }
             insets
         }
         // The docked nav lifts over the gesture bar.
         navBar.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
-            val lp = v.layoutParams as LinearLayout.LayoutParams
+            val lp = v.layoutParams as FrameLayout.LayoutParams
             lp.bottomMargin = bars.bottom + dp(12)
             v.layoutParams = lp
             insets
@@ -335,13 +339,45 @@ class MainActivity : Activity() {
     private lateinit var pagesFrame: FrameLayout
     private lateinit var headerView: LinearLayout
 
-    private fun buildNav(): LinearLayout {
-        navBar = LinearLayout(this).apply {
+    private var screenRoot: View? = null
+    private var frostCount = 0
+    private var frostRadius = 0f
+    private var frostAnim: android.animation.ValueAnimator? = null
+
+    private fun frost(dialog: Dialog) {
+        if (android.os.Build.VERSION.SDK_INT < 31) return
+        val decor = dialog.window?.decorView ?: return
+        val listener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { if (++frostCount == 1) frostTo(dp(18).toFloat()) }
+            override fun onViewDetachedFromWindow(v: View) { if (--frostCount == 0) frostTo(0f) }
+        }
+        decor.addOnAttachStateChangeListener(listener)
+        if (decor.isAttachedToWindow) listener.onViewAttachedToWindow(decor)
+    }
+
+    private fun frostTo(target: Float) {
+        if (android.os.Build.VERSION.SDK_INT < 31) return
+        frostAnim?.cancel()
+        frostAnim = android.animation.ValueAnimator.ofFloat(frostRadius, target).apply {
+            duration = 220
+            addUpdateListener {
+                frostRadius = it.animatedValue as Float
+                screenRoot?.setRenderEffect(
+                    if (frostRadius < 1f) null else android.graphics.RenderEffect.createBlurEffect(
+                        frostRadius, frostRadius, android.graphics.Shader.TileMode.CLAMP
+                    )
+                )
+            }
+            start()
+        }
+    }
+
+    private fun buildNav(source: BlurSource): LinearLayout {
+        navBar = GlassBar(this, source).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = pillDrawable(cardFill, cardStroke)
             setPadding(dp(8), dp(8), dp(8), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(70)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(70), Gravity.BOTTOM
             ).apply {
                 marginStart = dp(16)
                 marginEnd = dp(16)
@@ -365,6 +401,7 @@ class MainActivity : Activity() {
                 }
                 setPadding(0, dp(4), 0, dp(2))
                 isClickable = true
+                pressable()
                 setOnClickListener {
                     performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                     selectTab(index)
@@ -404,14 +441,15 @@ class MainActivity : Activity() {
         navItems.forEachIndexed { i, item ->
             val active = i == index
             item.background = if (active) {
-                GradientDrawable().apply {
-                    setColor(solidTint(tabColors[i], 38))
-                    cornerRadius = dp(26).toFloat()
-                }
+                pillDrawable(solidTint(tabColors[i], 52), Color.TRANSPARENT)
             } else null
             navIcons[i].setColorFilter(if (active) tabColors[i] else textSecondary)
             navLabels[i].setTextColor(if (active) tabColors[i] else textSecondary)
             navLabels[i].typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+        // Not during a finger drag: the page is already moving.
+        if (entering && !tabSettling && !dragActive) {
+            (pages.getOrNull(index)?.getChildAt(0) as? ViewGroup)?.cascadeIn()
         }
         // Landing on Status syncs it live (Luis, 2026-12-16):
         // changes made on other tabs show here at once.
@@ -633,6 +671,7 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(4), dp(20), dp(20))
         }
         build(content)
+        content.unclip()
         val scroll = ScrollView(this).apply {
             addView(content)
         }
@@ -826,10 +865,11 @@ class MainActivity : Activity() {
                 background = GradientDrawable().apply {
                     setColor(cardFill)
                     cornerRadius = dp(20).toFloat()
-                    setStroke(dp(1), cardStroke)
                 }
+                elevation = dp(6).toFloat()
                 setPadding(0, dp(11), 0, dp(10))
                 isClickable = true
+                pressable()
                 setOnClickListener {
                     performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                     onClick()
@@ -1104,7 +1144,6 @@ class MainActivity : Activity() {
                     togglePhone()
                 },
                 pillButton("Connect port") {
-                    activeSheet?.dismiss()
                     showPhonePortDialog()
                 }
             ))
@@ -1147,7 +1186,6 @@ class MainActivity : Activity() {
                     toggleTv()
                 },
                 pillButton("Endpoint") {
-                    activeSheet?.dismiss()
                     showTvEndpointDialog()
                 }
             ))
@@ -1199,12 +1237,12 @@ class MainActivity : Activity() {
             ))
             sheet.addView(buttonRow(
                 pillButton("Forget TV", danger = true) {
-                    activeSheet?.dismiss()
                     confirm(
                         "Forget TV?",
                         "Disconnects the TV and resets its endpoint to the default. To fully revoke this app, also forget Bifröst on the TV itself: Wireless debugging \u2192 Paired devices.",
                         "Forget"
                     ) {
+                        activeSheet?.dismiss()
                         thread {
                             Connections.forgetTv(this@MainActivity)
                             tvModel = null
@@ -1280,7 +1318,6 @@ class MainActivity : Activity() {
         showDeviceSheet("Camera", "camera", state) { sheet ->
             sheet.addView(buttonRow(
                 pillButton("Show on device", primary = true) {
-                    activeSheet?.dismiss()
                     showCameraTargetsSheet()
                 }
             ))
@@ -1343,12 +1380,12 @@ class MainActivity : Activity() {
             sheet.addView(motionRow)
             sheet.addView(buttonRow(
                 pillButton("Forget camera", danger = true) {
-                    activeSheet?.dismiss()
                     confirm(
                         "Forget camera?",
                         "Removes the camera's address and password from this phone. The camera itself is unchanged.",
                         "Forget"
                     ) {
+                        activeSheet?.dismiss()
                         HlsLive.stop(this@MainActivity)
                         CameraEvents.stop(this@MainActivity)
                         Connections.setCameraHost(this@MainActivity, "")
@@ -1500,16 +1537,20 @@ class MainActivity : Activity() {
 
 
     private fun showObservabilitySheet() {
-        val refresh = ImageView(this).apply {
-            setImageResource(R.drawable.ic_refresh)
-            setColorFilter(accent)
-            contentDescription = "Refresh"
-            isClickable = true
-            isFocusable = true
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+        val handler = Handler(Looper.getMainLooper())
+        var stopped = false
+        var tick: Runnable? = null
+        data class Fingerprint(val size: Int, val id: String?, val status: String?, val finishedAt: Long?)
+        fun fingerprint(): Fingerprint {
+            val newest = CommandRecordStore.list(this, 1, 0).firstOrNull()
+            return Fingerprint(
+                CommandRecordStore.size(this), newest?.id, newest?.status, newest?.finished_at_ms
+            )
         }
-        bottomSheet("Observability", headerAction = refresh, fillHeight = true) { sheet ->
+        bottomSheet("Observability", onDismissExtra = {
+            stopped = true
+            tick?.let { handler.removeCallbacks(it) }
+        }, fillHeight = true) { sheet ->
             val scroll = ScrollView(this).apply {
                 isFillViewport = true
                 layoutParams = LinearLayout.LayoutParams(
@@ -1528,6 +1569,7 @@ class MainActivity : Activity() {
             var exhausted = false
             var historyRows: LinearLayout? = null
             var moreButton: TextView? = null
+            var lastFingerprint: Fingerprint? = null
             lateinit var rebuild: (Boolean) -> Unit
             val clearHistory = TextView(this).apply {
                 text = "Clear history"
@@ -1591,11 +1633,20 @@ class MainActivity : Activity() {
                 content.removeView(clearHistory)
                 content.addView(clearHistory)
             }
-            refresh.setOnClickListener {
-                it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-                rebuild(true)
-            }
             rebuild(true)
+            lastFingerprint = fingerprint()
+            tick = object : Runnable {
+                override fun run() {
+                    if (stopped) return
+                    val current = fingerprint()
+                    if (current != lastFingerprint) {
+                        rebuild(true)
+                        lastFingerprint = current
+                    }
+                    if (!stopped) handler.postDelayed(this, 2_000L)
+                }
+            }
+            handler.postDelayed(tick!!, 2_000L)
         }
     }
 
@@ -2148,10 +2199,8 @@ class MainActivity : Activity() {
                         this@MainActivity, targetId,
                         profile.optString("id")
                     )
-                    activeSheet?.dismiss()
                     showLinkDiagnostic(targetId, targetName)
                 } else {
-                    activeSheet?.dismiss()
                     showLinkDiagnostic(
                         targetId, targetName,
                         "That file is not a valid diagnostic profile."
@@ -2875,7 +2924,7 @@ class MainActivity : Activity() {
                 text = title
                 textSize = 11f
                 typeface = Typeface.DEFAULT_BOLD
-                letterSpacing = 0.18f
+                letterSpacing = 0.08f
                 setTextColor(textSecondary)
                 setPadding(dp(4), dp(16), 0, dp(6))
             })
@@ -2885,8 +2934,8 @@ class MainActivity : Activity() {
             background = GradientDrawable().apply {
                 setColor(cardFill)
                 cornerRadius = dp(24).toFloat()
-                setStroke(dp(1), cardStroke)
             }
+            elevation = dp(6).toFloat()
             setPadding(dp(15), dp(14), dp(15), dp(16))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -2924,6 +2973,7 @@ class MainActivity : Activity() {
             setImageResource(icon)
             contentDescription = desc
             isClickable = true
+            pressable()
             setColorFilter(textPrimary)
             background = GradientDrawable().apply {
                 setColor(cardFill)
@@ -3003,10 +3053,15 @@ class MainActivity : Activity() {
                     else -> textPrimary
                 }
             )
-            background = pillDrawable(
-                if (primary) solidTint(accent, 38) else Color.rgb(30, 39, 53),
-                if (primary) accent else cardStroke
+            val shape = if (primary) pillDrawable(accent, Color.TRANSPARENT)
+            else pillDrawable(Color.rgb(30, 39, 53), if (danger) solidTint(red, 120) else cardStroke)
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x40FFFFFF), shape, null
             )
+            stateListAnimator = null
+            if (primary) setTextColor(bg)
+            elevation = dp(3).toFloat()
+            pressable()
             setPadding(dp(14), dp(4), dp(14), dp(4))
             // Every element answers the tap (Luis, 2026-12-14):
             // a light haptic tick lives in the shared builders, so
@@ -3021,6 +3076,8 @@ class MainActivity : Activity() {
     private fun buttonRow(vararg buttons: Button): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            clipToPadding = false
+            clipChildren = false
             setPadding(0, dp(14), 0, 0)
         }
         buttons.forEachIndexed { i, b ->
@@ -3258,6 +3315,7 @@ class MainActivity : Activity() {
             .create()
         dialog.window?.setWindowAnimations(R.style.BifrostSheetWindow)
         dialog.setOnShowListener {
+            frost(dialog)
             dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
                 setColor(cardFill)
                 cornerRadius = dp(18).toFloat()
@@ -3291,10 +3349,14 @@ class MainActivity : Activity() {
     ): Dialog {
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        frost(dialog)
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(sheetFill)
+                setColor(
+                    if (android.os.Build.VERSION.SDK_INT >= 31) (sheetFill and 0x00FFFFFF) or (0xF2 shl 24)
+                    else sheetFill
+                )
                 cornerRadii = floatArrayOf(
                     dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(),
                     0f, 0f, 0f, 0f
@@ -3699,13 +3761,13 @@ class MainActivity : Activity() {
                                 }
                             },
                             pillButton("Forget", danger = true) {
-                                activeSheet?.dismiss()
                                 confirm(
                                     "Forget this device?",
                                     "Removes the device's address from this phone. " +
                                         "The device itself is unchanged.",
                                     "Forget"
                                 ) {
+                                    activeSheet?.dismiss()
                                     thread {
                                         if (isConnected) {
                                             BleClient.command(
@@ -3849,19 +3911,18 @@ class MainActivity : Activity() {
                                 }
                             },
                             pillButton("Diagnostic") {
-                                activeSheet?.dismiss()
                                 showLinkDiagnostic(id, name)
                             }
                         ))
                         sheet.addView(buttonRow(
                             pillButton("Forget", danger = true) {
-                                activeSheet?.dismiss()
                                 confirm(
                                     "Forget this link?",
                                     "Removes the paired target from this phone. " +
                                         "The device itself is unchanged.",
                                     "Forget"
                                 ) {
+                                    activeSheet?.dismiss()
                                     thread {
                                         StreamLinks.command(
                                             this@MainActivity,
