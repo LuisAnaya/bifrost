@@ -1748,16 +1748,16 @@ class MainActivity : Activity() {
             var inspectorDialog: Dialog? = null
             lateinit var newChart: FlowChartView
             newChart = FlowChartView(this).apply {
-            setModel(nodes, links)
+                setModel(nodes, links)
                 onNodeSelected = { node ->
-                if (node == null) {
-                    inspectorDialog?.dismiss()
-                    inspectorDialog = null
+                    if (node == null) {
+                        inspectorDialog?.dismiss()
+                        inspectorDialog = null
                 } else {
-                    inspectorDialog = bottomSheet(
+                        inspectorDialog = bottomSheet(
                         "Live Flow · ${node.title}",
                         onDismissExtra = {
-                            chart.clearSelection()
+                            newChart.clearSelection()
                             inspectorDialog = null
                         }
                     ) { sheet ->
