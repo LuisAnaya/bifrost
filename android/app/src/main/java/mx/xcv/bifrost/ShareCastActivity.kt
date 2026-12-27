@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -43,6 +44,10 @@ class ShareCastActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.action != Intent.ACTION_SEND) {
+            finish()
+            return
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
@@ -120,9 +125,15 @@ class ShareCastActivity : Activity() {
     }
 
     private fun buildCastBody(): JSONObject {
-        val stream: Uri? = @Suppress("DEPRECATION")
-        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        val stream: Uri? = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
         if (stream != null) {
+            require(stream.scheme == "content") { "only content:// shared files are supported" }
+            require(stream.authority != packageName && stream.authority?.startsWith("$packageName.") != true) { "sharing this app's private content is not supported" }
             showStatus("Serving the file to your TV…", textPrimary, false)
             val url = MediaServer.serve(applicationContext, stream)
             val mime = contentResolver.getType(stream) ?: "video/mp4"
@@ -152,15 +163,27 @@ class ShareCastActivity : Activity() {
     }
 
     private fun youtubeIdOf(url: String): String? {
-        val patterns = listOf(
-            Regex("youtube\\.com/(?:watch\\?v=|shorts/|live/|embed/)([A-Za-z0-9_-]{11})"),
-            Regex("youtu\\.be/([A-Za-z0-9_-]{11})")
-        )
-        for (pattern in patterns) {
-            val match = pattern.find(url)
-            if (match != null) return match.groupValues[1]
+        val uri = try {
+            Uri.parse(url)
+        } catch (_: Exception) {
+            return null
         }
-        return null
+        val host = uri.host?.lowercase() ?: return null
+        if (host !in setOf("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be")) {
+            return null
+        }
+        val id = when (host) {
+            "youtu.be" -> uri.pathSegments.firstOrNull()
+            else -> when (uri.path) {
+                "/watch" -> uri.getQueryParameter("v")
+                else -> uri.pathSegments.let { segments ->
+                    if (segments.size >= 2 && segments[0] in setOf("shorts", "live", "embed")) {
+                        segments[1]
+                    } else null
+                }
+            }
+        }
+        return id?.takeIf { Regex("^[A-Za-z0-9_-]{11}$").matches(it) }
     }
 
     private fun contentTypeOf(url: String): String =
@@ -176,15 +199,20 @@ class ShareCastActivity : Activity() {
 
     private fun showStatus(text: String, color: Int, autoClose: Boolean) {
         handler.post {
-            if (isDestroyed) return@post
+            if (isFinishing || isDestroyed) return@post
             statusView.text = text
             statusView.setTextColor(color)
             if (autoClose) {
                 handler.postDelayed(
-                    { if (!isDestroyed) finish() },
+                    { if (!isFinishing && !isDestroyed) finish() },
                     2500
                 )
             }
         }
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 }

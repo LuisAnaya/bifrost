@@ -12,7 +12,10 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -30,9 +33,18 @@ class BridgeServer(private val context: Context) {
         private set
 
     private var serverSocket: ServerSocket? = null
+    private var requestPool = newRequestPool()
+
+    private fun newRequestPool() = ThreadPoolExecutor(
+        4, 8, 30, TimeUnit.SECONDS,
+        ArrayBlockingQueue(32),
+        { runnable -> Thread(runnable, "bifrost-req").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy()
+    ).apply { allowCoreThreadTimeOut(true) }
 
     fun start() {
         if (isRunning) return
+        if (requestPool.isShutdown) requestPool = newRequestPool()
         val socket = ServerSocket()
         socket.reuseAddress = true
         socket.bind(InetSocketAddress("0.0.0.0", PORT))
@@ -42,7 +54,18 @@ class BridgeServer(private val context: Context) {
             while (isRunning) {
                 try {
                     val client = socket.accept()
-                    thread(name = "bifrost-req") { handle(client) }
+                    client.soTimeout = 5_000
+                    try {
+                        requestPool.execute { handle(client) }
+                    } catch (_: RejectedExecutionException) {
+                        try {
+                            reply(client, 503, JSONObject().put("ok", false).put("error", "server busy"))
+                        } catch (_: Exception) {
+                            // Client disconnected.
+                        } finally {
+                            client.close()
+                        }
+                    }
                 } catch (e: Exception) {
                     if (isRunning) {
                         // transient accept failure; keep serving
@@ -60,11 +83,12 @@ class BridgeServer(private val context: Context) {
             // already closed
         }
         serverSocket = null
+        requestPool.shutdownNow()
     }
 
     private fun handle(client: Socket) {
         try {
-            client.soTimeout = 120_000
+            client.soTimeout = 5_000
             val input = BufferedInputStream(client.getInputStream())
             val head = readHead(input) ?: run {
                 client.close()
@@ -87,10 +111,15 @@ class BridgeServer(private val context: Context) {
             }
             val givenToken = headers["x-bridge-token"] ?: ""
             val expectedToken = Connections.token(context)
+            if (expectedToken.isNullOrEmpty()) {
+                reply(client, 503, JSONObject().put("ok", false).put("error", "authentication unavailable"))
+                return
+            }
             if (!MessageDigest.isEqual(givenToken.toByteArray(), expectedToken.toByteArray())) {
                 reply(client, 403, JSONObject().put("ok", false).put("error", "bad token"))
                 return
             }
+            client.soTimeout = 120_000
             var body = JSONObject()
             val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
             if (contentLength > 0) {
@@ -111,7 +140,7 @@ class BridgeServer(private val context: Context) {
             reply(client, 200, response)
         } catch (e: Exception) {
             try {
-                reply(client, 500, JSONObject().put("ok", false).put("error", "${e.javaClass.simpleName}: ${e.message}"))
+                reply(client, 500, JSONObject().put("ok", false).put("error", "internal server error"))
             } catch (ignored: Exception) {
                 // socket already gone
             }
@@ -128,12 +157,16 @@ class BridgeServer(private val context: Context) {
         val buffer = ByteArrayOutputStream()
         var matched = 0
         val terminator = byteArrayOf(13, 10, 13, 10)
+        val failure = intArrayOf(0, 0, 1, 2)
         while (buffer.size() < 16384) {
             val b = input.read()
             if (b == -1) return if (buffer.size() == 0) null else buffer.toString(Charsets.UTF_8.name())
             buffer.write(b)
-            matched = if (b.toByte() == terminator[matched]) matched + 1 else 0
-            if (matched == 4) break
+            while (matched > 0 && b.toByte() != terminator[matched]) {
+                matched = failure[matched - 1]
+            }
+            if (b.toByte() == terminator[matched]) matched++
+            if (matched == terminator.size) break
         }
         return buffer.toString(Charsets.UTF_8.name())
     }
@@ -144,6 +177,7 @@ class BridgeServer(private val context: Context) {
             200 -> "OK"
             400 -> "Bad Request"
             403 -> "Forbidden"
+            503 -> "Service Unavailable"
             else -> "Internal Server Error"
         }
         val head = "HTTP/1.1 $code $reason\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"

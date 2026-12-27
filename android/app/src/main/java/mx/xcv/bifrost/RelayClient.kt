@@ -11,6 +11,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -413,9 +414,12 @@ object RelayClient {
             try {
                 val target = socketTarget(context)
                     ?: throw RuntimeException("relay URL has no socket form")
+                val relayToken = Connections.token(context)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("bridge token unavailable")
                 socket = RelaySocket(
                     target.first, target.second, target.third,
-                    Connections.token(context),
+                    relayToken,
                     onText = { text -> onSocketText(text) },
                     onPong = {
                         lastPollOkAt = System.currentTimeMillis()
@@ -541,8 +545,11 @@ object RelayClient {
         recordSafe { saveRecord(context, record) }
         var decryptMs = 0L
         val enc = command.optJSONObject("enc")
-        if (enc == null && RelayCrypto.hasKey(context) &&
-            command.optString("kind") != "panic"
+        if (enc == null && (
+            RelayCrypto.hasKey(context) ||
+                Connections.relayKey(context).isNotBlank() ||
+                command.optString("kind") == "panic"
+            )
         ) {
             record = record.copy(status = "rejected", error = "plaintext relay command refused (E2E key configured)")
             recordSafe { saveRecord(context, record) }
@@ -873,9 +880,15 @@ object RelayClient {
 
     private fun open(context: Context, path: String, method: String): HttpURLConnection {
         val base = relayUrl(context).trimEnd('/')
+        val relayUrl = URL(base)
+        require(relayUrl.protocol.equals("https", ignoreCase = true)) {
+            "relay URL must use HTTPS"
+        }
+        val token = Connections.token(context)?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("bridge token unavailable")
         val conn = URL(base + path).openConnection() as HttpURLConnection
         conn.requestMethod = method
-        conn.setRequestProperty("X-Relay-Token", Connections.token(context))
+        conn.setRequestProperty("X-Relay-Token", token)
         conn.connectTimeout = 15000
         return conn
     }
@@ -899,10 +912,14 @@ object RelayClient {
         context: Context, id: String, result: JSONObject,
         spans: JSONObject?
     ) {
+        val keyConfigured = Connections.relayKey(context).isNotBlank()
+        val hasKey = RelayCrypto.hasKey(context)
+        if (keyConfigured && !hasKey) {
+            status = "error: invalid E2E key configured, result not sent"
+            return
+        }
         val envelope = RelayCrypto.encrypt(context, result.toString())
-        if (envelope == null &&
-            Connections.relayKey(context).isNotBlank()
-        ) {
+        if (hasKey && envelope == null) {
             // E2E is configured but encryption failed: never fall
             // back to plaintext. The post is dropped and the caller
             // times out, so the failure stays visible.
@@ -924,7 +941,8 @@ object RelayClient {
             payload
         }
         val body = wire.toString().toByteArray(Charsets.UTF_8)
-        val conn = open(context, "/api/result?id=$id", "POST")
+        val encodedId = URLEncoder.encode(id, "UTF-8")
+        val conn = open(context, "/api/result?id=$encodedId", "POST")
         conn.doOutput = true
         conn.readTimeout = 60000
         conn.setRequestProperty("Content-Type", "application/json")
