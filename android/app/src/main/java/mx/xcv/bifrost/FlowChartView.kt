@@ -13,6 +13,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.ceil
@@ -46,7 +47,17 @@ class FlowChartView(context: Context) : View(context) {
             handler.postDelayed(this, 16)
         }
     }
+    private var scalingTouch = false
+    private var selectedNodeId: String? = null
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            scalingTouch = true
+            selectedNodeId = null
+            invalidate()
+            return true
+        }
+
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             val old = scale
             scale = (scale * detector.scaleFactor).coerceIn(0.5f, 1.5f)
@@ -106,6 +117,7 @@ class FlowChartView(context: Context) : View(context) {
     fun setModel(nodes: List<Node>, links: List<Link>) {
         this.nodes = nodes.toList()
         this.links = links.toList()
+        selectedNodeId = null
         val counts = IntArray(5)
         this.nodes.forEach { if (it.column in 0..4) counts[it.column]++ }
         val rows = max(1, counts.maxOrNull() ?: 1)
@@ -235,6 +247,10 @@ class FlowChartView(context: Context) : View(context) {
             drawEllipsized(canvas, node.detail, left, r.top + 39f*density, nodeW - 30f*density, detailPaint)
         }
         canvas.restore()
+        selectedNodeId?.let { id ->
+            val index = nodes.indexOfFirst { it.id == id }
+            if (index >= 0) drawNodeTooltip(canvas, nodes[index], nodeBounds(nodes[index], index, 0))
+        }
         val cx = recenterCenterX
         val cy = recenterCenterY
         val radius = recenterRadius
@@ -261,6 +277,64 @@ class FlowChartView(context: Context) : View(context) {
         canvas.drawText(android.text.TextUtils.ellipsize(text, android.text.TextPaint(paint), maxWidth, android.text.TextUtils.TruncateAt.END).toString(), x, baseline, paint)
     }
 
+    private fun drawNodeTooltip(canvas: Canvas, node: Node, canvasRect: android.graphics.RectF) {
+        val margin = 8f * density
+        val maxWidth = (width - 24f * density).coerceAtLeast(1f)
+        val padding = 12f * density
+        val titleWidth = titlePaint.measureText(node.title)
+        val measuredLines = wrapText(node.detail, detailPaint, maxWidth - padding * 2f, 4)
+        val detailWidth = measuredLines.maxOfOrNull { detailPaint.measureText(it) } ?: 0f
+        val bubbleWidth = (max(titleWidth, detailWidth) + padding * 2f).coerceAtMost(maxWidth)
+        val detailLines = wrapText(node.detail, detailPaint, bubbleWidth - padding * 2f, 4)
+        val titleHeight = titlePaint.fontMetrics.run { bottom - top }
+        val detailHeight = detailPaint.fontMetrics.run { bottom - top }
+        val gap = 4f * density
+        val bubbleHeight = padding * 2f + titleHeight + gap + detailHeight * detailLines.size
+        val screenRect = android.graphics.RectF(
+            offsetX + canvasRect.left * scale, offsetY + canvasRect.top * scale,
+            offsetX + canvasRect.right * scale, offsetY + canvasRect.bottom * scale
+        )
+        val left = (screenRect.centerX() - bubbleWidth / 2f).coerceIn(
+            margin, (width - margin - bubbleWidth).coerceAtLeast(margin)
+        )
+        val top = if (screenRect.top >= bubbleHeight + margin) screenRect.top - bubbleHeight - margin
+            else (screenRect.bottom + margin).coerceAtMost((height - bubbleHeight - margin).coerceAtLeast(margin))
+        val bubble = android.graphics.RectF(left, top, left + bubbleWidth, top + bubbleHeight)
+        fill.color = Color.rgb(22, 28, 38); fill.alpha = 255
+        canvas.drawRoundRect(bubble, 10f * density, 10f * density, fill)
+        stroke.color = node.dotColor; stroke.alpha = 255; stroke.strokeWidth = 1.5f * density
+        canvas.drawRoundRect(bubble, 10f * density, 10f * density, stroke)
+        val titleBaseline = top + padding - titlePaint.fontMetrics.top
+        canvas.drawText(node.title, left + padding, titleBaseline, titlePaint)
+        var baseline = titleBaseline + titlePaint.fontMetrics.bottom - titlePaint.fontMetrics.top + gap - detailPaint.fontMetrics.top
+        detailLines.forEach { line ->
+            canvas.drawText(line, left + padding, baseline, detailPaint)
+            baseline += detailHeight
+        }
+    }
+
+    private fun wrapText(text: String, paint: Paint, maxWidth: Float, maxLines: Int): List<String> {
+        if (text.isEmpty() || maxLines <= 0) return emptyList()
+        val lines = mutableListOf<String>()
+        var remaining = text.trim()
+        while (remaining.isNotEmpty() && lines.size < maxLines) {
+            val count = paint.breakText(remaining, true, maxWidth.coerceAtLeast(1f), null).coerceAtLeast(1)
+            var end = count.coerceAtMost(remaining.length)
+            if (end < remaining.length) {
+                val space = remaining.lastIndexOf(' ', end - 1)
+                if (space > 0) end = space
+            }
+            lines += remaining.substring(0, end).trim()
+            remaining = remaining.substring(end).trimStart()
+        }
+        if (remaining.isNotEmpty() && lines.isNotEmpty()) {
+            lines[lines.lastIndex] = android.text.TextUtils.ellipsize(
+                lines.last() + " …", android.text.TextPaint(paint), maxWidth, android.text.TextUtils.TruncateAt.END
+            ).toString()
+        }
+        return lines
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         gestureDetector.onTouchEvent(event)
         scaleDetector.onTouchEvent(event)
@@ -269,11 +343,13 @@ class FlowChartView(context: Context) : View(context) {
                 parent?.requestDisallowInterceptTouchEvent(true); lastX = event.x; lastY = event.y; dragging = true
                 downX = event.x; downY = event.y
                 recenterDown = inRecenterButton(event.x, event.y); touchMoved = false
+                scalingTouch = false
             }
             MotionEvent.ACTION_MOVE -> if (dragging && !scaleDetector.isInProgress) {
-                if (kotlin.math.hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()) > 4f * density) {
+                if (kotlin.math.hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()) > touchSlop) {
                     touchMoved = true
                     userInteracted = true
+                    selectedNodeId = null
                 }
                 offsetX += event.x - lastX; offsetY += event.y - lastY; clampOffsets(); invalidate()
                 lastX = event.x; lastY = event.y
@@ -281,13 +357,28 @@ class FlowChartView(context: Context) : View(context) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val movedAtUp = kotlin.math.hypot(
                     (event.x - downX).toDouble(), (event.y - downY).toDouble()
-                ) > 4f * density
+                ) > touchSlop
                 if (event.actionMasked == MotionEvent.ACTION_UP && recenterDown && !touchMoved && !movedAtUp && inRecenterButton(event.x, event.y)) {
                     resetView()
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                } else if (event.actionMasked == MotionEvent.ACTION_UP && !recenterDown && !touchMoved && !movedAtUp &&
+                    !scalingTouch && !scaleDetector.isInProgress) {
+                    val canvasX = (event.x - offsetX) / scale
+                    val canvasY = (event.y - offsetY) / scale
+                    val hit = nodes.mapIndexedNotNull { index, node ->
+                        if (nodeBounds(node, index, 0).contains(canvasX, canvasY)) node.id else null
+                    }.firstOrNull()
+                    val id = hit
+                    if (id == null || selectedNodeId == id) selectedNodeId = null
+                    else {
+                        selectedNodeId = id
+                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    }
+                    invalidate()
                 }
                 recenterDown = false
                 dragging = false; parent?.requestDisallowInterceptTouchEvent(false)
+                scalingTouch = false
             }
         }
         return true

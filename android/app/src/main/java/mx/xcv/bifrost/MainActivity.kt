@@ -1144,7 +1144,6 @@ class MainActivity : Activity() {
                     togglePhone()
                 },
                 pillButton("Connect port") {
-                    activeSheet?.dismiss()
                     showPhonePortDialog()
                 }
             ))
@@ -1187,7 +1186,6 @@ class MainActivity : Activity() {
                     toggleTv()
                 },
                 pillButton("Endpoint") {
-                    activeSheet?.dismiss()
                     showTvEndpointDialog()
                 }
             ))
@@ -1239,12 +1237,12 @@ class MainActivity : Activity() {
             ))
             sheet.addView(buttonRow(
                 pillButton("Forget TV", danger = true) {
-                    activeSheet?.dismiss()
                     confirm(
                         "Forget TV?",
                         "Disconnects the TV and resets its endpoint to the default. To fully revoke this app, also forget Bifröst on the TV itself: Wireless debugging \u2192 Paired devices.",
                         "Forget"
                     ) {
+                        activeSheet?.dismiss()
                         thread {
                             Connections.forgetTv(this@MainActivity)
                             tvModel = null
@@ -1320,7 +1318,6 @@ class MainActivity : Activity() {
         showDeviceSheet("Camera", "camera", state) { sheet ->
             sheet.addView(buttonRow(
                 pillButton("Show on device", primary = true) {
-                    activeSheet?.dismiss()
                     showCameraTargetsSheet()
                 }
             ))
@@ -1383,12 +1380,12 @@ class MainActivity : Activity() {
             sheet.addView(motionRow)
             sheet.addView(buttonRow(
                 pillButton("Forget camera", danger = true) {
-                    activeSheet?.dismiss()
                     confirm(
                         "Forget camera?",
                         "Removes the camera's address and password from this phone. The camera itself is unchanged.",
                         "Forget"
                     ) {
+                        activeSheet?.dismiss()
                         HlsLive.stop(this@MainActivity)
                         CameraEvents.stop(this@MainActivity)
                         Connections.setCameraHost(this@MainActivity, "")
@@ -1540,16 +1537,20 @@ class MainActivity : Activity() {
 
 
     private fun showObservabilitySheet() {
-        val refresh = ImageView(this).apply {
-            setImageResource(R.drawable.ic_refresh)
-            setColorFilter(accent)
-            contentDescription = "Refresh"
-            isClickable = true
-            isFocusable = true
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+        val handler = Handler(Looper.getMainLooper())
+        var stopped = false
+        var tick: Runnable? = null
+        data class Fingerprint(val size: Int, val id: String?, val status: String?, val finishedAt: Long?)
+        fun fingerprint(): Fingerprint {
+            val newest = CommandRecordStore.list(this, 1, 0).firstOrNull()
+            return Fingerprint(
+                CommandRecordStore.size(this), newest?.id, newest?.status, newest?.finished_at_ms
+            )
         }
-        bottomSheet("Observability", headerAction = refresh, fillHeight = true) { sheet ->
+        bottomSheet("Observability", onDismissExtra = {
+            stopped = true
+            tick?.let { handler.removeCallbacks(it) }
+        }, fillHeight = true) { sheet ->
             val scroll = ScrollView(this).apply {
                 isFillViewport = true
                 layoutParams = LinearLayout.LayoutParams(
@@ -1568,6 +1569,7 @@ class MainActivity : Activity() {
             var exhausted = false
             var historyRows: LinearLayout? = null
             var moreButton: TextView? = null
+            var lastFingerprint: Fingerprint? = null
             lateinit var rebuild: (Boolean) -> Unit
             val clearHistory = TextView(this).apply {
                 text = "Clear history"
@@ -1631,11 +1633,20 @@ class MainActivity : Activity() {
                 content.removeView(clearHistory)
                 content.addView(clearHistory)
             }
-            refresh.setOnClickListener {
-                it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-                rebuild(true)
-            }
             rebuild(true)
+            lastFingerprint = fingerprint()
+            tick = object : Runnable {
+                override fun run() {
+                    if (stopped) return
+                    val current = fingerprint()
+                    if (current != lastFingerprint) {
+                        rebuild(true)
+                        lastFingerprint = current
+                    }
+                    if (!stopped) handler.postDelayed(this, 2_000L)
+                }
+            }
+            handler.postDelayed(tick!!, 2_000L)
         }
     }
 
@@ -2188,10 +2199,8 @@ class MainActivity : Activity() {
                         this@MainActivity, targetId,
                         profile.optString("id")
                     )
-                    activeSheet?.dismiss()
                     showLinkDiagnostic(targetId, targetName)
                 } else {
-                    activeSheet?.dismiss()
                     showLinkDiagnostic(
                         targetId, targetName,
                         "That file is not a valid diagnostic profile."
@@ -3345,7 +3354,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(
-                    if (android.os.Build.VERSION.SDK_INT >= 31) (sheetFill and 0x00FFFFFF) or (0xDB shl 24)
+                    if (android.os.Build.VERSION.SDK_INT >= 31) (sheetFill and 0x00FFFFFF) or (0xF2 shl 24)
                     else sheetFill
                 )
                 cornerRadii = floatArrayOf(
@@ -3752,13 +3761,13 @@ class MainActivity : Activity() {
                                 }
                             },
                             pillButton("Forget", danger = true) {
-                                activeSheet?.dismiss()
                                 confirm(
                                     "Forget this device?",
                                     "Removes the device's address from this phone. " +
                                         "The device itself is unchanged.",
                                     "Forget"
                                 ) {
+                                    activeSheet?.dismiss()
                                     thread {
                                         if (isConnected) {
                                             BleClient.command(
@@ -3902,19 +3911,18 @@ class MainActivity : Activity() {
                                 }
                             },
                             pillButton("Diagnostic") {
-                                activeSheet?.dismiss()
                                 showLinkDiagnostic(id, name)
                             }
                         ))
                         sheet.addView(buttonRow(
                             pillButton("Forget", danger = true) {
-                                activeSheet?.dismiss()
                                 confirm(
                                     "Forget this link?",
                                     "Removes the paired target from this phone. " +
                                         "The device itself is unchanged.",
                                     "Forget"
                                 ) {
+                                    activeSheet?.dismiss()
                                     thread {
                                         StreamLinks.command(
                                             this@MainActivity,
