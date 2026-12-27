@@ -1746,6 +1746,7 @@ class MainActivity : Activity() {
         }
         val chart = existingChart ?: run {
             var inspectorDialog: Dialog? = null
+            var inspectorDetailView: TextView? = null
             lateinit var newChart: FlowChartView
             newChart = FlowChartView(this).apply {
                 setModel(nodes, links)
@@ -1753,12 +1754,17 @@ class MainActivity : Activity() {
                     if (node == null) {
                         inspectorDialog?.dismiss()
                         inspectorDialog = null
+                        inspectorDetailView = null
+                    } else if (inspectorDialog?.isShowing == true) {
+                        // Keep an already-open inspector in sync with refreshed node data.
+                        inspectorDetailView?.text = node.detail.ifBlank { "No additional details available." }
                     } else {
                         inspectorDialog = bottomSheet(
                             "Live Flow · ${node.title}",
                             onDismissExtra = {
                                 newChart.clearSelection()
                                 inspectorDialog = null
+                                inspectorDetailView = null
                             }
                         ) { sheet ->
                             sheet.addView(TextView(this@MainActivity).apply {
@@ -1768,18 +1774,20 @@ class MainActivity : Activity() {
                                 setTextColor(textSecondary)
                                 setPadding(0, dp(4), 0, dp(6))
                             })
+                            val detailText = TextView(this@MainActivity).apply {
+                                text = node.detail.ifBlank { "No additional details available." }
+                                textSize = 14f
+                                setTextColor(textPrimary)
+                                setTextIsSelectable(true)
+                                setLineSpacing(dp(3).toFloat(), 1f)
+                                setPadding(0, 0, 0, dp(12))
+                            }
+                            inspectorDetailView = detailText
                             val detailScroll = ScrollView(this@MainActivity).apply {
                                 isFillViewport = false
                                 isVerticalScrollBarEnabled = true
                                 overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-                                addView(TextView(this@MainActivity).apply {
-                                    text = node.detail.ifBlank { "No additional details available." }
-                                    textSize = 14f
-                                    setTextColor(textPrimary)
-                                    setTextIsSelectable(true)
-                                    setLineSpacing(dp(3).toFloat(), 1f)
-                                    setPadding(0, 0, 0, dp(12))
-                                })
+                                addView(detailText)
                             }
                             sheet.addView(detailScroll, LinearLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1793,6 +1801,8 @@ class MainActivity : Activity() {
             newChart
         }
         if (existingChart != null) chart.setModel(nodes, links)
+        // Keep this helper safe if the chart is ever reused with a different parent.
+        (chart.parent as? ViewGroup)?.removeView(chart)
         root.addView(chart)
         return chart
     }
