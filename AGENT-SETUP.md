@@ -128,3 +128,118 @@ to hear the bridge speak first.
 | No events ever arrive | The bridge service is stopped, or the app points at a different relay URL than the agent. Check the app's Relay tab and `/api/health`. |
 | The same event appears twice | Normal. Delivery is at-least-once; dedupe by event id and ack after handling. |
 | Pending count grows steadily | The consumer is down or not acking. Check the poller before anything else; the queue is bounded and old events are dropped when it fills. |
+
+## Verify encrypted commands end to end
+
+Event decryption alone does not prove command submission and result
+retrieval. With the bridge running and Step 2 values configured, run
+this read-only `describe` test. It requires Python 3 and `cryptography`
+(`python3 -m pip install cryptography`). Keep credentials private; do
+not paste them into chat, commit them or log request headers.
+
+```bash
+python3 - <<'PY'
+import base64
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+base = os.environ['BIFROST_RELAY_URL'].rstrip('/')
+token = os.environ['BIFROST_RELAY_TOKEN']
+key = base64.b64decode(
+    Path(os.environ['BIFROST_RELAY_KEY_FILE']).read_text().strip(),
+    validate=True,
+)
+if len(key) != 32:
+    raise ValueError('E2E key must decode to 32 bytes')
+aes = AESGCM(key)
+
+def call(path, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    headers = {'X-Relay-Token': token}
+    if data is not None:
+        headers['Content-Type'] = 'application/json'
+    request = Request(base + path, data=data, headers=headers)
+    with urlopen(request, timeout=15) as response:
+        result = json.load(response)
+    if not result.get('ok'):
+        raise RuntimeError('Relay reported an error: ' + str(result.get('error')))
+    return result
+
+nonce = secrets.token_bytes(12)
+plaintext = json.dumps({'kind': 'describe'}).encode()
+ct = aes.encrypt(nonce, plaintext, None)
+envelope = {
+    'v': 1,
+    'nonce': base64.b64encode(nonce).decode(),
+    'ct': base64.b64encode(ct).decode(),
+}
+# The relay expects the envelope in top-level `enc`, not `payload`.
+command_id = call('/api/commands', {'enc': envelope})['id']
+deadline = time.monotonic() + 60
+while time.monotonic() < deadline:
+    result = call('/api/command?' + urlencode({'id': command_id}))
+    if result.get('status') == 'done':
+        enc = result['result']['enc']
+        decoded = aes.decrypt(base64.b64decode(enc['nonce']),
+                              base64.b64decode(enc['ct']), None)
+        reply = json.loads(decoded)
+        if not reply.get('ok'):
+            raise RuntimeError('Bridge reported an error: ' + str(reply.get('error')))
+        print('Encrypted describe succeeded; devices:', len(reply.get('devices', [])))
+        break
+    time.sleep(2)
+else:
+    raise TimeoutError('Command did not complete within 60 seconds')
+PY
+```
+
+A relay `ok` with an id means **queued**, not executed. A `done` status
+with a successfully decrypted, `ok` response verifies the bridge round
+trip. Keep the full registry private: it can contain device names,
+addresses and activity. If the command stays pending, check that the
+bridge is running and connected to this relay. If the relay reports
+`unknown kind`, check the deployed relay's API contract and version:
+for E2E, encrypt the complete command and send `{"enc": <envelope>}`;
+never fall back to plaintext when E2E is enabled. Code, deployment and
+docs should be updated together; a repository push is not proof of a
+deployment.
+
+## BLE example: discover before writing
+
+For an explicitly authorized BLE action, first use encrypted `describe`
+to find the paired device, then send `ble` commands through the same
+E2E command/result flow above. These are **plaintext command objects
+before encryption**, not bodies to submit directly to the relay:
+
+```json
+{"kind":"ble","action":"connect","device":"<paired device name>"}
+{"kind":"ble","action":"services"}
+{"kind":"ble","action":"write","device":"<paired device name>","service":"<service-uuid>","characteristic":"<characteristic-uuid>","value_hex":"<documented hex bytes>","write_type":"no_response"}
+```
+
+Copy full hyphenated UUIDs from the `services` response and use
+`value_hex` for hex bytes; do not guess a vendor protocol. Select
+`no_response` only when the characteristic supports it and the device's
+protocol calls for it. A successful no-response write confirms the bridge
+started the write, not that the device changed state; verify separately.
+The `describe` example is read-only, but a BLE write can change a real
+device. Do not perform one without the owner's authorization.
+
+## Event polling is a separate deployment decision
+
+The command-result polling in the test above is not event consumption.
+Likewise, the Step 4 dry run only checks decryption; it does not set up a
+persistent poller and does not acknowledge events. If ongoing events are
+wanted, choose and actually configure one of the triggers in Step 5,
+verify it is running, and report its cadence and owner. Do not claim an
+event consumer is active merely because setup or a one-shot test passed.
+Use exactly one consumer per relay: ACKs are global. Reading pending events
+does not consume them; process first, ACK only completed event IDs, and
+handle duplicate delivery. The pending queue is bounded and old events
+may be dropped when full. See [AGENT-EVENT-POLLING.md](AGENT-EVENT-POLLING.md).
