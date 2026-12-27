@@ -49,11 +49,13 @@ class FlowChartView(context: Context) : View(context) {
     }
     private var scalingTouch = false
     private var selectedNodeId: String? = null
+    var onNodeSelected: ((Node?) -> Unit)? = null
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
             scalingTouch = true
             selectedNodeId = null
+            onNodeSelected?.invoke(null)
             invalidate()
             return true
         }
@@ -238,8 +240,9 @@ class FlowChartView(context: Context) : View(context) {
         nodes.forEachIndexed { i, node ->
             val r = nodeBounds(node, i, 0)
             fill.color = Color.rgb(22, 28, 38); fill.alpha = 255; canvas.drawRoundRect(r, 14f*density, 14f*density, fill)
-            stroke.color = Color.rgb(42, 52, 68); stroke.alpha = if (node.id == "cmd_idle") 130 else 255
-            stroke.strokeWidth = density; stroke.pathEffect = if (node.id == "cmd_idle") android.graphics.DashPathEffect(floatArrayOf(5f*density, 4f*density), 0f) else null
+            stroke.color = if (node.id == selectedNodeId) Color.rgb(56, 225, 255) else Color.rgb(42, 52, 68)
+            stroke.alpha = if (node.id == "cmd_idle" && node.id != selectedNodeId) 130 else 255
+            stroke.strokeWidth = if (node.id == selectedNodeId) 2f * density else density; stroke.pathEffect = if (node.id == "cmd_idle") android.graphics.DashPathEffect(floatArrayOf(5f*density, 4f*density), 0f) else null
             canvas.drawRoundRect(r, 14f*density, 14f*density, stroke); stroke.pathEffect = null
             fill.color = node.dotColor; fill.alpha = 255; canvas.drawCircle(r.left + 13f*density, r.centerY(), 4f*density, fill)
             val left = r.left + 24f*density
@@ -247,10 +250,6 @@ class FlowChartView(context: Context) : View(context) {
             drawEllipsized(canvas, node.detail, left, r.top + 39f*density, nodeW - 30f*density, detailPaint)
         }
         canvas.restore()
-        selectedNodeId?.let { id ->
-            val index = nodes.indexOfFirst { it.id == id }
-            if (index >= 0) drawNodeTooltip(canvas, nodes[index], nodeBounds(nodes[index], index, 0))
-        }
         val cx = recenterCenterX
         val cy = recenterCenterY
         val radius = recenterRadius
@@ -277,64 +276,6 @@ class FlowChartView(context: Context) : View(context) {
         canvas.drawText(android.text.TextUtils.ellipsize(text, android.text.TextPaint(paint), maxWidth, android.text.TextUtils.TruncateAt.END).toString(), x, baseline, paint)
     }
 
-    private fun drawNodeTooltip(canvas: Canvas, node: Node, canvasRect: android.graphics.RectF) {
-        val margin = 8f * density
-        val maxWidth = (width - 24f * density).coerceAtLeast(1f)
-        val padding = 12f * density
-        val titleWidth = titlePaint.measureText(node.title)
-        val measuredLines = wrapText(node.detail, detailPaint, maxWidth - padding * 2f, 4)
-        val detailWidth = measuredLines.maxOfOrNull { detailPaint.measureText(it) } ?: 0f
-        val bubbleWidth = (max(titleWidth, detailWidth) + padding * 2f).coerceAtMost(maxWidth)
-        val detailLines = wrapText(node.detail, detailPaint, bubbleWidth - padding * 2f, 4)
-        val titleHeight = titlePaint.fontMetrics.run { bottom - top }
-        val detailHeight = detailPaint.fontMetrics.run { bottom - top }
-        val gap = 4f * density
-        val bubbleHeight = padding * 2f + titleHeight + gap + detailHeight * detailLines.size
-        val screenRect = android.graphics.RectF(
-            offsetX + canvasRect.left * scale, offsetY + canvasRect.top * scale,
-            offsetX + canvasRect.right * scale, offsetY + canvasRect.bottom * scale
-        )
-        val left = (screenRect.centerX() - bubbleWidth / 2f).coerceIn(
-            margin, (width - margin - bubbleWidth).coerceAtLeast(margin)
-        )
-        val top = if (screenRect.top >= bubbleHeight + margin) screenRect.top - bubbleHeight - margin
-            else (screenRect.bottom + margin).coerceAtMost((height - bubbleHeight - margin).coerceAtLeast(margin))
-        val bubble = android.graphics.RectF(left, top, left + bubbleWidth, top + bubbleHeight)
-        fill.color = Color.rgb(22, 28, 38); fill.alpha = 255
-        canvas.drawRoundRect(bubble, 10f * density, 10f * density, fill)
-        stroke.color = node.dotColor; stroke.alpha = 255; stroke.strokeWidth = 1.5f * density
-        canvas.drawRoundRect(bubble, 10f * density, 10f * density, stroke)
-        val titleBaseline = top + padding - titlePaint.fontMetrics.top
-        canvas.drawText(node.title, left + padding, titleBaseline, titlePaint)
-        var baseline = titleBaseline + titlePaint.fontMetrics.bottom - titlePaint.fontMetrics.top + gap - detailPaint.fontMetrics.top
-        detailLines.forEach { line ->
-            canvas.drawText(line, left + padding, baseline, detailPaint)
-            baseline += detailHeight
-        }
-    }
-
-    private fun wrapText(text: String, paint: Paint, maxWidth: Float, maxLines: Int): List<String> {
-        if (text.isEmpty() || maxLines <= 0) return emptyList()
-        val lines = mutableListOf<String>()
-        var remaining = text.trim()
-        while (remaining.isNotEmpty() && lines.size < maxLines) {
-            val count = paint.breakText(remaining, true, maxWidth.coerceAtLeast(1f), null).coerceAtLeast(1)
-            var end = count.coerceAtMost(remaining.length)
-            if (end < remaining.length) {
-                val space = remaining.lastIndexOf(' ', end - 1)
-                if (space > 0) end = space
-            }
-            lines += remaining.substring(0, end).trim()
-            remaining = remaining.substring(end).trimStart()
-        }
-        if (remaining.isNotEmpty() && lines.isNotEmpty()) {
-            lines[lines.lastIndex] = android.text.TextUtils.ellipsize(
-                lines.last() + " …", android.text.TextPaint(paint), maxWidth, android.text.TextUtils.TruncateAt.END
-            ).toString()
-        }
-        return lines
-    }
-
     override fun onTouchEvent(event: MotionEvent): Boolean {
         gestureDetector.onTouchEvent(event)
         scaleDetector.onTouchEvent(event)
@@ -350,6 +291,7 @@ class FlowChartView(context: Context) : View(context) {
                     touchMoved = true
                     userInteracted = true
                     selectedNodeId = null
+                    onNodeSelected?.invoke(null)
                 }
                 offsetX += event.x - lastX; offsetY += event.y - lastY; clampOffsets(); invalidate()
                 lastX = event.x; lastY = event.y
@@ -369,11 +311,9 @@ class FlowChartView(context: Context) : View(context) {
                         if (nodeBounds(node, index, 0).contains(canvasX, canvasY)) node.id else null
                     }.firstOrNull()
                     val id = hit
-                    if (id == null || selectedNodeId == id) selectedNodeId = null
-                    else {
-                        selectedNodeId = id
-                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    }
+                    selectedNodeId = if (id == selectedNodeId) null else id
+                    if (selectedNodeId != null) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    onNodeSelected?.invoke(nodes.firstOrNull { it.id == selectedNodeId })
                     invalidate()
                 }
                 recenterDown = false
