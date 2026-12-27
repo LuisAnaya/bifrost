@@ -1570,6 +1570,7 @@ class MainActivity : Activity() {
             var historyRows: LinearLayout? = null
             var moreButton: TextView? = null
             var lastFingerprint: Fingerprint? = null
+            var liveFlowChart: FlowChartView? = null
             lateinit var rebuild: (Boolean) -> Unit
             val clearHistory = TextView(this).apply {
                 text = "Clear history"
@@ -1599,7 +1600,7 @@ class MainActivity : Activity() {
                     exhausted = false
                     content.removeAllViews()
                     buildObservabilitySummary(content)
-                    buildObservabilityFlow(content)
+                    liveFlowChart = buildObservabilityFlow(content, liveFlowChart)
                     addSectionTitle(content, "History")
                     val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                     historyRows = rows
@@ -1679,7 +1680,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun buildObservabilityFlow(root: LinearLayout) {
+    private fun buildObservabilityFlow(root: LinearLayout, existingChart: FlowChartView? = null): FlowChartView {
         addSectionTitle(root, "Live flow")
         val localActive = BridgeService.isRunning()
         val active = when (RelayClient.status) {
@@ -1743,11 +1744,12 @@ class MainActivity : Activity() {
             links += FlowChartView.Link(laneId, commandId, true)
             links += FlowChartView.Link(commandId, "executor", true)
         }
-        var inspectorDialog: Dialog? = null
-        lateinit var chart: FlowChartView
-        chart = FlowChartView(this).apply {
+        val chart = existingChart ?: run {
+            var inspectorDialog: Dialog? = null
+            lateinit var newChart: FlowChartView
+            newChart = FlowChartView(this).apply {
             setModel(nodes, links)
-            onNodeSelected = { node ->
+                onNodeSelected = { node ->
                 if (node == null) {
                     inspectorDialog?.dismiss()
                     inspectorDialog = null
@@ -1786,9 +1788,13 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320))
+            }
+            newChart
         }
+        if (existingChart != null) chart.setModel(nodes, links)
         root.addView(chart)
+        return chart
     }
 
     private fun addSectionTitle(root: LinearLayout, title: String) {
