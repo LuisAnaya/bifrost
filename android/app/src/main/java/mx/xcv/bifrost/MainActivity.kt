@@ -1757,7 +1757,10 @@ class MainActivity : Activity() {
                         inspectorDetailView = null
                     } else if (inspectorDialog?.isShowing == true) {
                         // Keep an already-open inspector in sync with refreshed node data.
-                        inspectorDetailView?.text = node.detail.ifBlank { "No additional details available." }
+                        val nextDetail = node.detail.ifBlank { "No additional details available." }
+                        if (inspectorDetailView?.text?.toString() != nextDetail) {
+                            inspectorDetailView?.text = nextDetail
+                        }
                     } else {
                         inspectorDialog = bottomSheet(
                             "Live Flow · ${node.title}",
