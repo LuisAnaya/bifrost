@@ -36,7 +36,6 @@ class FlowChartView(context: Context) : View(context) {
     private var offsetX = 0f
     private var offsetY = 0f
     private var initialized = false
-    private var userInteracted = false
     private var shown = true
     private var animating = false
     private val handler = Handler(Looper.getMainLooper())
@@ -63,7 +62,6 @@ class FlowChartView(context: Context) : View(context) {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             val old = scale
             scale = (scale * detector.scaleFactor).coerceIn(0.5f, 1.5f)
-            userInteracted = true
             val factor = scale / old
             offsetX = detector.focusX - (detector.focusX - offsetX) * factor
             offsetY = detector.focusY - (detector.focusY - offsetY) * factor
@@ -122,15 +120,26 @@ class FlowChartView(context: Context) : View(context) {
     }
 
     fun setModel(nodes: List<Node>, links: List<Link>) {
+        // Keep the content coordinate at the viewport center stable as live data changes.
+        val centerContentX = if (initialized && width > 0) (width / 2f - offsetX) / scale else 0f
+        val centerContentY = if (initialized && height > 0) (height / 2f - offsetY) / scale else 0f
         this.nodes = nodes.toList()
         this.links = links.toList()
-        selectedNodeId = null
+        selectedNodeId = selectedNodeId?.takeIf { id -> this.nodes.any { it.id == id } }
         val counts = IntArray(5)
         this.nodes.forEach { if (it.column in 0..4) counts[it.column]++ }
         val rows = max(1, counts.maxOrNull() ?: 1)
         contentW = 4f * pitchX + nodeW
         contentH = (rows - 1) * pitchY + nodeH
-        if (!userInteracted && width > 0 && height > 0) initializeOffsets()
+        if (width > 0 && height > 0) {
+            if (initialized) {
+                offsetX = width / 2f - centerContentX * scale
+                offsetY = height / 2f - centerContentY * scale
+                clampOffsets()
+            } else {
+                initializeOffsets()
+            }
+        }
         syncAnimation()
         invalidate()
     }
@@ -167,7 +176,17 @@ class FlowChartView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w > 0 && h > 0) initializeOffsets()
+        if (w <= 0 || h <= 0) return
+        if (!initialized || oldw <= 0 || oldh <= 0) {
+            initializeOffsets()
+            return
+        }
+        // Preserve the same content point under the viewport center across layout changes.
+        val centerContentX = (oldw / 2f - offsetX) / scale
+        val centerContentY = (oldh / 2f - offsetY) / scale
+        offsetX = w / 2f - centerContentX * scale
+        offsetY = h / 2f - centerContentY * scale
+        clampOffsets()
     }
 
     private fun clampOffsets() {
@@ -294,7 +313,6 @@ class FlowChartView(context: Context) : View(context) {
             MotionEvent.ACTION_MOVE -> if (dragging && !scaleDetector.isInProgress) {
                 if (kotlin.math.hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()) > touchSlop) {
                     touchMoved = true
-                    userInteracted = true
                     selectedNodeId = null
                     onNodeSelected?.invoke(null)
                 }
