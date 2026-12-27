@@ -338,7 +338,7 @@ class MainActivity : Activity() {
     private fun buildNav(): LinearLayout {
         navBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = pillDrawable(cardFill, cardStroke)
+            background = GlassDrawable(dp(35).toFloat(), resources.displayMetrics.density)
             setPadding(dp(8), dp(8), dp(8), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(70)
@@ -365,6 +365,7 @@ class MainActivity : Activity() {
                 }
                 setPadding(0, dp(4), 0, dp(2))
                 isClickable = true
+                pressable()
                 setOnClickListener {
                     performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                     selectTab(index)
@@ -404,14 +405,20 @@ class MainActivity : Activity() {
         navItems.forEachIndexed { i, item ->
             val active = i == index
             item.background = if (active) {
-                GradientDrawable().apply {
-                    setColor(solidTint(tabColors[i], 38))
-                    cornerRadius = dp(26).toFloat()
-                }
+                GlassDrawable(
+                    dp(26).toFloat(), resources.displayMetrics.density,
+                    intArrayOf(solidTint(tabColors[i], 72), solidTint(tabColors[i], 24)),
+                    intArrayOf(tabColors[i], solidTint(tabColors[i], 40))
+                )
             } else null
             navIcons[i].setColorFilter(if (active) tabColors[i] else textSecondary)
             navLabels[i].setTextColor(if (active) tabColors[i] else textSecondary)
             navLabels[i].typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            if (active) item.glow(tabColors[i], 8f) else item.elevation = 0f
+        }
+        // Not during a finger drag: the page is already moving.
+        if (entering && !tabSettling && !dragActive) {
+            (pages.getOrNull(index)?.getChildAt(0) as? ViewGroup)?.cascadeIn()
         }
         // Landing on Status syncs it live (Luis, 2026-12-16):
         // changes made on other tabs show here at once.
@@ -823,13 +830,10 @@ class MainActivity : Activity() {
             val tile = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                background = GradientDrawable().apply {
-                    setColor(cardFill)
-                    cornerRadius = dp(20).toFloat()
-                    setStroke(dp(1), cardStroke)
-                }
+                background = GlassDrawable(dp(20).toFloat(), resources.displayMetrics.density)
                 setPadding(0, dp(11), 0, dp(10))
                 isClickable = true
+                pressable()
                 setOnClickListener {
                     performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                     onClick()
@@ -2875,18 +2879,14 @@ class MainActivity : Activity() {
                 text = title
                 textSize = 11f
                 typeface = Typeface.DEFAULT_BOLD
-                letterSpacing = 0.18f
+                letterSpacing = 0.08f
                 setTextColor(textSecondary)
                 setPadding(dp(4), dp(16), 0, dp(6))
             })
         }
         val c = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(cardFill)
-                cornerRadius = dp(24).toFloat()
-                setStroke(dp(1), cardStroke)
-            }
+            background = GlassDrawable(dp(24).toFloat(), resources.displayMetrics.density)
             setPadding(dp(15), dp(14), dp(15), dp(16))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -2924,6 +2924,7 @@ class MainActivity : Activity() {
             setImageResource(icon)
             contentDescription = desc
             isClickable = true
+            pressable()
             setColorFilter(textPrimary)
             background = GradientDrawable().apply {
                 setColor(cardFill)
@@ -3003,10 +3004,16 @@ class MainActivity : Activity() {
                     else -> textPrimary
                 }
             )
-            background = pillDrawable(
-                if (primary) solidTint(accent, 38) else Color.rgb(30, 39, 53),
-                if (primary) accent else cardStroke
+            val shape = if (primary) GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, violet)
+            ).apply { cornerRadius = dp(999).toFloat() }
+            else pillDrawable(Color.rgb(30, 39, 53), if (danger) solidTint(red, 120) else cardStroke)
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x40FFFFFF), shape, null
             )
+            stateListAnimator = null
+            if (primary) { setTextColor(bg); glow(accent, 10f) }
+            pressable()
             setPadding(dp(14), dp(4), dp(14), dp(4))
             // Every element answers the tap (Luis, 2026-12-14):
             // a light haptic tick lives in the shared builders, so
@@ -3021,6 +3028,8 @@ class MainActivity : Activity() {
     private fun buttonRow(vararg buttons: Button): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            clipToPadding = false
+            clipChildren = false
             setPadding(0, dp(14), 0, 0)
         }
         buttons.forEachIndexed { i, b ->
@@ -3291,10 +3300,18 @@ class MainActivity : Activity() {
     ): Dialog {
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        if (android.os.Build.VERSION.SDK_INT >= 31) dialog.window?.apply {
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            attributes = attributes.apply { blurBehindRadius = dp(24) }
+        }
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(sheetFill)
+                setColor(
+                    if (android.os.Build.VERSION.SDK_INT >= 31 && windowManager.isCrossWindowBlurEnabled)
+                        (sheetFill and 0x00FFFFFF) or (0xE0 shl 24)
+                    else sheetFill
+                )
                 cornerRadii = floatArrayOf(
                     dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(), dp(22).toFloat(),
                     0f, 0f, 0f, 0f
