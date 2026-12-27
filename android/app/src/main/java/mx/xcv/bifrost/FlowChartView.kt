@@ -120,9 +120,6 @@ class FlowChartView(context: Context) : View(context) {
     }
 
     fun setModel(nodes: List<Node>, links: List<Link>) {
-        // Keep the content coordinate at the viewport center stable as live data changes.
-        val centerContentX = if (initialized && width > 0) (width / 2f - offsetX) / scale else 0f
-        val centerContentY = if (initialized && height > 0) (height / 2f - offsetY) / scale else 0f
         this.nodes = nodes.toList()
         this.links = links.toList()
         val previousSelectedNodeId = selectedNodeId
