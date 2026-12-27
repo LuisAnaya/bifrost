@@ -124,7 +124,9 @@ class FlowChartView(context: Context) : View(context) {
         this.links = links.toList()
         val previousSelectedNodeId = selectedNodeId
         selectedNodeId = previousSelectedNodeId?.takeIf { id -> this.nodes.any { it.id == id } }
-        if (previousSelectedNodeId != null && selectedNodeId == null) onNodeSelected?.invoke(null)
+        if (previousSelectedNodeId != null) {
+            onNodeSelected?.invoke(selectedNodeId?.let { id -> this.nodes.firstOrNull { it.id == id } })
+        }
         val counts = IntArray(5)
         this.nodes.forEach { if (it.column in 0..4) counts[it.column]++ }
         val rows = max(1, counts.maxOrNull() ?: 1)
@@ -132,8 +134,7 @@ class FlowChartView(context: Context) : View(context) {
         contentH = (rows - 1) * pitchY + nodeH
         if (width > 0 && height > 0) {
             if (initialized) {
-                offsetX = width / 2f - centerContentX * scale
-                offsetY = height / 2f - centerContentY * scale
+                // Keep the current camera offsets; clamp only if content bounds changed.
                 clampOffsets()
             } else {
                 initializeOffsets()
