@@ -1745,6 +1745,31 @@ class MainActivity : Activity() {
         }
         val chart = FlowChartView(this).apply {
             setModel(nodes, links)
+            onNodeSelected = { node ->
+                if (node != null) {
+                    bottomSheet("Live Flow · ${node.title}") { sheet ->
+                        sheet.addView(TextView(this@MainActivity).apply {
+                            text = "Full node details"
+                            textSize = 11f
+                            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                            setTextColor(textSecondary)
+                            setPadding(0, dp(4), 0, dp(6))
+                        })
+                        sheet.addView(TextView(this@MainActivity).apply {
+                            text = node.detail.ifBlank { "No additional details available." }
+                            textSize = 14f
+                            setTextColor(textPrimary)
+                            setTextIsSelectable(true)
+                            setLineSpacing(dp(3).toFloat(), 1f)
+                            setPadding(0, 0, 0, dp(12))
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            )
+                        })
+                    }
+                }
+            }
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320))
         }
         root.addView(chart)
