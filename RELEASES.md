@@ -1,4 +1,16 @@
-## 1.36.34 — 2026-12-26 (current)
+## 1.36.35 — 2026-12-26 (current)
+
+A visual revamp of the whole app. Cards, the navigation bar and the quick-action tiles are now translucent glass panels with lit gradient edges over a slowly drifting aurora backdrop; controls sink and spring back when pressed, tabs cascade in when entered, and primary buttons carry a gradient fill with a ripple. Dialogs frost the app's own interface behind them (an in-tree blur, so it also works on devices that block cross-window blur) while the sheet panel itself stays at 95% opacity. Dialogs now stack everywhere: a sheet opened from another sheet opens on top, closing it returns to the one beneath, and the Forget confirmations close their parent sheet only after confirming. The Observability sheet is live: it refreshes itself whenever the command records change, and the manual refresh button is gone. In the live flow view, tapping a node now shows its full detail in a tooltip, with the usual haptic tick.
+
+**Download:** [bifrost-1.36.35.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.35/bifrost-1.36.35.apk)
+**SHA-256:** c631c65e1cc78cfe91f4af7d1eb57a02f4b7b82d63aac012221966f4769fc361
+**Signing:** bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e
+
+versionCode: 173
+versionName: 1.36.35
+commit: f1ca0c8
+
+## 1.36.34 — 2026-12-26
 
 The Relay tab gains an on-device command log. Every command the bridge runs, whether it arrives over the relay or the local HTTP interface, is recorded on the phone with sanitized, size-capped snapshots of its payload and result. The log opens from the Command log entry in the Relay tab: a flow view of the pipeline (Source, Intake, Lanes, Commands), per-command detail with timing segments and the decrypted payload and result masked until tapped to reveal (decrypted data never leaves the phone; the relay still carries metadata only), and a Clear history action that also wipes the legacy audit file. A panic now wipes the command records too. Records reconcile themselves: a command left in a non-terminal state past its lane budget is marked Expired instead of showing Running forever, and a budget-exceeded record is now saved even when posting its result to the relay fails.
 
