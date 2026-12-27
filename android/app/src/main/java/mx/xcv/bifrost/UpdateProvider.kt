@@ -41,10 +41,14 @@ class UpdateProvider : ContentProvider() {
     override fun getType(uri: Uri): String =
         "application/vnd.android.package-archive"
 
-    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
-        ParcelFileDescriptor.open(
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        if (mode != "r" || uri.authority != AUTHORITY || uri.pathSegments.size != 1) {
+            throw FileNotFoundException("invalid update URI or mode")
+        }
+        return ParcelFileDescriptor.open(
             fileFor(uri), ParcelFileDescriptor.MODE_READ_ONLY
         )
+    }
 
     override fun query(
         uri: Uri, projection: Array<out String>?, selection: String?,

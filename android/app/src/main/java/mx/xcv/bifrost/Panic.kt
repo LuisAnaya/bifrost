@@ -7,8 +7,7 @@ import kotlin.concurrent.thread
  * The panic command: the bridge destroys itself on receipt.
  *
  * Triggered only by an authenticated command (local POST /panic with the
- * bridge token, or a relay command, encrypted or the one plaintext
- * exception). The result is posted first so the agent gets confirmation;
+ * bridge token, or a relay command that passed E2E decryption). The result is posted first so the agent gets confirmation;
  * then the app disables the relay, disconnects both devices, wipes its
  * ADB identity (the pairings become useless without the app's key),
  * clears the E2E key, rotates the bridge token (the old one dies, which
@@ -61,6 +60,16 @@ object Panic {
             Audit.clear(app)
             try {
                 Connections.setRelayKey(app, "")
+                val prefs = app.getSharedPreferences("bifrost", Context.MODE_PRIVATE)
+                val editor = prefs.edit()
+                for (name in prefs.all.keys) {
+                    if (name == "camera_password" || name == "sec_camera_password" ||
+                        name.startsWith("link_wpa_") || name.startsWith("sec_link_wpa_")
+                    ) {
+                        editor.remove(name)
+                    }
+                }
+                editor.apply()
                 Connections.regenerateToken(app)
             } catch (e: Exception) {
                 // ignore: the service stop below still applies

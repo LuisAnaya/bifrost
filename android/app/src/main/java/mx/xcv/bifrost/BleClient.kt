@@ -18,6 +18,7 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -36,7 +37,7 @@ object BleClient {
     private val CCCD: UUID =
         UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
-    private var gatt: BluetoothGatt? = null
+    @Volatile private var gatt: BluetoothGatt? = null
 
     @Volatile private var connectedAddress: String? = null
 
@@ -56,6 +57,7 @@ object BleClient {
      * after 90 idle seconds, so the peripheral's own app is never
      * blocked for long. Pairing records are unaffected.
      */
+    @Synchronized
     fun tick() {
         if (connectedAddress != null &&
             System.currentTimeMillis() - lastUsedMs > 90_000
@@ -73,7 +75,7 @@ object BleClient {
         }
     }
 
-    private val subscribed = mutableSetOf<String>()
+    private val subscribed = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile private var opLatch: CountDownLatch? = null
     @Volatile private var opOk = false
@@ -100,6 +102,7 @@ object BleClient {
         val done = try {
             latch.await(seconds, TimeUnit.SECONDS)
         } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             false
         }
         opLatch = null
@@ -315,13 +318,21 @@ object BleClient {
     // The command.
     // ------------------------------------------------------------------
 
+    @Synchronized
     fun command(context: Context, body: JSONObject): JSONObject {
         val action = body.optString("action")
         if (action == "status") {
             return JSONObject().put("ok", true)
                 .put("status", statusSummary(context))
         }
-        guard(context)?.let { return it }
+        try {
+            guard(context)?.let { return it }
+        } catch (e: SecurityException) {
+            return Actions.fail(
+                "permission_denied",
+                "Bluetooth permission was revoked or is unavailable"
+            )
+        }
         // A paired device may be referenced by name, index or address
         // through "device" instead of a raw "address".
         if (body.has("device") && !body.has("address")) {
@@ -336,8 +347,18 @@ object BleClient {
         if (connectedAddress != null) {
             lastUsedMs = System.currentTimeMillis()
         }
-        val adapter = adapter(context)!!
-        return when (action) {
+        val adapter = try {
+            adapter(context) ?: return Actions.fail(
+                "device_unavailable", "Bluetooth adapter is unavailable"
+            )
+        } catch (e: SecurityException) {
+            return Actions.fail(
+                "permission_denied",
+                "Bluetooth permission was revoked or is unavailable"
+            )
+        }
+        return try {
+            when (action) {
             "scan" -> {
                 val seconds = body.optInt("seconds", 6)
                     .coerceIn(1, 15)
@@ -545,6 +566,11 @@ object BleClient {
                         "write needs value_b64, value_hex or value_text"
                     )
                 }
+                if (value.size > 512) {
+                    return Actions.fail(
+                        "invalid_param", "BLE write payload exceeds 512 bytes", "value"
+                    )
+                }
                 // A caller that knows the peripheral can force the
                 // write type: some characteristics offer both types,
                 // and their owners never answer a with-response write.
@@ -649,20 +675,32 @@ object BleClient {
                         @Suppress("DEPRECATION")
                         g.writeDescriptor(cccd)
                     }
-                    if (started && !awaitOp(10)) {
+                    if (!started) {
+                        return Actions.fail(
+                            "exec_failed",
+                            "the subscription descriptor write could not be started"
+                        )
+                    }
+                    if (!awaitOp(10)) {
                         return Actions.fail(
                             "exec_failed",
                             "the subscription write timed out"
                         )
                     }
                 }
-                val key = ch.uuid.toString()
+                val key = "${ch.service.uuid}:${ch.uuid}"
                 if (on) subscribed.add(key) else subscribed.remove(key)
                 JSONObject().put("ok", true)
                     .put("subscribed", JSONArray(subscribed.toList()))
             }
             else -> Actions.fail(
                 "unknown_action", "unknown ble action: $action"
+            )
+            }
+        } catch (e: SecurityException) {
+            Actions.fail(
+                "permission_denied",
+                "Bluetooth permission was revoked or is unavailable"
             )
         }
     }

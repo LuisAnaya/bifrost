@@ -42,6 +42,7 @@ object CameraClient {
     private const val CONNECT_TIMEOUT_MS = 6_000
     private const val READ_TIMEOUT_MS = 12_000
     private const val USER = "admin"
+    private const val MAX_CAMERA_RESPONSE_BYTES = 8 * 1024 * 1024
 
     fun execute(context: Context, body: JSONObject): JSONObject {
         val action = body.optString("action")
@@ -155,7 +156,7 @@ object CameraClient {
         return soap(
             context, serviceUrl(context, host, "imaging"), "timg",
             "<timg:GetImagingSettings>" +
-                "<timg:VideoSourceToken>$token</timg:VideoSourceToken>" +
+                "<timg:VideoSourceToken>${xmlEscape(token)}</timg:VideoSourceToken>" +
                 "</timg:GetImagingSettings>"
         )
     }
@@ -177,7 +178,7 @@ object CameraClient {
             val options = soap(
                 context, serviceUrl(context, host, "imaging"), "timg",
                 "<timg:GetOptions>" +
-                    "<timg:VideoSourceToken>$token</timg:VideoSourceToken>" +
+                    "<timg:VideoSourceToken>${xmlEscape(token)}</timg:VideoSourceToken>" +
                     "</timg:GetOptions>"
             )
             val ranges = JSONObject()
@@ -221,7 +222,7 @@ object CameraClient {
         val sharpness = merged("Sharpness", "sharpness")
         if (
             listOf(brightness, saturation, contrast, sharpness)
-                .any { it.isNaN() }
+                .any { !it.isFinite() }
         ) {
             return error(
                 "imaging_set needs brightness, saturation, contrast " +
@@ -232,7 +233,7 @@ object CameraClient {
         soap(
             context, serviceUrl(context, host, "imaging"), "timg",
             "<timg:SetImagingSettings>" +
-                "<timg:VideoSourceToken>$token</timg:VideoSourceToken>" +
+                "<timg:VideoSourceToken>${xmlEscape(token)}</timg:VideoSourceToken>" +
                 "<timg:ImagingSettings>" +
                 "<tt:Brightness>$brightness</tt:Brightness>" +
                 "<tt:ColorSaturation>$saturation</tt:ColorSaturation>" +
@@ -373,11 +374,12 @@ object CameraClient {
         val xml = soap(
             context, serviceUrl(context, host, "media"), "trt",
             "<trt:GetSnapshotUri>" +
-                "<trt:ProfileToken>$token</trt:ProfileToken>" +
+                "<trt:ProfileToken>${xmlEscape(token)}</trt:ProfileToken>" +
                 "</trt:GetSnapshotUri>"
         )
         val uri = tag(xml, "Uri")
             ?: throw IllegalStateException("the camera gave no snapshot address")
+        validateCameraUrl(host, uri, setOf("http", "https"))
         return fetchWithDigest(context, uri)
             ?: throw IllegalStateException("the snapshot download failed")
     }
@@ -427,7 +429,7 @@ object CameraClient {
                 "<tt:Stream>RTP-Unicast</tt:Stream>" +
                 "<tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport>" +
                 "</trt:StreamSetup>" +
-                "<trt:ProfileToken>$token</trt:ProfileToken>" +
+                "<trt:ProfileToken>${xmlEscape(token)}</trt:ProfileToken>" +
                 "</trt:GetStreamUri>"
         )
         return tag(xml, "Uri")
@@ -581,11 +583,19 @@ object CameraClient {
                 headers: Map<String, String>
             ): Triple<Int, Map<String, String>, ByteArray> {
                 cseq++
+                require(target.none { it == '\r' || it == '\n' }) {
+                    "invalid RTSP request target"
+                }
                 val sb = StringBuilder()
                 sb.append("$method $target RTSP/1.0\r\n")
                 sb.append("CSeq: $cseq\r\n")
                 sb.append("User-Agent: Bifrost\r\n")
-                for ((k, v) in headers) sb.append("$k: $v\r\n")
+                for ((k, v) in headers) {
+                    require(v.none { it == '\r' || it == '\n' }) {
+                        "invalid RTSP header value"
+                    }
+                    sb.append("$k: $v\r\n")
+                }
                 sb.append("\r\n")
                 output.write(sb.toString().toByteArray(Charsets.US_ASCII))
                 output.flush()
@@ -604,8 +614,8 @@ object CameraClient {
                 ?: return error("the stream has no audio track to send to")
             val videoControl = parseVideoControl(sdp)
                 ?: return error("the stream has no video track")
-            val audioUrl = resolveRtspControl(url, audioControl)
-            val videoUrl = resolveRtspControl(url, videoControl)
+            val audioUrl = resolveRtspControl(host, url, audioControl)
+            val videoUrl = resolveRtspControl(host, url, videoControl)
             // The backchannel joins the SAME session as the video
             // stream: a standalone audio session is accepted by
             // this server family but its audio never reaches the
@@ -793,17 +803,23 @@ object CameraClient {
         return null
     }
 
-    private fun resolveRtspControl(base: String, control: String): String {
-        if (control == "*") return base
-        if (control.startsWith("rtsp://")) return control
-        val uri = java.net.URI(base)
+    private fun resolveRtspControl(
+        host: String, base: String, control: String
+    ): String {
+        val safeBase = validateCameraUrl(host, base, setOf("rtsp"))
+        if (control == "*") return safeBase
+        if (control.startsWith("rtsp://", ignoreCase = true)) {
+            return validateCameraUrl(host, control, setOf("rtsp"))
+        }
+        val uri = java.net.URI(safeBase)
         val port = if (uri.port > 0) uri.port else 554
-        return if (control.startsWith("/")) {
+        val resolved = if (control.startsWith("/")) {
             "rtsp://${uri.host}:$port$control"
         } else {
             val parent = (uri.path ?: "").substringBeforeLast('/', "")
             "rtsp://${uri.host}:$port$parent/$control"
         }
+        return validateCameraUrl(host, resolved, setOf("rtsp"))
     }
 
     /** ITU G.711 A-law encoding of one 16-bit PCM sample. */
@@ -853,7 +869,7 @@ object CameraClient {
         soap(
             context, serviceUrl(context, host, "ptz"), "tptz",
             "<tptz:ContinuousMove>" +
-                "<tptz:ProfileToken>$token</tptz:ProfileToken>" +
+                "<tptz:ProfileToken>${xmlEscape(token)}</tptz:ProfileToken>" +
                 "<tptz:Velocity>" +
                 "<tt:PanTilt x=\"$x\" y=\"$y\"/>" +
                 "<tt:Zoom x=\"$z\"/>" +
@@ -877,7 +893,7 @@ object CameraClient {
         soap(
             context, serviceUrl(context, host, "ptz"), "tptz",
             "<tptz:Stop>" +
-                "<tptz:ProfileToken>$token</tptz:ProfileToken>" +
+                "<tptz:ProfileToken>${xmlEscape(token)}</tptz:ProfileToken>" +
                 "<tptz:PanTilt>true</tptz:PanTilt>" +
                 "<tptz:Zoom>true</tptz:Zoom>" +
                 "</tptz:Stop>"
@@ -890,7 +906,7 @@ object CameraClient {
         val xml = soap(
             context, serviceUrl(context, host, "ptz"), "tptz",
             "<tptz:GetPresets>" +
-                "<tptz:ProfileToken>$token</tptz:ProfileToken>" +
+                "<tptz:ProfileToken>${xmlEscape(token)}</tptz:ProfileToken>" +
                 "</tptz:GetPresets>"
         )
         val arr = JSONArray()
@@ -920,8 +936,8 @@ object CameraClient {
         soap(
             context, serviceUrl(context, host, "ptz"), "tptz",
             "<tptz:GotoPreset>" +
-                "<tptz:ProfileToken>$token</tptz:ProfileToken>" +
-                "<tptz:PresetToken>$preset</tptz:PresetToken>" +
+                "<tptz:ProfileToken>${xmlEscape(token)}</tptz:ProfileToken>" +
+                "<tptz:PresetToken>${xmlEscape(preset)}</tptz:PresetToken>" +
                 "</tptz:GotoPreset>"
         )
         return JSONObject().put("ok", true).put("preset", preset)
@@ -944,7 +960,9 @@ object CameraClient {
             "bifrost_camera", Context.MODE_PRIVATE
         )
         val cached = prefs.getString("svc_$service", null)
-        if (cached != null) return cached
+        if (cached != null) return validateCameraUrl(
+            host, cached, setOf("http", "https")
+        )
         val fallback = when (service) {
             "media" -> "http://$host:$ONVIF_PORT/onvif/media_service"
             "ptz" -> "http://$host:$ONVIF_PORT/onvif/ptz_service"
@@ -970,8 +988,12 @@ object CameraClient {
                 if (xaddr != null) {
                     editor.putString("svc_$name", xaddr)
                     if (name == service) {
+                        val safeXAddr = validateCameraUrl(
+                            host, xaddr, setOf("http", "https")
+                        )
+                        editor.putString("svc_$name", safeXAddr)
                         editor.apply()
-                        return xaddr
+                        return safeXAddr
                     }
                 }
             }
@@ -979,7 +1001,7 @@ object CameraClient {
         } catch (e: Exception) {
             // Discovery failed; the conventional path may still work.
         }
-        return fallback
+        return validateCameraUrl(host, fallback, setOf("http", "https"))
     }
 
     fun soap(
@@ -989,33 +1011,38 @@ object CameraClient {
         val password = Connections.cameraPassword(context)
         val envelope = buildEnvelope(password, ns, inner, extraHeader)
         val conn = open(url)
-        conn.requestMethod = "POST"
-        conn.setRequestProperty(
-            "Content-Type", "application/soap+xml; charset=utf-8"
-        )
-        conn.doOutput = true
-        conn.outputStream.use { it.write(envelope.toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        val text = (
-            if (code in 200..299) conn.inputStream else conn.errorStream
-            )?.readBytes()?.toString(Charsets.UTF_8) ?: ""
-        if (code !in 200..299) {
-            val fault = tag(text, "faultstring") ?: tag(text, "Text")
-            throw IllegalStateException(
-                "the camera answered HTTP $code" +
-                    (if (fault != null) ": $fault" else "")
+        try {
+            conn.requestMethod = "POST"
+            conn.setRequestProperty(
+                "Content-Type", "application/soap+xml; charset=utf-8"
             )
+            conn.doOutput = true
+            conn.outputStream.use { it.write(envelope.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.use {
+                readLimited(it, MAX_CAMERA_RESPONSE_BYTES).toString(Charsets.UTF_8)
+            } ?: ""
+            if (code !in 200..299) {
+                val fault = tag(text, "faultstring") ?: tag(text, "Text")
+                throw IllegalStateException(
+                    "the camera answered HTTP $code" +
+                        (if (fault != null) ": $fault" else "")
+                )
+            }
+            val fault = Regex(
+                "<(?:\\w+:)?Fault>"
+            ).find(text)
+            if (fault != null) {
+                val reason = tag(text, "Text") ?: tag(text, "faultstring")
+                throw IllegalStateException(
+                    "the camera refused: " + (reason ?: "SOAP fault")
+                )
+            }
+            return text
+        } finally {
+            conn.disconnect()
         }
-        val fault = Regex(
-            "<(?:\\w+:)?Fault>"
-        ).find(text)
-        if (fault != null) {
-            val reason = tag(text, "Text") ?: tag(text, "faultstring")
-            throw IllegalStateException(
-                "the camera refused: " + (reason ?: "SOAP fault")
-            )
-        }
-        return text
     }
 
     private fun buildEnvelope(
@@ -1080,18 +1107,25 @@ object CameraClient {
     private fun fetchWithDigest(context: Context, uri: String): ByteArray? {
         val password = Connections.cameraPassword(context)
         var conn = open(uri)
-        conn.requestMethod = "GET"
-        if (conn.responseCode == 401 && password.isNotEmpty()) {
-            val challenge = conn.getHeaderField("WWW-Authenticate") ?: ""
-            val authorization = digestHeader(
-                "GET", uri, challenge, password
-            ) ?: return null
-            conn = open(uri)
+        try {
             conn.requestMethod = "GET"
-            conn.setRequestProperty("Authorization", authorization)
+            if (conn.responseCode == 401 && password.isNotEmpty()) {
+                val challenge = conn.getHeaderField("WWW-Authenticate") ?: ""
+                val authorization = digestHeader(
+                    "GET", uri, challenge, password
+                ) ?: return null
+                conn.disconnect()
+                conn = open(uri)
+                conn.requestMethod = "GET"
+                conn.setRequestProperty("Authorization", authorization)
+            }
+            if (conn.responseCode !in 200..299) return null
+            return conn.inputStream.use {
+                readLimited(it, MAX_CAMERA_RESPONSE_BYTES)
+            }
+        } finally {
+            conn.disconnect()
         }
-        if (conn.responseCode !in 200..299) return null
-        return conn.inputStream.use { it.readBytes() }
     }
 
     private fun digestHeader(
@@ -1114,8 +1148,11 @@ object CameraClient {
         val ha1 = md5("$USER:$realm:$password")
         val ha2 = md5("$method:$path")
         return if (qop != null && qop.contains("auth")) {
-            val cnonce = "bifrost1"
-            val nc = "00000001"
+            val cnonce = ByteArray(16).also {
+                SecureRandom().nextBytes(it)
+            }.joinToString("") { "%02x".format(it) }
+            val nc = DIGEST_NONCE_COUNT.incrementAndGet()
+                .toString(16).padStart(8, '0')
             val response = md5("$ha1:$nonce:$nc:$cnonce:auth:$ha2")
             "Digest username=\"$USER\", realm=\"$realm\", " +
                 "nonce=\"$nonce\", uri=\"$path\", qop=auth, " +
@@ -1125,6 +1162,20 @@ object CameraClient {
             "Digest username=\"$USER\", realm=\"$realm\", " +
                 "nonce=\"$nonce\", uri=\"$path\", response=\"$response\""
         }
+    }
+
+    private fun readLimited(input: java.io.InputStream, limit: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            if (out.size() + count > limit) {
+                throw IllegalStateException("camera response exceeds size limit")
+            }
+            out.write(buffer, 0, count)
+        }
+        return out.toByteArray()
     }
 
     private fun open(url: String): HttpURLConnection =
@@ -1138,6 +1189,27 @@ object CameraClient {
     fun tag(xml: String, name: String): String? = Regex(
         "<(?:\\w+:)?$name(?:\\s[^>]*)?>([^<]+)</(?:\\w+:)?$name>"
     ).find(xml)?.groupValues?.get(1)?.trim()
+
+    private fun validateCameraUrl(
+        configuredHost: String, value: String, schemes: Set<String>
+    ): String {
+        val uri = java.net.URI(value)
+        val targetHost = uri.host ?: throw IllegalArgumentException("camera URL has no host")
+        require(uri.scheme?.lowercase() in schemes) { "unsupported camera URL scheme" }
+        require(targetHost.equals(configuredHost, ignoreCase = true) &&
+            isPrivateLan(targetHost)
+        ) { "camera URL must use the configured private LAN host" }
+        return value
+    }
+
+    private val DIGEST_NONCE_COUNT = java.util.concurrent.atomic.AtomicInteger()
+
+    private fun xmlEscape(value: String): String = value
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&apos;")
 
     private fun isPrivateLan(host: String): Boolean {
         val parts = host.split(".")

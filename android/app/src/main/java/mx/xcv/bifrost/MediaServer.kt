@@ -5,14 +5,21 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.system.Os
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.InputStream
+import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
+import java.security.MessageDigest
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -42,6 +49,14 @@ object MediaServer {
     @Volatile private var registration: Registration? = null
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var lastRequestAt: Long = 0
+    private var requestPool = newRequestPool()
+
+    private fun newRequestPool() = ThreadPoolExecutor(
+        4, 8, 30, TimeUnit.SECONDS,
+        ArrayBlockingQueue(32),
+        { runnable -> Thread(runnable, "bifrost-media-req").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy()
+    ).apply { allowCoreThreadTimeOut(true) }
 
     /**
      * Register the shared file and return the URL the receiver
@@ -54,21 +69,26 @@ object MediaServer {
             ?: error("the shared file could not be opened")
         var name = "video"
         var size = -1L
-        resolver.query(
-            uri,
-            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-            null, null, null
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (nameIdx >= 0) {
-                    name = cursor.getString(nameIdx) ?: name
-                }
-                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                    size = cursor.getLong(sizeIdx)
+        try {
+            resolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) {
+                        name = cursor.getString(nameIdx) ?: name
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        size = cursor.getLong(sizeIdx)
+                    }
                 }
             }
+        } catch (e: Exception) {
+            pfd.close()
+            throw e
         }
         if (size < 0) size = pfd.statSize
         val mime = resolver.getType(uri) ?: mimeFromName(name)
@@ -77,9 +97,12 @@ object MediaServer {
             registration?.pfd?.close()
             registration = Registration(token, pfd, size, mime, name)
         }
-        val port = ensureServer()
         val ip = lanAddress(context)
-            ?: error("no LAN address (is Wi-Fi on?)")
+            ?: run {
+                pfd.close()
+                error("no LAN address (is Wi-Fi on?)")
+            }
+        val port = ensureServer(ip)
         val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
         return "http://$ip:$port/$token/$safeName"
     }
@@ -100,9 +123,12 @@ object MediaServer {
                 token, pfd, file.length(), mime, file.name
             )
         }
-        val port = ensureServer()
         val ip = lanAddress(context)
-            ?: error("no LAN address (is Wi-Fi on?)")
+            ?: run {
+                pfd.close()
+                error("no LAN address (is Wi-Fi on?)")
+            }
+        val port = ensureServer(ip)
         return "http://$ip:$port/$token/${file.name}"
     }
 
@@ -118,18 +144,27 @@ object MediaServer {
             // Already closed.
         }
         serverSocket = null
+        requestPool.shutdownNow()
     }
 
-    private fun ensureServer(): Int {
+    @Synchronized
+    private fun ensureServer(ip: String): Int {
         serverSocket?.let { if (!it.isClosed) return it.localPort }
-        val socket = ServerSocket(0)
+        if (requestPool.isShutdown) requestPool = newRequestPool()
+        val socket = ServerSocket()
+        socket.reuseAddress = true
+        socket.bind(InetSocketAddress(InetAddress.getByName(ip), 0))
         serverSocket = socket
         lastRequestAt = System.currentTimeMillis()
         thread(isDaemon = true, name = "bifrost-media-server") {
             while (!socket.isClosed) {
                 try {
                     val client = socket.accept()
-                    thread(isDaemon = true) { handle(client) }
+                    try {
+                        requestPool.execute { handle(client) }
+                    } catch (_: RejectedExecutionException) {
+                        try { client.close() } catch (_: Exception) { }
+                    }
                 } catch (e: Exception) {
                     break
                 }
@@ -150,17 +185,22 @@ object MediaServer {
     private fun handle(client: Socket) {
         try {
             client.soTimeout = 30_000
-            val reader = BufferedReader(
-                InputStreamReader(client.getInputStream(), Charsets.US_ASCII)
-            )
-            val requestLine = reader.readLine() ?: return
+            val input = client.getInputStream()
+            val requestLine = readAsciiLine(input, 4096) ?: return
             val parts = requestLine.split(" ")
             if (parts.size < 2) return
             val method = parts[0]
             val path = parts[1]
             var range: String? = null
+            var headerBytes = requestLine.length + 2
+            var headerCount = 0
             while (true) {
-                val line = reader.readLine() ?: break
+                val line = readAsciiLine(input, 4096) ?: break
+                headerBytes += line.length + 2
+                headerCount++
+                if (headerBytes > 16_384 || headerCount > 32) {
+                    throw IllegalArgumentException("HTTP headers too large")
+                }
                 if (line.isEmpty()) break
                 val colon = line.indexOf(':')
                 if (colon > 0 &&
@@ -172,7 +212,12 @@ object MediaServer {
             }
             val reg = registration
             val out = client.getOutputStream()
-            if (reg == null || !path.startsWith("/" + reg.token + "/")) {
+            val suppliedToken = path.split("/").getOrNull(1) ?: ""
+            if (reg == null || !MessageDigest.isEqual(
+                    suppliedToken.toByteArray(Charsets.US_ASCII),
+                    reg.token.toByteArray(Charsets.US_ASCII)
+                ) || path.split("/").size < 3
+            ) {
                 writeHead(out, 404, "Not Found", "text/plain", 0, null)
                 return
             }
@@ -182,7 +227,11 @@ object MediaServer {
                 return
             }
             var start = 0L
-            var end = reg.size - 1
+            var end = when {
+                reg.size > 0 -> reg.size - 1
+                reg.size < 0 -> Long.MAX_VALUE
+                else -> -1L
+            }
             var partial = false
             if (range != null && range.startsWith("bytes=") && reg.size > 0) {
                 val spec = range.substring(6).split(",")[0].trim()
@@ -204,14 +253,20 @@ object MediaServer {
                     partial = start > 0 || end < reg.size - 1
                 }
             }
-            if (reg.size >= 0 && start > end) {
+            if (range != null &&
+                (start < 0 || end < start || (reg.size >= 0 && start >= reg.size))
+            ) {
                 writeHead(
                     out, 416, "Range Not Satisfiable", "text/plain", 0,
                     "bytes */" + reg.size
                 )
                 return
             }
-            val length = if (reg.size < 0) -1 else end - start + 1
+            val length = when {
+                reg.size < 0 -> -1L
+                reg.size == 0L -> 0L
+                else -> end - start + 1
+            }
             writeHead(
                 out,
                 if (partial) 206 else 200,
@@ -235,6 +290,24 @@ object MediaServer {
         }
     }
 
+    private fun readAsciiLine(input: InputStream, maxBytes: Int): String? {
+        val bytes = ByteArrayOutputStream()
+        while (bytes.size() <= maxBytes) {
+            val value = input.read()
+            if (value < 0) return if (bytes.size() == 0) null
+                else bytes.toString(Charsets.US_ASCII.name())
+            if (value == 10) {
+                val line = bytes.toByteArray()
+                val length = if (line.isNotEmpty() && line.last() == 13.toByte()) {
+                    line.size - 1
+                } else line.size
+                return String(line, 0, length, Charsets.US_ASCII)
+            }
+            bytes.write(value)
+        }
+        throw IllegalArgumentException("HTTP header line too long")
+    }
+
     private fun writeHead(
         out: OutputStream,
         code: Int,
@@ -246,7 +319,8 @@ object MediaServer {
         val head = StringBuilder()
         head.append("HTTP/1.1 ").append(code).append(' ').append(text)
             .append("\r\n")
-        head.append("Content-Type: ").append(mime).append("\r\n")
+        val safeMime = mime.replace("\r", "").replace("\n", "")
+        head.append("Content-Type: ").append(safeMime).append("\r\n")
         if (length >= 0) {
             head.append("Content-Length: ").append(length).append("\r\n")
         }
@@ -261,18 +335,28 @@ object MediaServer {
     private fun stream(
         reg: Registration, out: OutputStream, start: Long, length: Long
     ) {
-        val buffer = ByteArray(64 * 1024)
-        var position = start
-        var remaining = if (length < 0) Long.MAX_VALUE else length
-        while (remaining > 0) {
-            val want = minOf(buffer.size.toLong(), remaining).toInt()
-            val read = Os.pread(
-                reg.pfd.fileDescriptor, buffer, 0, want, position
-            )
-            if (read <= 0) break
-            out.write(buffer, 0, read)
-            position += read
-            remaining -= read
+        val duplicate = synchronized(this) {
+            if (registration !== reg) {
+                throw IllegalStateException("media registration changed")
+            }
+            ParcelFileDescriptor.dup(reg.pfd.fileDescriptor)
+        }
+        try {
+            val buffer = ByteArray(64 * 1024)
+            var position = start
+            var remaining = if (length < 0) Long.MAX_VALUE else length
+            while (remaining > 0) {
+                val want = minOf(buffer.size.toLong(), remaining).toInt()
+                val read = Os.pread(
+                    duplicate.fileDescriptor, buffer, 0, want, position
+                )
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+                position += read
+                remaining -= read
+            }
+        } finally {
+            duplicate.close()
         }
     }
 

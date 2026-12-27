@@ -3,7 +3,7 @@ package mx.xcv.bifrost
 import android.content.Context
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
+import java.security.SecureRandom
 
 /**
  * Agent-first layer 7: the approval gate for destructive actions.
@@ -21,7 +21,8 @@ object ApprovalGate {
     private const val PREFS = "bifrost_approvals"
     private const val TIMEOUT_MS = 90_000L
 
-    private val ids = AtomicInteger(1000)
+    private val random = SecureRandom()
+    private const val MAX_PENDING = 32
 
     private class Pending(val latch: CountDownLatch) {
         @Volatile var approved = false
@@ -45,13 +46,21 @@ object ApprovalGate {
      */
     fun await(context: Context, label: String): Boolean {
         if (!enabled(context)) return true
-        val id = ids.incrementAndGet()
         val p = Pending(CountDownLatch(1))
-        synchronized(pending) { pending[id] = p }
+        val id = synchronized(pending) {
+            if (pending.size >= MAX_PENDING) return false
+            var candidate: Int
+            do {
+                candidate = random.nextInt(Int.MAX_VALUE - 1) + 1
+            } while (pending.containsKey(candidate))
+            pending[candidate] = p
+            candidate
+        }
         Notifier.approval(context, id, label)
         val answered = try {
             p.latch.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             false
         }
         synchronized(pending) { pending.remove(id) }
@@ -60,8 +69,11 @@ object ApprovalGate {
     }
 
     fun decide(id: Int, approved: Boolean) {
-        val p = synchronized(pending) { pending[id] } ?: return
-        p.approved = approved
+        val p = synchronized(pending) {
+            val found = pending.remove(id) ?: return
+            found.approved = approved
+            found
+        }
         p.latch.countDown()
     }
 }
