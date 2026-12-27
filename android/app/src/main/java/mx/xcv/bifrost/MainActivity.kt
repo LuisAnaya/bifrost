@@ -52,7 +52,7 @@ import kotlin.concurrent.thread
 class MainActivity : Activity() {
 
     private val bg = Color.rgb(11, 14, 19)
-    private val cardFill = Color.rgb(22, 28, 38)
+    private val cardFill = Color.rgb(27, 34, 47)
     private val cardStroke = Color.rgb(42, 52, 68)
     private val fieldFill = Color.rgb(16, 21, 29)
     private val navFill = Color.rgb(15, 20, 27)
@@ -209,7 +209,9 @@ class MainActivity : Activity() {
         window.navigationBarColor = navFill
 
         val root = FrameLayout(this)
-        root.addView(BackdropView(this))
+        val source = BlurSource(this, bg).apply { setBackgroundColor(bg) }
+        root.addView(source)
+        screenRoot = root
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(
@@ -217,7 +219,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        root.addView(column)
+        source.addView(column)
 
         // Header: title + live status pill. Built here, but NOT
         // added to the column: buildStatusPage puts it at the top
@@ -264,16 +266,18 @@ class MainActivity : Activity() {
 
         // Bottom navigation: a pill bar docked in the layout flow
         // under the pages (never floating over content).
-        column.addView(buildNav())
+        root.addView(buildNav(source))
         root.setOnApplyWindowInsetsListener { _, insets ->
             val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
             column.setPadding(0, bars.top, 0, 0)
+            // Room to scroll the last card clear of the floating bar.
+            pages.forEach { it.getChildAt(0).setPadding(dp(20), dp(4), dp(20), dp(106) + bars.bottom) }
             insets
         }
         // The docked nav lifts over the gesture bar.
         navBar.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
-            val lp = v.layoutParams as LinearLayout.LayoutParams
+            val lp = v.layoutParams as FrameLayout.LayoutParams
             lp.bottomMargin = bars.bottom + dp(12)
             v.layoutParams = lp
             insets
@@ -335,13 +339,45 @@ class MainActivity : Activity() {
     private lateinit var pagesFrame: FrameLayout
     private lateinit var headerView: LinearLayout
 
-    private fun buildNav(): LinearLayout {
-        navBar = LinearLayout(this).apply {
+    private var screenRoot: View? = null
+    private var frostCount = 0
+    private var frostRadius = 0f
+    private var frostAnim: android.animation.ValueAnimator? = null
+
+    private fun frost(dialog: Dialog) {
+        if (android.os.Build.VERSION.SDK_INT < 31) return
+        val decor = dialog.window?.decorView ?: return
+        val listener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { if (++frostCount == 1) frostTo(dp(18).toFloat()) }
+            override fun onViewDetachedFromWindow(v: View) { if (--frostCount == 0) frostTo(0f) }
+        }
+        decor.addOnAttachStateChangeListener(listener)
+        if (decor.isAttachedToWindow) listener.onViewAttachedToWindow(decor)
+    }
+
+    private fun frostTo(target: Float) {
+        if (android.os.Build.VERSION.SDK_INT < 31) return
+        frostAnim?.cancel()
+        frostAnim = android.animation.ValueAnimator.ofFloat(frostRadius, target).apply {
+            duration = 220
+            addUpdateListener {
+                frostRadius = it.animatedValue as Float
+                screenRoot?.setRenderEffect(
+                    if (frostRadius < 1f) null else android.graphics.RenderEffect.createBlurEffect(
+                        frostRadius, frostRadius, android.graphics.Shader.TileMode.CLAMP
+                    )
+                )
+            }
+            start()
+        }
+    }
+
+    private fun buildNav(source: BlurSource): LinearLayout {
+        navBar = GlassBar(this, source).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = GlassDrawable(dp(35).toFloat(), resources.displayMetrics.density)
             setPadding(dp(8), dp(8), dp(8), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(70)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(70), Gravity.BOTTOM
             ).apply {
                 marginStart = dp(16)
                 marginEnd = dp(16)
@@ -405,16 +441,11 @@ class MainActivity : Activity() {
         navItems.forEachIndexed { i, item ->
             val active = i == index
             item.background = if (active) {
-                GlassDrawable(
-                    dp(26).toFloat(), resources.displayMetrics.density,
-                    intArrayOf(solidTint(tabColors[i], 72), solidTint(tabColors[i], 24)),
-                    intArrayOf(tabColors[i], solidTint(tabColors[i], 40))
-                )
+                pillDrawable(solidTint(tabColors[i], 52), Color.TRANSPARENT)
             } else null
             navIcons[i].setColorFilter(if (active) tabColors[i] else textSecondary)
             navLabels[i].setTextColor(if (active) tabColors[i] else textSecondary)
             navLabels[i].typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            if (active) item.glow(tabColors[i], 8f) else item.elevation = 0f
         }
         // Not during a finger drag: the page is already moving.
         if (entering && !tabSettling && !dragActive) {
@@ -640,6 +671,7 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(4), dp(20), dp(20))
         }
         build(content)
+        content.unclip()
         val scroll = ScrollView(this).apply {
             addView(content)
         }
@@ -830,7 +862,11 @@ class MainActivity : Activity() {
             val tile = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                background = GlassDrawable(dp(20).toFloat(), resources.displayMetrics.density)
+                background = GradientDrawable().apply {
+                    setColor(cardFill)
+                    cornerRadius = dp(20).toFloat()
+                }
+                elevation = dp(6).toFloat()
                 setPadding(0, dp(11), 0, dp(10))
                 isClickable = true
                 pressable()
@@ -2886,7 +2922,11 @@ class MainActivity : Activity() {
         }
         val c = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GlassDrawable(dp(24).toFloat(), resources.displayMetrics.density)
+            background = GradientDrawable().apply {
+                setColor(cardFill)
+                cornerRadius = dp(24).toFloat()
+            }
+            elevation = dp(6).toFloat()
             setPadding(dp(15), dp(14), dp(15), dp(16))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -3004,15 +3044,14 @@ class MainActivity : Activity() {
                     else -> textPrimary
                 }
             )
-            val shape = if (primary) GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, violet)
-            ).apply { cornerRadius = dp(999).toFloat() }
+            val shape = if (primary) pillDrawable(accent, Color.TRANSPARENT)
             else pillDrawable(Color.rgb(30, 39, 53), if (danger) solidTint(red, 120) else cardStroke)
             background = android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x40FFFFFF), shape, null
             )
             stateListAnimator = null
-            if (primary) { setTextColor(bg); glow(accent, 10f) }
+            if (primary) setTextColor(bg)
+            elevation = dp(3).toFloat()
             pressable()
             setPadding(dp(14), dp(4), dp(14), dp(4))
             // Every element answers the tap (Luis, 2026-12-14):
@@ -3267,6 +3306,7 @@ class MainActivity : Activity() {
             .create()
         dialog.window?.setWindowAnimations(R.style.BifrostSheetWindow)
         dialog.setOnShowListener {
+            frost(dialog)
             dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
                 setColor(cardFill)
                 cornerRadius = dp(18).toFloat()
@@ -3300,16 +3340,12 @@ class MainActivity : Activity() {
     ): Dialog {
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        if (android.os.Build.VERSION.SDK_INT >= 31) dialog.window?.apply {
-            addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            attributes = attributes.apply { blurBehindRadius = dp(24) }
-        }
+        frost(dialog)
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(
-                    if (android.os.Build.VERSION.SDK_INT >= 31 && windowManager.isCrossWindowBlurEnabled)
-                        (sheetFill and 0x00FFFFFF) or (0xE0 shl 24)
+                    if (android.os.Build.VERSION.SDK_INT >= 31) (sheetFill and 0x00FFFFFF) or (0xDB shl 24)
                     else sheetFill
                 )
                 cornerRadii = floatArrayOf(

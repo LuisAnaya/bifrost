@@ -1,66 +1,100 @@
 package mx.xcv.bifrost
 
 import android.animation.ValueAnimator
+import android.content.Context
 import android.graphics.*
-import android.graphics.drawable.Drawable
 import android.os.Build
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewGroup
+import android.view.*
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
+import android.widget.*
 
-/** Translucent panel with a lit gradient edge over the aurora backdrop. */
-class GlassDrawable(
-    private val radius: Float,
-    private val density: Float,
-    private val fill: IntArray = intArrayOf(0xCC1D2638.toInt(), 0xB3121826.toInt()),
-    private val edge: IntArray = intArrayOf(0x8038E1FF.toInt(), 0x1FFFFFFF, 0x669D6BFF)
-) : Drawable() {
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = density
-    }
-    private val rect = RectF()
+/** Screen content, recorded into a RenderNode so the bar above can blur it. */
+class BlurSource(context: Context, private val base: Int) : FrameLayout(context) {
+    val node = if (Build.VERSION.SDK_INT >= 31) RenderNode("source") else null
+    var overlay: View? = null
 
-    override fun onBoundsChange(b: Rect) {
-        rect.set(b)
-        rect.inset(density / 2, density / 2)
-        fillPaint.shader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, fill, null, Shader.TileMode.CLAMP)
-        edgePaint.shader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, edge, null, Shader.TileMode.CLAMP)
-    }
-
-    override fun draw(c: Canvas) {
-        c.drawRoundRect(rect, radius, radius, fillPaint)
-        c.drawRoundRect(rect, radius, radius, edgePaint)
+    override fun dispatchDraw(canvas: Canvas) {
+        val n = node
+        if (n == null || !canvas.isHardwareAccelerated) return super.dispatchDraw(canvas)
+        n.setPosition(0, 0, width, height)
+        val rc = n.beginRecording()
+        try {
+            rc.drawColor(base)
+            super.dispatchDraw(rc)
+        } finally {
+            n.endRecording()
+        }
+        canvas.drawRenderNode(n)
     }
 
-    override fun getOutline(o: Outline) = o.setRoundRect(bounds, radius)
-    override fun setAlpha(a: Int) { fillPaint.alpha = a; edgePaint.alpha = a }
-    override fun setColorFilter(f: ColorFilter?) { fillPaint.colorFilter = f }
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity() = PixelFormat.TRANSLUCENT
+    // Whatever changes underneath (scroll, swipe, text) refreshes the glass.
+    override fun onDescendantInvalidated(child: View, target: View) {
+        super.onDescendantInvalidated(child, target)
+        overlay?.invalidate()
+    }
+}
+
+/** Floating bar that frosts what passes under it (Android 12+, near-solid below). */
+class GlassBar(context: Context, private val source: BlurSource) : LinearLayout(context) {
+    private val density = resources.displayMetrics.density
+    private val corner = 35 * density
+    private val blur = if (Build.VERSION.SDK_INT >= 31) RenderNode("glass").apply {
+        setRenderEffect(RenderEffect.createBlurEffect(24 * density, 24 * density, Shader.TileMode.CLAMP))
+    } else null
+    private val tint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shape = Path()
+
+    init {
+        setWillNotDraw(false)
+        source.overlay = this
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) =
+                outline.setRoundRect(0, 0, view.width, view.height, corner)
+        }
+        elevation = 10 * density
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        shape.rewind()
+        shape.addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), corner, corner, Path.Direction.CW)
+        val src = source.node
+        val b = blur
+        var frosted = false
+        if (b != null && src != null && canvas.isHardwareAccelerated && src.hasDisplayList()) {
+            b.setPosition(0, 0, width, height)
+            val rc = b.beginRecording()
+            rc.translate(source.x - x, source.y - y)
+            rc.drawRenderNode(src)
+            b.endRecording()
+            canvas.save()
+            canvas.clipPath(shape)
+            canvas.drawRenderNode(b)
+            canvas.restore()
+            frosted = true
+        }
+        tint.color = if (frosted) 0xA61C2330.toInt() else 0xF51C2330.toInt()
+        canvas.drawPath(shape, tint)
+    }
+}
+
+/** Lets elevation shadows spill past wrapping rows instead of being cut. */
+fun ViewGroup.unclip() {
+    if (this is ScrollView || this is HorizontalScrollView) return
+    clipChildren = false
+    clipToPadding = false
+    for (i in 0 until childCount) (getChildAt(i) as? ViewGroup)?.unclip()
 }
 
 /** Sinks on touch and springs back. Never consumes, so clicks and scrolling still work. */
 fun View.pressable() = setOnTouchListener { v, e ->
     when (e.actionMasked) {
         MotionEvent.ACTION_DOWN ->
-            v.animate().scaleX(0.95f).scaleY(0.95f).setStartDelay(0).setDuration(90).setInterpolator(DecelerateInterpolator()).start()
+            v.animate().translationZ(-v.elevation * 0.7f).scaleX(0.95f).scaleY(0.95f).setStartDelay(0).setDuration(90).setInterpolator(DecelerateInterpolator()).start()
         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-            v.animate().scaleX(1f).scaleY(1f).setStartDelay(0).setDuration(260).setInterpolator(OvershootInterpolator(2.5f)).start()
+            v.animate().translationZ(0f).scaleX(1f).scaleY(1f).setStartDelay(0).setDuration(260).setInterpolator(OvershootInterpolator(2.5f)).start()
     }
     false
-}
-
-/** Colored halo under an opaque view (API 28+). */
-fun View.glow(color: Int, dp: Float) {
-    elevation = dp * resources.displayMetrics.density
-    if (Build.VERSION.SDK_INT >= 28) {
-        outlineAmbientShadowColor = color
-        outlineSpotShadowColor = color
-    }
 }
 
 /** One short cascade when a tab is entered. Skipped if system animations are off. */
