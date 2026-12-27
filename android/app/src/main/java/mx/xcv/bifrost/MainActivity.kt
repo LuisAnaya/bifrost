@@ -1752,7 +1752,6 @@ class MainActivity : Activity() {
                     inspectorDialog?.dismiss()
                     inspectorDialog = null
                 } else {
-                    inspectorDialog?.dismiss()
                     inspectorDialog = bottomSheet(
                         "Live Flow · ${node.title}",
                         onDismissExtra = {
