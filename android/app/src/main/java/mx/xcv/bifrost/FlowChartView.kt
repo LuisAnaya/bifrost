@@ -116,6 +116,11 @@ class FlowChartView(context: Context) : View(context) {
         typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
     }
 
+    fun clearSelection() {
+        selectedNodeId = null
+        invalidate()
+    }
+
     fun setModel(nodes: List<Node>, links: List<Link>) {
         this.nodes = nodes.toList()
         this.links = links.toList()
@@ -242,7 +247,7 @@ class FlowChartView(context: Context) : View(context) {
             fill.color = Color.rgb(22, 28, 38); fill.alpha = 255; canvas.drawRoundRect(r, 14f*density, 14f*density, fill)
             stroke.color = if (node.id == selectedNodeId) Color.rgb(56, 225, 255) else Color.rgb(42, 52, 68)
             stroke.alpha = if (node.id == "cmd_idle" && node.id != selectedNodeId) 130 else 255
-            stroke.strokeWidth = if (node.id == selectedNodeId) 2f * density else density; stroke.pathEffect = if (node.id == "cmd_idle") android.graphics.DashPathEffect(floatArrayOf(5f*density, 4f*density), 0f) else null
+            stroke.strokeWidth = if (node.id == selectedNodeId) 2f * density else density; stroke.pathEffect = if (node.id == "cmd_idle" && node.id != selectedNodeId) android.graphics.DashPathEffect(floatArrayOf(5f*density, 4f*density), 0f) else null
             canvas.drawRoundRect(r, 14f*density, 14f*density, stroke); stroke.pathEffect = null
             fill.color = node.dotColor; fill.alpha = 255; canvas.drawCircle(r.left + 13f*density, r.centerY(), 4f*density, fill)
             val left = r.left + 24f*density
