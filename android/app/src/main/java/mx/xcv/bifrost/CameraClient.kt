@@ -5,7 +5,8 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
-import java.net.Inet4Address
+import java.io.ByteArrayOutputStream
+import java.net.InetAddress
 import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -1211,16 +1212,24 @@ object CameraClient {
         .replace("'", "&apos;")
 
     private fun isPrivateLan(host: String): Boolean {
-        val parts = host.split(".")
-        if (parts.size != 4) return false
-        val nums = parts.map { it.toIntOrNull() ?: return false }
-        if (nums.any { it !in 0..255 }) return false
-        val address = try {
-            Inet4Address.getByName(host)
-        } catch (e: Exception) {
+        val isIpv4Literal = host.split(".").let { parts ->
+            parts.size == 4 && parts.all { part ->
+                part.toIntOrNull()?.let { it in 0..255 } == true
+            }
+        }
+        // Keep the accepted hostname surface narrow: ONVIF cameras may be
+        // addressed by mDNS, but arbitrary public DNS names are not allowed.
+        if (!isIpv4Literal && !host.endsWith(".local", ignoreCase = true)) {
             return false
         }
-        return address.isSiteLocalAddress && !address.isLoopbackAddress
+        val addresses = try {
+            InetAddress.getAllByName(host)
+        } catch (_: Exception) {
+            return false
+        }
+        return addresses.isNotEmpty() && addresses.all {
+            it.isSiteLocalAddress && !it.isLoopbackAddress && !it.isAnyLocalAddress
+        }
     }
 
     private fun error(message: String): JSONObject =
