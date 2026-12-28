@@ -93,15 +93,15 @@ object MediaServer {
         if (size < 0) size = pfd.statSize
         val mime = resolver.getType(uri) ?: mimeFromName(name)
         val token = randomToken()
-        synchronized(this) {
-            registration?.pfd?.close()
-            registration = Registration(token, pfd, size, mime, name)
-        }
         val ip = lanAddress(context)
             ?: run {
                 pfd.close()
                 error("no LAN address (is Wi-Fi on?)")
             }
+        synchronized(this) {
+            registration?.pfd?.close()
+            registration = Registration(token, pfd, size, mime, name)
+        }
         val port = ensureServer(ip)
         val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
         return "http://$ip:$port/$token/$safeName"
@@ -117,17 +117,17 @@ object MediaServer {
             file, ParcelFileDescriptor.MODE_READ_ONLY
         )
         val token = randomToken()
+        val ip = lanAddress(context)
+            ?: run {
+                pfd.close()
+                error("no LAN address (is Wi-Fi on?)")
+            }
         synchronized(this) {
             registration?.pfd?.close()
             registration = Registration(
                 token, pfd, file.length(), mime, file.name
             )
         }
-        val ip = lanAddress(context)
-            ?: run {
-                pfd.close()
-                error("no LAN address (is Wi-Fi on?)")
-            }
         val port = ensureServer(ip)
         return "http://$ip:$port/$token/${file.name}"
     }
@@ -149,7 +149,11 @@ object MediaServer {
 
     @Synchronized
     private fun ensureServer(ip: String): Int {
-        serverSocket?.let { if (!it.isClosed) return it.localPort }
+        serverSocket?.let {
+            if (!it.isClosed && it.inetAddress.hostAddress == ip) return it.localPort
+            try { it.close() } catch (_: Exception) { }
+            serverSocket = null
+        }
         if (requestPool.isShutdown) requestPool = newRequestPool()
         val socket = ServerSocket()
         socket.reuseAddress = true
