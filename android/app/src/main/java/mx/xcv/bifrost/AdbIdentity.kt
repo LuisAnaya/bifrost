@@ -34,8 +34,8 @@ object AdbIdentity {
 
     @Volatile
     private var initialized = false
-    private var keyPair: KeyPair? = null
-    private var cert: Certificate? = null
+    @Volatile private var keyPair: KeyPair? = null
+    @Volatile private var cert: Certificate? = null
 
     private const val KEYSTORE_ALIAS = "bifrost_adb_identity_v1"
     private val ENCRYPTED_MAGIC = byteArrayOf(0x42, 0x46, 0x41, 0x31)
@@ -155,6 +155,7 @@ object AdbIdentity {
         return certGen.generate(pair.private)
     }
 
+    @Synchronized
     fun privateKey(): PrivateKey {
         check(initialized) { "AdbIdentity not initialized" }
         return keyPair?.private ?: error("ADB identity unavailable")
@@ -191,6 +192,7 @@ object AdbIdentity {
         initialized = false
     }
 
+    @Synchronized
     fun certificate(): Certificate {
         check(initialized) { "AdbIdentity not initialized" }
         return cert ?: error("ADB identity unavailable")
