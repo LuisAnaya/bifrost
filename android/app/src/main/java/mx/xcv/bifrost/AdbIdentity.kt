@@ -69,8 +69,13 @@ object AdbIdentity {
                         "Stored ADB identity key is unavailable; generating a new identity and requiring re-pairing",
                         e
                     )
-                    keyFile.delete()
-                    certFile.delete()
+                    val keyRemoved = !keyFile.exists() || keyFile.delete()
+                    val certRemoved = !certFile.exists() || certFile.delete()
+                    if (!keyRemoved || !certRemoved) {
+                        throw IllegalStateException(
+                            "could not remove invalidated ADB identity files; refusing to reuse them"
+                        )
+                    }
                     try {
                         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
                             .deleteEntry(KEYSTORE_ALIAS)
