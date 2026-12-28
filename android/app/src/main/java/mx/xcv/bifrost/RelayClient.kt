@@ -551,7 +551,7 @@ object RelayClient {
                 command.optString("kind") == "panic"
             )
         ) {
-            record = record.copy(status = "rejected", error = "plaintext relay command refused (E2E key configured)")
+            record = record.copy(status = "rejected", error = "plaintext relay command refused (encrypted envelope required)")
             recordSafe { saveRecord(context, record) }
             // With an E2E key configured, plaintext relay commands
             // are refused: a database-level injection must not be
