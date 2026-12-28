@@ -69,7 +69,9 @@ object Panic {
                         editor.remove(name)
                     }
                 }
-                editor.apply()
+                check(editor.commit()) {
+                    "could not synchronously wipe stored camera/WPA secrets"
+                }
                 Connections.regenerateToken(app)
             } catch (e: Exception) {
                 // ignore: the service stop below still applies
