@@ -2070,13 +2070,11 @@ class MainActivity : Activity() {
      */
     private fun showRelaySetupSheet() {
         lateinit var urlField: EditText
-        lateinit var keyField: EditText
         lateinit var status: TextView
         val dialog = bottomSheet("Set up the relay") { sheet ->
             sheet.addView(TextView(this).apply {
-                text = "Everything the relay needs, in one place. " +
-                    "Saving checks the address, stores the key and " +
-                    "enables the relay in a single step."
+                text = "Set the relay address here. Manage the encryption " +
+                    "key separately in E2E Key."
                 textSize = 13f
                 setTextColor(textSecondary)
                 setPadding(0, dp(6), 0, 0)
@@ -2084,11 +2082,6 @@ class MainActivity : Activity() {
             urlField = sheetField("Relay URL (https://...)")
             urlField.setText(Connections.relayUrl(this@MainActivity))
             sheet.addView(urlField)
-            keyField = sheetField(
-                "Encryption key (base64, blank = off)", password = true
-            )
-            keyField.setText(Connections.relayKey(this@MainActivity))
-            sheet.addView(keyField)
             status = TextView(this).apply {
                 textSize = 13f
                 setTextColor(textSecondary)
@@ -2109,32 +2102,13 @@ class MainActivity : Activity() {
                         status.text =
                             "The relay URL must be a full https address."
                     } else {
-                        val key = keyField.text.toString().trim()
-                        val keyOk = key.isEmpty() || try {
-                            android.util.Base64.decode(
-                                key, android.util.Base64.DEFAULT
-                            ).size == 32
-                        } catch (e: Exception) {
-                            false
-                        }
-                        if (!keyOk) {
-                            status.text = "That key does not decode " +
-                                "to 32 bytes. Fix it or leave it blank."
-                        } else {
-                            RelayClient.setUrl(this@MainActivity, url)
-                            Connections.setRelayKey(
-                                this@MainActivity, key
-                            )
-                            RelayClient.setEnabled(
-                                this@MainActivity, true
-                            )
-                            if (!keyEditing && ::relayKeyField.isInitialized) {
-                                relayKeyField.setText(key)
-                            }
-                            logOk("Relay set up and enabled.")
-                            activeSheet?.dismiss()
-                            refreshStatus()
-                        }
+                        RelayClient.setUrl(this@MainActivity, url)
+                        RelayClient.setEnabled(
+                            this@MainActivity, true
+                        )
+                        logOk("Relay set up and enabled.")
+                        activeSheet?.dismiss()
+                        refreshStatus()
                     }
                 }
             ))
