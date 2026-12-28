@@ -57,7 +57,27 @@ object AdbIdentity {
         if (keyFile.exists() && certFile.exists()) {
             val storedKey = keyFile.readBytes()
             val privateKeyBytes = if (isEncrypted(storedKey)) {
-                decryptKey(storedKey)
+                try {
+                    decryptKey(storedKey)
+                } catch (e: Exception) {
+                    // The Keystore wrapping key can be invalidated by a
+                    // lock-screen/security reset or restored app data. The
+                    // encrypted identity is then unrecoverable: rotate it
+                    // explicitly rather than leaving init permanently stuck.
+                    android.util.Log.w(
+                        "AdbIdentity",
+                        "Stored ADB identity key is unavailable; generating a new identity and requiring re-pairing",
+                        e
+                    )
+                    keyFile.delete()
+                    certFile.delete()
+                    try {
+                        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                            .deleteEntry(KEYSTORE_ALIAS)
+                    } catch (_: Exception) { }
+                    init(context)
+                    return
+                }
             } else {
                 val encrypted = encryptKey(storedKey)
                 val temp = File(context.filesDir, "adb_key.pk8.enc.tmp")
