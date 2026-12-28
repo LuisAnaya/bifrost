@@ -154,6 +154,8 @@ object Transfers {
                 if (target.exists() &&
                     !ApprovalGate.await(context, "Overwrite file $name")
                 ) {
+                    synchronized(puts) { puts.remove(name) }
+                    part.delete()
                     return Actions.fail(
                         "approval_denied",
                         "the phone's user did not approve overwriting $name"
