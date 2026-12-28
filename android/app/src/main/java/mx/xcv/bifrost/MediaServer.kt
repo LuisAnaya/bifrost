@@ -49,7 +49,7 @@ object MediaServer {
     @Volatile private var registration: Registration? = null
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var lastRequestAt: Long = 0
-    private var requestPool = newRequestPool()
+    @Volatile private var requestPool = newRequestPool()
 
     private fun newRequestPool() = ThreadPoolExecutor(
         4, 8, 30, TimeUnit.SECONDS,
@@ -144,7 +144,7 @@ object MediaServer {
             // Already closed.
         }
         serverSocket = null
-        requestPool.shutdownNow()
+        requestPool.shutdown()
     }
 
     @Synchronized
