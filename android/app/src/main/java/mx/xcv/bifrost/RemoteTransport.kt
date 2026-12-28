@@ -461,12 +461,21 @@ object RemoteTransport {
                 if (port != SESSION_PORT) return
                 val cert = chain?.firstOrNull()
                     ?: throw CertificateException("TV certificate missing")
-                val expected = prefs(context).getString("tv_cert_sha256", null)
-                    ?: throw CertificateException("TV certificate pin missing; pair again")
+                val store = prefs(context)
                 val actual = MessageDigest.getInstance("SHA-256")
                     .digest(cert.encoded)
                     .joinToString("") { "%02x".format(it) }
-                if (!MessageDigest.isEqual(
+                val expected = store.getString("tv_cert_sha256", null)
+                if (expected == null) {
+                    // Upgrade path for TVs paired before certificate pinning
+                    // existed. Only an already-paired device may establish the
+                    // first pin; persist synchronously before accepting TLS.
+                    if (!store.getBoolean("paired", false) ||
+                        !store.edit().putString("tv_cert_sha256", actual).commit()
+                    ) {
+                        throw CertificateException("TV certificate pin unavailable; pair again")
+                    }
+                } else if (!MessageDigest.isEqual(
                         expected.toByteArray(Charsets.US_ASCII),
                         actual.toByteArray(Charsets.US_ASCII)
                     )
