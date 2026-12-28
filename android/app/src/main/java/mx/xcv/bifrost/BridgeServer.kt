@@ -83,7 +83,7 @@ class BridgeServer(private val context: Context) {
             // already closed
         }
         serverSocket = null
-        requestPool.shutdownNow()
+        requestPool.shutdown()
     }
 
     private fun handle(client: Socket) {
