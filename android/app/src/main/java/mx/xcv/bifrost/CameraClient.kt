@@ -986,12 +986,11 @@ object CameraClient {
                 ).find(xml)?.groupValues?.get(1)
                 val xaddr = section?.let { tag(it, "XAddr") }
                 if (xaddr != null) {
-                    editor.putString("svc_$name", xaddr)
+                    val safeXAddr = validateCameraUrl(
+                        host, xaddr, setOf("http", "https")
+                    )
+                    editor.putString("svc_$name", safeXAddr)
                     if (name == service) {
-                        val safeXAddr = validateCameraUrl(
-                            host, xaddr, setOf("http", "https")
-                        )
-                        editor.putString("svc_$name", safeXAddr)
                         editor.apply()
                         return safeXAddr
                     }
