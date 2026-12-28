@@ -27,6 +27,7 @@ object Transfers {
     private class Put(val size: Long, val sha256: String) {
         var nextSeq: Int = 0
         var written: Long = 0
+        var finishing: Boolean = false
     }
 
     private val puts = mutableMapOf<String, Put>()
@@ -104,6 +105,9 @@ object Transfers {
                     )
                 }
                 synchronized(puts) {
+                    if (puts[name]?.finishing == true) {
+                        return Actions.fail("conflict", "transfer is being finalized")
+                    }
                     part.delete()
                     puts[name] = Put(size, sha.lowercase())
                 }
@@ -131,6 +135,9 @@ object Transfers {
                             "not_found",
                             "no transfer in progress for $name; send put_start first"
                         )
+                    if (put.finishing) {
+                        return Actions.fail("conflict", "transfer is being finalized")
+                    }
                     val seq = body.optInt("seq", -1)
                     if (seq != put.nextSeq) {
                         return Actions.fail(
@@ -151,50 +158,66 @@ object Transfers {
                 }
             }
             "put_finish" -> {
-                if (target.exists() &&
-                    !ApprovalGate.await(context, "Overwrite file $name")
-                ) {
-                    synchronized(puts) { puts.remove(name) }
-                    part.delete()
-                    return Actions.fail(
-                        "approval_denied",
-                        "the phone's user did not approve overwriting $name"
-                    )
+                val put = synchronized(puts) {
+                    val current = puts[name]
+                        ?: return Actions.fail("not_found", "no transfer in progress for $name")
+                    if (current.finishing) {
+                        return Actions.fail("conflict", "transfer is already being finalized")
+                    }
+                    current.finishing = true
+                    current
                 }
-                val put = synchronized(puts) { puts.remove(name) }
-                    ?: return Actions.fail(
-                        "not_found",
-                        "no transfer in progress for $name"
-                    )
-                if (!part.exists() || part.length() != put.size) {
-                    part.delete()
-                    return Actions.fail(
-                        "exec_failed",
-                        "size mismatch: expected ${put.size}, " +
-                            "got ${if (part.exists()) part.length() else 0}"
-                    )
+                try {
+                    if (target.exists() &&
+                        !ApprovalGate.await(context, "Overwrite file $name")
+                    ) {
+                        synchronized(puts) { if (puts[name] === put) puts.remove(name) }
+                        part.delete()
+                        return Actions.fail(
+                            "approval_denied",
+                            "the phone's user did not approve overwriting $name"
+                        )
+                    }
+                    synchronized(puts) {
+                        if (puts[name] !== put) {
+                            return Actions.fail("conflict", "transfer changed while awaiting approval")
+                        }
+                        puts.remove(name)
+                    }
+                    if (!part.exists() || part.length() != put.size) {
+                        part.delete()
+                        return Actions.fail(
+                            "exec_failed",
+                            "size mismatch: expected ${put.size}, " +
+                                "got ${if (part.exists()) part.length() else 0}"
+                        )
+                    }
+                    val actual = sha256(part)
+                    if (!MessageDigest.isEqual(
+                            actual.toByteArray(Charsets.US_ASCII),
+                            put.sha256.toByteArray(Charsets.US_ASCII)
+                        )
+                    ) {
+                        part.delete()
+                        return Actions.fail(
+                            "exec_failed",
+                            "SHA-256 mismatch: the file is discarded"
+                        )
+                    }
+                    if (target.exists() && !target.delete()) {
+                        return Actions.fail("exec_failed", "could not replace existing file")
+                    }
+                    if (!part.renameTo(target)) {
+                        return Actions.fail("exec_failed", "could not land the file")
+                    }
+                    JSONObject().put("ok", true)
+                        .put("size", target.length())
+                        .put("sha256", actual)
+                } finally {
+                    synchronized(puts) {
+                        if (puts[name] === put) put.finishing = false
+                    }
                 }
-                val actual = sha256(part)
-                if (!MessageDigest.isEqual(
-                        actual.toByteArray(Charsets.US_ASCII),
-                        put.sha256.toByteArray(Charsets.US_ASCII)
-                    )
-                ) {
-                    part.delete()
-                    return Actions.fail(
-                        "exec_failed",
-                        "SHA-256 mismatch: the file is discarded"
-                    )
-                }
-                if (target.exists()) target.delete()
-                if (!part.renameTo(target)) {
-                    return Actions.fail(
-                        "exec_failed", "could not land the file"
-                    )
-                }
-                JSONObject().put("ok", true)
-                    .put("size", target.length())
-                    .put("sha256", actual)
             }
             "put_abort" -> {
                 synchronized(puts) { puts.remove(name) }
