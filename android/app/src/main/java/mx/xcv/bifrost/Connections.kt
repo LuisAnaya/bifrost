@@ -375,6 +375,11 @@ object Connections {
         val generated = newToken()
         prefs(context).edit().remove("token").remove("sec_token").apply()
         secretPut(context, "token", generated)
+        val persisted = secretGet(context, "token")
+        if (persisted != generated) {
+            prefs(context).edit().remove("sec_token").remove("token").commit()
+            throw IllegalStateException("could not persist bridge token in Android Keystore")
+        }
         return generated
     }
 
