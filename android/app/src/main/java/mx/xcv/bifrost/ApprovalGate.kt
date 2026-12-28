@@ -56,16 +56,24 @@ object ApprovalGate {
             pending[candidate] = p
             candidate
         }
-        Notifier.approval(context, id, label)
-        val answered = try {
-            p.latch.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
+        var answered = false
+        try {
+            Notifier.approval(context, id, label)
+            answered = try {
+                p.latch.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+            return answered && p.approved
+        } finally {
+            synchronized(pending) { pending.remove(id) }
+            try {
+                Notifier.cancelApproval(context, id)
+            } catch (_: Exception) {
+                // Notification cleanup must not leak the pending approval.
+            }
         }
-        synchronized(pending) { pending.remove(id) }
-        Notifier.cancelApproval(context, id)
-        return answered && p.approved
     }
 
     fun decide(id: Int, approved: Boolean) {
