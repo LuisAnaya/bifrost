@@ -168,6 +168,7 @@ class ShareCastActivity : Activity() {
         } catch (_: Exception) {
             return null
         }
+        if (uri.scheme?.lowercase() !in setOf("http", "https")) return null
         val host = uri.host?.lowercase() ?: return null
         if (host !in setOf("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be")) {
             return null
