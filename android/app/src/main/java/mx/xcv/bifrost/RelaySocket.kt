@@ -70,8 +70,10 @@ class RelaySocket(
             val connectedRaw = Socket()
             raw = connectedRaw
             connectedRaw.connect(InetSocketAddress(host, port), 10_000)
-            val s = SSLSocketFactory.getDefault()
-                .createSocket(connectedRaw, host, port, true) as SSLSocket
+            // getDefault() is declared as SocketFactory on the JDK;
+            // cast to SSLSocketFactory so Kotlin sees the layered-socket overload.
+            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val s = factory.createSocket(connectedRaw, host, port, true) as SSLSocket
             raw = null
             sock = s
             val params = s.sslParameters
