@@ -33,7 +33,7 @@ class BridgeServer(private val context: Context) {
         private set
 
     private var serverSocket: ServerSocket? = null
-    private var requestPool = newRequestPool()
+    @Volatile private var requestPool = newRequestPool()
 
     private fun newRequestPool() = ThreadPoolExecutor(
         4, 8, 30, TimeUnit.SECONDS,
