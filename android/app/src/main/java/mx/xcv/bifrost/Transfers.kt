@@ -220,7 +220,12 @@ object Transfers {
                 }
             }
             "put_abort" -> {
-                synchronized(puts) { puts.remove(name) }
+                synchronized(puts) {
+                    if (puts[name]?.finishing == true) {
+                        return Actions.fail("conflict", "transfer is being finalized")
+                    }
+                    puts.remove(name)
+                }
                 part.delete()
                 JSONObject().put("ok", true)
             }
