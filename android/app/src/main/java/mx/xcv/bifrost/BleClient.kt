@@ -21,6 +21,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Agent-first layer 8: a generic BLE GATT surface. Scan lists nearby
@@ -33,6 +34,8 @@ import java.util.concurrent.TimeUnit
  * knows nothing about any particular peripheral.
  */
 object BleClient {
+
+    private val operationInProgress = AtomicBoolean(false)
 
     private val CCCD: UUID =
         UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
@@ -57,21 +60,18 @@ object BleClient {
      * after 90 idle seconds, so the peripheral's own app is never
      * blocked for long. Pairing records are unaffected.
      */
-    @Synchronized
     fun tick() {
-        if (connectedAddress != null &&
-            System.currentTimeMillis() - lastUsedMs > 90_000
-        ) {
-            try {
-                gatt?.disconnect()
-                gatt?.close()
-            } catch (e: Exception) {
-                // Already gone.
+        // This watchdog runs on the main looper. Never wait for the
+        // command lock: BLE scans and GATT callbacks can take seconds.
+        if (!operationInProgress.compareAndSet(false, true)) return
+        try {
+            if (connectedAddress != null &&
+                System.currentTimeMillis() - lastUsedMs > 90_000
+            ) {
+                disconnectInternal()
             }
-            gatt = null
-            connectedAddress = null
-            negotiatedMtu = 23
-            subscribed.clear()
+        } finally {
+            operationInProgress.set(false)
         }
     }
 
@@ -318,8 +318,19 @@ object BleClient {
     // The command.
     // ------------------------------------------------------------------
 
-    @Synchronized
     fun command(context: Context, body: JSONObject): JSONObject {
+        if (!operationInProgress.compareAndSet(false, true)) {
+            return Actions.fail("busy", "another BLE operation is in progress")
+        }
+        return try {
+            commandInternal(context, body)
+        } finally {
+            operationInProgress.set(false)
+        }
+    }
+
+    @Synchronized
+    private fun commandInternal(context: Context, body: JSONObject): JSONObject {
         val action = body.optString("action")
         if (action == "status") {
             return JSONObject().put("ok", true)
