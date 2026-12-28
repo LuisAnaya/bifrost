@@ -5,6 +5,8 @@ import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.SocketTimeoutException
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.net.ssl.SNIHostName
@@ -46,6 +48,7 @@ class RelaySocket(
 
     private var out: OutputStream? = null
     private val random = SecureRandom()
+    private val MAX_MESSAGE_BYTES = 4 * 1024 * 1024
 
     @Volatile
     var lastInboundAt: Long = 0L
@@ -59,9 +62,19 @@ class RelaySocket(
         val keyBytes = ByteArray(16)
         random.nextBytes(keyBytes)
         val key = Base64.encodeToString(keyBytes, Base64.NO_WRAP)
+        var raw: Socket? = null
         try {
-            val s = SSLSocketFactory.getDefault()
-                .createSocket(host, port) as SSLSocket
+            require(listOf(path, host, token).none { it.contains('\r') || it.contains('\n') }) {
+                "invalid WebSocket handshake value"
+            }
+            val connectedRaw = Socket()
+            raw = connectedRaw
+            connectedRaw.connect(InetSocketAddress(host, port), 10_000)
+            // getDefault() is declared as SocketFactory on the JDK;
+            // cast to SSLSocketFactory so Kotlin sees the layered-socket overload.
+            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val s = factory.createSocket(connectedRaw, host, port, true) as SSLSocket
+            raw = null
             sock = s
             val params = s.sslParameters
             params.serverNames = listOf(SNIHostName(host))
@@ -87,7 +100,8 @@ class RelaySocket(
                 ?: return "socket: no handshake answer"
             val lines = head.split("\r\n")
             val statusLine = lines.firstOrNull() ?: ""
-            if (!statusLine.contains(" 101 ")) {
+            if (!Regex("^HTTP/1\\.1 101\\b").containsMatchIn(statusLine)) {
+                close()
                 return "socket: upgrade refused ($statusLine)"
             }
             val accept = lines.firstOrNull {
@@ -100,13 +114,19 @@ class RelaySocket(
                 ),
                 Base64.NO_WRAP
             )
-            if (accept != expected) {
+            if (accept == null || !MessageDigest.isEqual(
+                    expected.toByteArray(Charsets.US_ASCII),
+                    accept.toByteArray(Charsets.US_ASCII)
+                )
+            ) {
+                close()
                 return "socket: bad accept key"
             }
             lastInboundAt = System.currentTimeMillis()
             lastPingSentAt = 0L
             return null
         } catch (e: Exception) {
+            try { raw?.close() } catch (_: Exception) { }
             close()
             return "socket: ${e.message?.take(80) ?: "connect failed"}"
         }
@@ -148,13 +168,27 @@ class RelaySocket(
                 lastInboundAt = System.currentTimeMillis()
                 val (fin, opcode, payload) = frame
                 when {
-                    opcode == 8 -> break
-                    opcode == 9 -> writeFrame(10, payload)
-                    opcode == 10 -> onPong()
-                    opcode == 1 || opcode == 2 || opcode == 0 -> {
-                        if (opcode != 0) {
+                    opcode >= 8 -> {
+                        if (!fin || payload.size > 125) {
+                            throw RuntimeException("invalid fragmented/oversized control frame")
+                        }
+                        when (opcode) {
+                            8 -> break
+                            9 -> writeFrame(10, payload)
+                            10 -> onPong()
+                            else -> throw RuntimeException("unknown control opcode")
+                        }
+                    }
+                    opcode == 0 || opcode == 1 || opcode == 2 -> {
+                        if (opcode == 0) {
+                            if (fragOpcode == -1) throw RuntimeException("unexpected continuation frame")
+                        } else {
+                            if (fragOpcode != -1) throw RuntimeException("new data frame during fragmented message")
                             fragOpcode = opcode
                             frag = java.io.ByteArrayOutputStream()
+                        }
+                        if (frag.size().toLong() + payload.size > MAX_MESSAGE_BYTES) {
+                            throw RuntimeException("fragmented message too large")
                         }
                         frag.write(payload)
                         if (fin) {
@@ -166,6 +200,7 @@ class RelaySocket(
                             fragOpcode = -1
                         }
                     }
+                    else -> throw RuntimeException("unknown frame opcode")
                 }
             }
         } catch (e: Exception) {

@@ -49,8 +49,8 @@ object Connections {
     // per-device AES-256 key held by the Android Keystore (hardware-backed
     // where available), so a plain preferences dump yields only ciphertext.
     // Values written by older versions in plaintext are migrated on first
-    // read. If the Keystore is unavailable, storage falls back to plaintext
-    // rather than breaking the app.
+    // read. If the Keystore is unavailable, secret reads fail closed and
+    // plaintext is never used as a fallback.
 
     private const val KEYSTORE_ALIAS = "bifrost_secrets_v1"
 
@@ -346,19 +346,23 @@ object Connections {
 
     // --- settings -----------------------------------------------------------
 
-    fun token(context: Context): String {
-        secretGet(context, "token")?.let { return it }
+    fun token(context: Context): String? {
         val p = prefs(context)
+        secretGet(context, "token")?.let { existing ->
+            // A legacy plaintext token is accepted only if migration
+            // actually produced an encrypted entry in the Keystore store.
+            if (p.contains("sec_token") && !p.contains("token")) return existing
+            return null
+        }
         if (p.contains("sec_token") || p.contains("token")) {
-            // A token exists but cannot be read (Keystore failure):
-            // never rotate it silently, or every paired client and
-            // the relay break without a trace. Fail closed with an
-            // unusable value until the credentials are reset.
-            return "!unreadable-token!"
+            // A token exists but cannot be decrypted: do not rotate it
+            // silently, because that would invalidate every paired client.
+            return null
         }
         val generated = newToken()
         secretPut(context, "token", generated)
-        return generated
+        return secretGet(context, "token")
+            ?.takeIf { it == generated && p.contains("sec_token") }
     }
 
     private fun newToken(): String {
@@ -368,8 +372,15 @@ object Connections {
     }
 
     fun regenerateToken(context: Context): String {
+        val generated = newToken()
         prefs(context).edit().remove("token").remove("sec_token").apply()
-        return token(context)
+        secretPut(context, "token", generated)
+        val persisted = secretGet(context, "token")
+        if (persisted != generated) {
+            prefs(context).edit().remove("sec_token").remove("token").commit()
+            throw IllegalStateException("could not persist bridge token in Android Keystore")
+        }
+        return generated
     }
 
     fun tvEndpoint(context: Context): String =
@@ -902,11 +913,12 @@ object Connections {
     fun exec(conn: DeviceConnection, args: List<String>, binary: Boolean, timeoutSec: Int): ExecResult {
         if (args.isEmpty()) return ExecResult(-1, ByteArray(0), "no args")
         val command = args.drop(1).joinToString(" ")
+        val marker = "__BIFROST_RC_${java.util.UUID.randomUUID().toString().replace("-", "")}_"
         val destination: String
         val withMarker: Boolean
         when (args[0]) {
             "shell" -> {
-                destination = if (binary) "shell:$command" else "shell:$command; echo __BIFROST_RC_\$?"
+                destination = if (binary) "shell:$command" else "shell:$command; echo $marker\$?"
                 withMarker = !binary
             }
             "exec-out" -> {
@@ -957,7 +969,7 @@ object Connections {
                     if (out.size() > MAX_OUT) break
                     if (withMarker) {
                         val text = String(out.toByteArray(), Charsets.UTF_8)
-                        val match = Regex("__BIFROST_RC_(\\d+)").find(text)
+                        val match = Regex("${Regex.escape(marker)}(\\d+)").find(text)
                         if (match != null) {
                             rc = match.groupValues[1].toIntOrNull() ?: 0
                             markerSeen = true
@@ -989,7 +1001,7 @@ object Connections {
         var bytes = out.toByteArray()
         if (withMarker && markerSeen) {
             val text = String(bytes, Charsets.UTF_8)
-            val idx = text.lastIndexOf("\n__BIFROST_RC_")
+            val idx = text.lastIndexOf("\n$marker")
             if (idx >= 0) {
                 bytes = text.substring(0, idx + 1).toByteArray(Charsets.UTF_8)
             }

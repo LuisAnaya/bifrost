@@ -22,10 +22,12 @@ import java.security.MessageDigest
 object Transfers {
 
     private const val CHUNK = 24 * 1024
+    private const val MAX_TRANSFER_BYTES = 256L * 1024 * 1024
 
     private class Put(val size: Long, val sha256: String) {
         var nextSeq: Int = 0
         var written: Long = 0
+        var finishing: Boolean = false
     }
 
     private val puts = mutableMapOf<String, Put>()
@@ -40,7 +42,9 @@ object Transfers {
     private fun validName(name: String): Boolean =
         name.isNotBlank() && name.length <= 120 &&
             !name.contains("/") && !name.contains("\\") &&
-            !name.contains("..") && !name.startsWith(".")
+            !name.contains("..") && !name.startsWith(".") &&
+            !name.endsWith(".part", ignoreCase = true) &&
+            name.none { it.code < 0x20 || it.code == 0x7f }
 
     private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -67,6 +71,12 @@ object Transfers {
         val folder = dir(context)
         val target = File(folder, name)
         val part = File(folder, "$name.part")
+        val canonicalFolder = folder.canonicalFile
+        if (target.canonicalFile.parentFile != canonicalFolder ||
+            part.canonicalFile.parentFile != canonicalFolder
+        ) {
+            return Actions.fail("invalid_param", "file path escapes transfer folder")
+        }
         return when (action) {
             "list" -> {
                 val files = JSONArray()
@@ -86,33 +96,24 @@ object Transfers {
             "put_start" -> {
                 val size = body.optLong("size", -1)
                 val sha = body.optString("sha256")
-                if (size < 0 || sha.length != 64) {
+                if (size < 0 || size > MAX_TRANSFER_BYTES || sha.length != 64 ||
+                    !sha.matches(Regex("^[0-9a-fA-F]{64}$"))
+                ) {
                     return Actions.fail(
                         "invalid_param",
                         "put_start needs size and a SHA-256 hex digest"
                     )
                 }
                 synchronized(puts) {
+                    if (puts[name]?.finishing == true) {
+                        return Actions.fail("conflict", "transfer is being finalized")
+                    }
                     part.delete()
                     puts[name] = Put(size, sha.lowercase())
                 }
                 JSONObject().put("ok", true).put("chunk", CHUNK)
             }
             "put_chunk" -> {
-                val put = synchronized(puts) { puts[name] }
-                    ?: return Actions.fail(
-                        "not_found",
-                        "no transfer in progress for $name; " +
-                            "send put_start first"
-                    )
-                val seq = body.optInt("seq", -1)
-                if (seq != put.nextSeq) {
-                    return Actions.fail(
-                        "invalid_param",
-                        "expected chunk seq ${put.nextSeq}, got $seq",
-                        "seq"
-                    )
-                }
                 val bytes = try {
                     Base64.decode(
                         body.optString("data_b64"), Base64.NO_WRAP
@@ -128,46 +129,103 @@ object Transfers {
                         "chunk exceeds $CHUNK bytes"
                     )
                 }
-                FileOutputStream(part, true).use { it.write(bytes) }
-                put.nextSeq += 1
-                put.written += bytes.size
-                JSONObject().put("ok", true)
-                    .put("received", put.written)
+                synchronized(puts) {
+                    val put = puts[name]
+                        ?: return Actions.fail(
+                            "not_found",
+                            "no transfer in progress for $name; send put_start first"
+                        )
+                    if (put.finishing) {
+                        return Actions.fail("conflict", "transfer is being finalized")
+                    }
+                    val seq = body.optInt("seq", -1)
+                    if (seq != put.nextSeq) {
+                        return Actions.fail(
+                            "invalid_param",
+                            "expected chunk seq ${put.nextSeq}, got $seq",
+                            "seq"
+                        )
+                    }
+                    if (put.written + bytes.size > put.size) {
+                        return Actions.fail(
+                            "invalid_param", "chunk exceeds declared transfer size"
+                        )
+                    }
+                    FileOutputStream(part, true).use { it.write(bytes) }
+                    put.nextSeq += 1
+                    put.written += bytes.size
+                    JSONObject().put("ok", true).put("received", put.written)
+                }
             }
             "put_finish" -> {
-                val put = synchronized(puts) { puts.remove(name) }
-                    ?: return Actions.fail(
-                        "not_found",
-                        "no transfer in progress for $name"
-                    )
-                if (!part.exists() || part.length() != put.size) {
-                    part.delete()
-                    return Actions.fail(
-                        "exec_failed",
-                        "size mismatch: expected ${put.size}, " +
-                            "got ${if (part.exists()) part.length() else 0}"
-                    )
+                val put = synchronized(puts) {
+                    val current = puts[name]
+                        ?: return Actions.fail("not_found", "no transfer in progress for $name")
+                    if (current.finishing) {
+                        return Actions.fail("conflict", "transfer is already being finalized")
+                    }
+                    current.finishing = true
+                    current
                 }
-                val actual = sha256(part)
-                if (actual != put.sha256) {
-                    part.delete()
-                    return Actions.fail(
-                        "exec_failed",
-                        "SHA-256 mismatch: the file is discarded"
-                    )
+                try {
+                    if (target.exists() &&
+                        !ApprovalGate.await(context, "Overwrite file $name")
+                    ) {
+                        synchronized(puts) { if (puts[name] === put) puts.remove(name) }
+                        part.delete()
+                        return Actions.fail(
+                            "approval_denied",
+                            "the phone's user did not approve overwriting $name"
+                        )
+                    }
+                    synchronized(puts) {
+                        if (puts[name] !== put) {
+                            return Actions.fail("conflict", "transfer changed while awaiting approval")
+                        }
+                        puts.remove(name)
+                    }
+                    if (!part.exists() || part.length() != put.size) {
+                        part.delete()
+                        return Actions.fail(
+                            "exec_failed",
+                            "size mismatch: expected ${put.size}, " +
+                                "got ${if (part.exists()) part.length() else 0}"
+                        )
+                    }
+                    val actual = sha256(part)
+                    if (!MessageDigest.isEqual(
+                            actual.toByteArray(Charsets.US_ASCII),
+                            put.sha256.toByteArray(Charsets.US_ASCII)
+                        )
+                    ) {
+                        part.delete()
+                        return Actions.fail(
+                            "exec_failed",
+                            "SHA-256 mismatch: the file is discarded"
+                        )
+                    }
+                    if (target.exists() && !target.delete()) {
+                        return Actions.fail("exec_failed", "could not replace existing file")
+                    }
+                    if (!part.renameTo(target)) {
+                        return Actions.fail("exec_failed", "could not land the file")
+                    }
+                    JSONObject().put("ok", true)
+                        .put("size", target.length())
+                        .put("sha256", actual)
+                } finally {
+                    synchronized(puts) {
+                        if (puts[name] === put) put.finishing = false
+                    }
                 }
-                if (target.exists()) target.delete()
-                if (!part.renameTo(target)) {
-                    return Actions.fail(
-                        "exec_failed", "could not land the file"
-                    )
-                }
-                JSONObject().put("ok", true)
-                    .put("size", target.length())
-                    .put("sha256", actual)
             }
             "put_abort" -> {
-                synchronized(puts) { puts.remove(name) }
+                synchronized(puts) {
+                    if (puts[name]?.finishing == true) {
+                        return Actions.fail("conflict", "transfer is being finalized")
+                    }
+                    puts.remove(name)
+                }
                 part.delete()
                 JSONObject().put("ok", true)
             }
@@ -195,12 +253,27 @@ object Transfers {
                 ).toInt()
                 val bytes = ByteArray(length)
                 FileInputStream(target).use { input ->
-                    input.skip(offset)
+                    var skipped = 0L
+                    while (skipped < offset) {
+                        val n = input.skip(offset - skipped)
+                        if (n > 0) {
+                            skipped += n
+                        } else {
+                            if (input.read() < 0) break
+                            skipped++
+                        }
+                    }
+                    if (skipped != offset) {
+                        return Actions.fail("exec_failed", "could not seek to requested offset")
+                    }
                     var read = 0
                     while (read < length) {
                         val n = input.read(bytes, read, length - read)
                         if (n < 0) break
                         read += n
+                    }
+                    if (read != length) {
+                        return Actions.fail("exec_failed", "file changed during chunk read")
                     }
                 }
                 JSONObject().put("ok", true)

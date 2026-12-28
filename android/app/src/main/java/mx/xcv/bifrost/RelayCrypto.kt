@@ -49,7 +49,9 @@ object RelayCrypto {
     fun decrypt(context: Context, envelope: JSONObject): String? {
         val key = key(context) ?: return null
         return try {
+            if (envelope.optInt("v", -1) != 1) return null
             val nonce = Base64.decode(envelope.getString("nonce"), Base64.DEFAULT)
+            if (nonce.size != 12) return null
             val ct = Base64.decode(envelope.getString("ct"), Base64.DEFAULT)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
