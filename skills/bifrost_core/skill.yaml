@@ -1,0 +1,5 @@
+name: "bifrost_core"
+title: "Operate Bifröst: Core Model and Safety"
+description: "The core operating model for Bifröst, an Android bridge app that lets an agent control paired home devices locally and through an encrypted relay: connection states, command lifecycle, security rules and stop gates every Bifröst task must follow."
+category: "Devices and smart home"
+include_in_prompt: false

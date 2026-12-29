@@ -27,6 +27,23 @@ Everything else lives in the guide it belongs to:
 | [BUILDING.md](BUILDING.md) | Building from source, release signing, and the repository layout. |
 | [RELEASES.md](RELEASES.md) | Version history, downloads and checksums. |
 
+## Agent skills
+
+The [`skills/`](skills/) folder holds operating skills for AI agents that
+drive Bifröst: the safety and connection model, per-device guides,
+troubleshooting, and a literal command reference. They are written
+generically, for any installation. Read the core skill first, then the skill
+for the device you will touch.
+
+| Skill | What it covers |
+| ----- | -------------- |
+| [bifrost_core](skills/bifrost_core/SKILL.md) | The core model: how commands travel, the timeout rule, the connection model, and the security rules with no exceptions. |
+| [bifrost_tv](skills/bifrost_tv/SKILL.md) | TV control: the hybrid link, honest wake behaviour, volume and mute, on-screen navigation, and the limits of Cast and web-view apps. |
+| [bifrost_phone](skills/bifrost_phone/SKILL.md) | Phone control under the owner's permission: boundaries, screenshot-driven navigation, and one verified action at a time. |
+| [bifrost_lights_and_ble](skills/bifrost_lights_and_ble/SKILL.md) | Lights, BLE and serial devices: the RGB panel, the generic-BLE watch, the camera, and serial links such as OBD-II. |
+| [bifrost_troubleshooting](skills/bifrost_troubleshooting/SKILL.md) | Link and command diagnosis: the six false conclusions and the decision orders to work before retrying or reporting. |
+| [bifrost_command_reference](skills/bifrost_command_reference/SKILL.md) | The literal bridge client and relay API syntax, with placeholders for every environment-specific value. |
+
 ## License
 
 Bifröst Personal Use License; see [LICENSE](LICENSE).

@@ -1,0 +1,5 @@
+name: "bifrost_command_reference"
+title: "Bifröst Command Reference"
+description: "Literal command syntax for the Bifröst bridge client and the relay HTTP API: transports, every client subcommand, batch step shapes, the typed act/ui surface, relay endpoint shapes, parameters, exit codes and response handling, with placeholders for all environment-specific values."
+category: "Devices and smart home"
+include_in_prompt: false
