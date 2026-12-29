@@ -1,0 +1,5 @@
+name: "bifrost_phone"
+title: "Control a Phone Through Bifröst"
+description: "Navigate and control the host Android phone through Bifröst under the owner's per-session permission: unlock rules, screenshot-driven navigation, coordinate scaling, and what the bridge can and cannot see."
+category: "Devices and smart home"
+include_in_prompt: false

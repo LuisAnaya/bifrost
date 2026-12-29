@@ -1,0 +1,5 @@
+name: "bifrost_lights_and_ble"
+title: "Control Lights, BLE and Serial Devices Through Bifröst"
+description: "Control paired BLE and serial devices through Bifröst: an RGB LED panel, a generic-BLE smartwatch, a Wi-Fi camera, and serial links including an OBD-II adapter, with each device's verified quirks and limits."
+category: "Devices and smart home"
+include_in_prompt: false

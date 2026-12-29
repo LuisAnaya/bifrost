@@ -1,0 +1,5 @@
+name: "bifrost_troubleshooting"
+title: "Troubleshoot Bifröst Links and Commands"
+description: "Diagnose Bifröst link and command failures without making them worse: timeouts, unclaimed commands, flapping links, empty event fetches, and the false conclusions to avoid before retrying or reporting."
+category: "Devices and smart home"
+include_in_prompt: false

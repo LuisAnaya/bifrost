@@ -1,0 +1,5 @@
+name: "bifrost_tv"
+title: "Control a TV Through Bifröst"
+description: "Navigate and control a paired Android/Google TV through Bifröst: hybrid remote and deep transports, wake behaviour and its hard limits, volume and media rules, and on-screen navigation technique."
+category: "Devices and smart home"
+include_in_prompt: false
