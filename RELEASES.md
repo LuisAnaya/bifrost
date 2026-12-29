@@ -1,4 +1,16 @@
-## 1.36.35 — 2026-12-26 (current)
+## 1.36.36 — 2026-12-29 (current)
+
+A maintenance and hardening release over 1.36.35. In the Live Flow view, tapping a node now opens a node inspector instead of the tooltip, and the view keeps its zoom and position when the Observability sheet refreshes. A security hardening pass covers the local HTTP interface, camera address validation, file-transfer finalization, the BLE watchdog and the panic flow. The relay setup sheet no longer shows a duplicate E2E key field.
+
+**Download:** [bifrost-1.36.36.apk](https://github.com/LuisAnaya/bifrost/releases/download/v1.36.36/bifrost-1.36.36.apk)
+**SHA-256:** 77196f4161f50552a6bc595818117ac19fef9c41f955aa3a34a6c07928e95728
+**Signing:** bb57012af6379bcbcf6e4c31a2b44b780f72a9272314871d81d05befbe010c6e
+
+versionCode: 174
+versionName: 1.36.36
+commit: 294822e
+
+## 1.36.35 — 2026-12-26
 
 A visual revamp of the whole app. Cards, the navigation bar and the quick-action tiles are now translucent glass panels with lit gradient edges over a slowly drifting aurora backdrop; controls sink and spring back when pressed, tabs cascade in when entered, and primary buttons carry a gradient fill with a ripple. Dialogs frost the app's own interface behind them (an in-tree blur, so it also works on devices that block cross-window blur) while the sheet panel itself stays at 95% opacity. Dialogs now stack everywhere: a sheet opened from another sheet opens on top, closing it returns to the one beneath, and the Forget confirmations close their parent sheet only after confirming. The Observability sheet is live: it refreshes itself whenever the command records change, and the manual refresh button is gone. In the live flow view, tapping a node now shows its full detail in a tooltip, with the usual haptic tick.
 
